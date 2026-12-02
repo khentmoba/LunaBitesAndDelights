@@ -3,10 +3,18 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
-import { paymongoAuthHeader, requireOrderAccess, requireOrderDoc } from './paymongo';
+import {
+  fetchCheckoutSessionDetailed,
+  hasPaidPayment,
+  isCheckoutSessionReusable,
+  paymongoAuthHeader,
+  requireOrderAccess,
+  requireOrderDoc,
+} from './paymongo';
 
 const PAYMONGO_API = 'https://api.paymongo.com/v2/checkout_sessions';
 const CHECKOUT_REUSE_MS = 45 * 60 * 1000;
+const CHECKOUT_CREATE_LEASE_MS = 15 * 1000;
 const CHECKOUT_RATE_WINDOW_MS = 5 * 60 * 1000;
 const CHECKOUT_RATE_MAX = 30;
 const CHECKOUT_SESSION_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -157,6 +165,53 @@ export function assertOrderCheckoutEligible(orderData: Record<string, any>): voi
   }
 }
 
+export type CheckoutCreateLeaseOutcome =
+  | { action: 'create' }
+  | { action: 'in_flight' }
+  | { action: 'reuse'; sessionId: string; checkoutUrl: string };
+
+/**
+ * Acquires a short in-flight lease before calling PayMongo POST so concurrent
+ * clicks on the same order do not create orphaned checkout sessions.
+ */
+export async function claimCheckoutCreationLease(
+  db: Pick<FirebaseFirestore.Firestore, 'runTransaction'>,
+  orderRef: FirebaseFirestore.DocumentReference,
+  nowMs = Date.now(),
+  supersededSessionId?: string,
+): Promise<CheckoutCreateLeaseOutcome> {
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) {
+      throw new HttpsError('not-found', 'Order not found');
+    }
+    const current = snap.data()!;
+    assertOrderCheckoutEligible(current);
+    if (
+      current.paymentStatus === 'AWAITING_PAYMENT' &&
+      typeof current.checkoutUrl === 'string' &&
+      current.checkoutUrl.length > 0 &&
+      typeof current.checkoutSessionId === 'string' &&
+      current.checkoutSessionId.length > 0 &&
+      current.checkoutSessionId !== supersededSessionId &&
+      typeof current.checkoutCreatedAt === 'number' &&
+      nowMs - current.checkoutCreatedAt < CHECKOUT_REUSE_MS
+    ) {
+      return {
+        action: 'reuse',
+        sessionId: current.checkoutSessionId,
+        checkoutUrl: current.checkoutUrl,
+      };
+    }
+    const creatingAt = current.checkoutCreatingAt;
+    if (typeof creatingAt === 'number' && Number.isFinite(creatingAt) && nowMs - creatingAt < CHECKOUT_CREATE_LEASE_MS) {
+      return { action: 'in_flight' };
+    }
+    tx.set(orderRef, { checkoutCreatingAt: nowMs }, { merge: true });
+    return { action: 'create' };
+  });
+}
+
 /**
  * Persists a newly created PayMongo checkout session inside a transaction,
  * returning the authoritative `{ sessionId, checkoutUrl }` directly from the
@@ -168,6 +223,7 @@ export async function persistCheckoutSession(
   parsedCheckout: { sessionId: string; checkoutUrl: string },
   itemsTotal: number,
   nowMs = Date.now(),
+  supersededSessionId?: string,
 ): Promise<{ sessionId: string; checkoutUrl: string }> {
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(orderRef);
@@ -188,12 +244,14 @@ export async function persistCheckoutSession(
       current.checkoutUrl.length > 0 &&
       typeof current.checkoutSessionId === 'string' &&
       current.checkoutSessionId.length > 0 &&
+      current.checkoutSessionId !== supersededSessionId &&
       typeof current.checkoutCreatedAt === 'number' &&
       nowMs - current.checkoutCreatedAt < CHECKOUT_REUSE_MS
     ) {
       // Concurrent call won first: keep its URL as primary, but also record this session id so payment still reconciles.
       tx.set(orderRef, {
         checkoutSessionIds: mergedIds,
+        checkoutCreatingAt: null,
         ...(current.initialCheckoutSessionId
           ? {}
           : { initialCheckoutSessionId: current.checkoutSessionId }),
@@ -211,6 +269,7 @@ export async function persistCheckoutSession(
         : { initialCheckoutSessionId: current.checkoutSessionId || parsedCheckout.sessionId }),
       checkoutUrl: parsedCheckout.checkoutUrl,
       checkoutCreatedAt: nowMs,
+      checkoutCreatingAt: null,
       paymentMethod: 'GCash',
       paymentStatus: 'AWAITING_PAYMENT',
       totalAmount: itemsTotal,
@@ -267,7 +326,11 @@ export const createCheckoutSession = onCall(
       throw new HttpsError('invalid-argument', 'Amount does not match order total');
     }
 
-    // Reuse an existing fresh checkout session for this order instead of creating duplicates.
+    const auth = paymongoAuthHeader(true);
+    let supersededSessionId: string | undefined;
+
+    // Reuse an existing fresh checkout session for this order instead of creating duplicates,
+    // verifying with PayMongo first so an expired or failed link is replaced instead of recycled.
     if (
       orderData.paymentStatus === 'AWAITING_PAYMENT' &&
       typeof orderData.checkoutUrl === 'string' &&
@@ -277,14 +340,31 @@ export const createCheckoutSession = onCall(
       typeof orderData.checkoutCreatedAt === 'number' &&
       Date.now() - orderData.checkoutCreatedAt < CHECKOUT_REUSE_MS
     ) {
-      return {
-        success: true,
-        checkoutUrl: orderData.checkoutUrl,
-        checkoutSessionId: orderData.checkoutSessionId,
-      };
+      const liveCheck = await fetchCheckoutSessionDetailed(orderData.checkoutSessionId, auth);
+      if (liveCheck.status === 'ok' && hasPaidPayment(liveCheck.session.payments)) {
+        throw new HttpsError('failed-precondition', 'Order is already paid');
+      }
+      if (isCheckoutSessionReusable(liveCheck)) {
+        return {
+          success: true,
+          checkoutUrl: orderData.checkoutUrl,
+          checkoutSessionId: orderData.checkoutSessionId,
+        };
+      }
+      supersededSessionId = orderData.checkoutSessionId;
     }
 
-    const auth = paymongoAuthHeader(true);
+    const lease = await claimCheckoutCreationLease(getFirestore(), orderRef, Date.now(), supersededSessionId);
+    if (lease.action === 'reuse') {
+      return {
+        success: true,
+        checkoutUrl: lease.checkoutUrl,
+        checkoutSessionId: lease.sessionId,
+      };
+    }
+    if (lease.action === 'in_flight') {
+      throw new HttpsError('aborted', 'Checkout session is already being created. Please retry in a moment.');
+    }
 
     try {
       const response = await fetch(PAYMONGO_API, {
@@ -334,7 +414,14 @@ export const createCheckoutSession = onCall(
       let resolvedSessionId: string;
       let resolvedCheckoutUrl: string;
       try {
-        const persisted = await persistCheckoutSession(getFirestore(), orderRef, parsedCheckout, itemsTotal);
+        const persisted = await persistCheckoutSession(
+          getFirestore(),
+          orderRef,
+          parsedCheckout,
+          itemsTotal,
+          Date.now(),
+          supersededSessionId,
+        );
         resolvedSessionId = persisted.sessionId;
         resolvedCheckoutUrl = persisted.checkoutUrl;
       } catch (persistErr) {
@@ -349,6 +436,7 @@ export const createCheckoutSession = onCall(
       // #17: only what the client needs to redirect.
       return { success: true, checkoutUrl: resolvedCheckoutUrl, checkoutSessionId: resolvedSessionId };
     } catch (error: any) {
+      await orderRef.set({ checkoutCreatingAt: null }, { merge: true }).catch(() => {});
       if (error instanceof HttpsError) throw error;
       logger.error('Error creating PayMongo checkout:', error);
       throw new HttpsError('internal', 'Failed to create checkout session');

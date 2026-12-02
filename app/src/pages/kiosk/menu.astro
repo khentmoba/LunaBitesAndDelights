@@ -91,6 +91,8 @@ function groups(items: MenuItem[]) {
                         <img
                           src={itemThumb(item.imageUrl)}
                           alt=""
+                          width="384"
+                          height="384"
                           loading={eager ? 'eager' : 'lazy'}
                           fetchpriority={eager ? 'high' : undefined}
                           decoding="async"

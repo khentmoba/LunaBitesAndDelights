@@ -3,8 +3,8 @@
 // response that claims otherwise makes the tablet resync against a stale view.
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
-const { applyOrderStatus, pageSizeForActiveOrders, MAX_SCAN_DOCS, buildKdsMirrorWrite } = require('../lib/orders/kds');
-const { isKdsMirrorUnchanged, kdsMirrorDoc } = require('../lib/orders/derived');
+const { applyOrderStatus, pageSizeForActiveOrders, MAX_SCAN_DOCS, buildKdsMirrorWrite, fetchActiveOrders } = require('../lib/orders/kds');
+const { isKdsMirrorUnchanged, kdsMirrorDoc, kdsMirrorWatermarkMs, shouldSyncKdsMirror } = require('../lib/orders/derived');
 
 function fakeDb(current) {
   const writes = [];
@@ -154,5 +154,83 @@ describe('isKdsMirrorUnchanged', () => {
 
     const updatedNext = kdsMirrorDoc('ord200', { ...sampleOrder, status: 'Preparing' });
     assert.equal(isKdsMirrorUnchanged(written, updatedNext), false);
+  });
+
+  test('kdsMirrorWatermarkMs prefers server timestamp sourceEventAt over local sourceEventMs', () => {
+    const written = buildKdsMirrorWrite('ord200', sampleOrder, 1700000005000);
+    assert.ok(written.sourceEventAt, 'buildKdsMirrorWrite stamps sourceEventAt');
+    const withServerTs = {
+      sourceEventMs: 1700000005000,
+      sourceEventAt: { toMillis: () => 1700000001000 },
+    };
+    assert.equal(kdsMirrorWatermarkMs(withServerTs), 1700000001000);
+    assert.equal(kdsMirrorWatermarkMs({ sourceEventMs: 1700000005000 }), 1700000005000);
+  });
+
+  test('shouldSyncKdsMirror skips non-KDS field writes on already visible orders', () => {
+    const afterNonKds = { ...sampleOrder, checkoutSessionId: 'cs_123', paidAfterCancel: false };
+    assert.equal(shouldSyncKdsMirror('ord200', sampleOrder, afterNonKds), false);
+    assert.equal(shouldSyncKdsMirror('ord200', sampleOrder, { ...sampleOrder, status: 'Preparing' }), true);
+    assert.equal(shouldSyncKdsMirror('ord200', undefined, sampleOrder), true);
+    assert.equal(
+      shouldSyncKdsMirror(
+        'ord201',
+        { ...sampleOrder, paymentMethod: 'GCash', paymentStatus: 'AWAITING_PAYMENT' },
+        { ...sampleOrder, paymentMethod: 'GCash', paymentStatus: 'PAID' },
+      ),
+      true,
+    );
+  });
+
+  test('fetchActiveOrders queries kds_orders when useMirror is true and skips raw orders scan', async () => {
+    const queriedCollections = [];
+    const fakeDb = {
+      collection(name) {
+        queriedCollections.push(name);
+        const query = {
+          where() { return query; },
+          orderBy() { return query; },
+          limit() { return query; },
+          select() { return query; },
+          startAfter() { return query; },
+          async get() {
+            return {
+              empty: false,
+              docs: [
+                {
+                  id: 'ord_kds_1',
+                  data: () => ({
+                    orderNumber: 'LU-KDS-1',
+                    customerName: 'Ana',
+                    paymentMethod: 'Cash',
+                    paymentStatus: 'NOT PAID',
+                    entryType: 'Kiosk',
+                    itemsCount: 3,
+                    total: 180,
+                    type: 'Pickup',
+                    status: 'Pending',
+                    timestamp: '2026-11-24T10:00:00.000Z',
+                  }),
+                },
+              ],
+            };
+          },
+        };
+        return query;
+      },
+      async getAll() {
+        throw new Error('getLegacyItemCounts should not run on kds_orders mirror path');
+      },
+    };
+    const res = await fetchActiveOrders(fakeDb, {
+      includeCompleted: false,
+      summaryOnly: true,
+      maxDocs: 20,
+      useMirror: true,
+    });
+    assert.deepEqual(queriedCollections, ['kds_orders']);
+    assert.equal(res.orders.length, 1);
+    assert.equal(res.orders[0].itemsCount, 3);
+    assert.equal(res.orders[0].total, 180);
   });
 });

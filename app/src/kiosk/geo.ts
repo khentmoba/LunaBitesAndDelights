@@ -176,3 +176,39 @@ export function disposePendingLookups(
   state.reverseAbort?.abort();
   state.reverseAbort = null;
 }
+
+export interface MapMoveGuard {
+  beginProgrammaticMove(): void;
+  onDragStart(): boolean;
+  onCenterChanged(): boolean;
+  onIdle(): boolean;
+}
+
+/**
+ * Tracks programmatic map moves without a fixed wall-clock timer:
+ * - `center_changed` is ignored while a programmatic move is settling.
+ * - `dragstart` immediately ends the programmatic phase so an early drag is never dropped.
+ * - `idle` clears the programmatic phase on first settle and triggers geocoding only on user moves.
+ */
+export function createMapMoveGuard(): MapMoveGuard {
+  let programmatic = false;
+  return {
+    beginProgrammaticMove() {
+      programmatic = true;
+    },
+    onDragStart() {
+      programmatic = false;
+      return true;
+    },
+    onCenterChanged() {
+      return !programmatic;
+    },
+    onIdle() {
+      if (programmatic) {
+        programmatic = false;
+        return false;
+      }
+      return true;
+    },
+  };
+}

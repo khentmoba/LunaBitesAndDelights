@@ -8,6 +8,7 @@ export type PaymentMethod = 'Cash' | 'GCash';
 
 export const MAX_ITEMS = 50;
 export const MAX_NAME_LENGTH = 100;
+export const MAX_PHONE_LENGTH = 32;
 
 /** Status fields a new order may carry under firestore.rules. */
 export function statusesFor(isStaff: boolean, paymentMethod: PaymentMethod) {
@@ -31,10 +32,13 @@ export function verifyPaymentErrorMessage(paymentStatus?: string): string {
 }
 
 /** A reason the rules would reject this order, or null if they accept it. */
-export function rejectionFor(customerName: string, itemCount: number): string | null {
+export function rejectionFor(customerName: string, itemCount: number, customerPhone?: string): string | null {
   if (customerName.length === 0) return 'Please enter a name for this order.';
   if (customerName.length > MAX_NAME_LENGTH) {
     return `Name is too long. Please keep it under ${MAX_NAME_LENGTH} characters.`;
+  }
+  if (typeof customerPhone === 'string' && customerPhone.length > MAX_PHONE_LENGTH) {
+    return `Phone number is too long. Please keep it under ${MAX_PHONE_LENGTH} characters.`;
   }
   if (itemCount > MAX_ITEMS) {
     return `An order can have up to ${MAX_ITEMS} different items. Please split it into two orders.`;

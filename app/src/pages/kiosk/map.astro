@@ -114,7 +114,7 @@ body { overflow: hidden; }
 <script>
 import { $, esc } from '../../kiosk/dom';
 import { DRAFT, load, save, type CheckoutDraft } from '../../kiosk/handoff';
-import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, disposePendingLookups, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
+import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { STORE, deliveryDistance } from '../../kiosk/order';
@@ -145,7 +145,7 @@ let map: google.maps.Map | null = null;
 let degraded = false;
 /** Set while a programmatic move settles, so the map's idle event is not
  *  mistaken for the shopper dragging it. */
-let ignoreIdleUntil = 0;
+const moveGuard = createMapMoveGuard();
 
 function degrade() {
   mapEl.innerHTML = '';
@@ -204,9 +204,9 @@ if (!mapsKey) {
   void loadMaps(mapsKey)
     .then((maps) => {
       if (degraded) return;
-      // Ignore the first paint's own center changes: only a shopper move should
-      // unlock Confirm.
-      ignoreIdleUntil = Date.now() + 800;
+      // Ignore the first paint's own center changes until its initial idle settles:
+      // only a shopper move should unlock Confirm.
+      moveGuard.beginProgrammaticMove();
       map = new maps.Map(mapEl, {
         center: { lat, lng },
         zoom: 17,
@@ -215,20 +215,27 @@ if (!mapsKey) {
         gestureHandling: 'greedy',
         backgroundColor: '#f7f1f3',
       });
-      // Any center change the shopper caused counts as interaction, including
-      // arrow keys and a trackpad pan. Programmatic moves stay inside
-      // ignoreIdleUntil so they never unlock Confirm.
-      map.addListener('center_changed', () => {
-        if (Date.now() < ignoreIdleUntil) return;
+      const markUserMove = () => {
         locateSeq++;
         userInteracted = true;
         if (locating) {
           locating = false;
           render();
         }
+      };
+      map.addListener('dragstart', () => {
+        if (moveGuard.onDragStart()) markUserMove();
+      });
+      // Any center change the shopper caused counts as interaction, including
+      // arrow keys and a trackpad pan. Programmatic moves stay guarded until
+      // their matching idle event settles, so they never unlock Confirm.
+      map.addListener('center_changed', () => {
+        if (!moveGuard.onCenterChanged()) return;
+        markUserMove();
       });
       map.addListener('idle', () => {
-        if (!map || loading || Date.now() < ignoreIdleUntil || !userInteracted) return;
+        const shouldGeocode = moveGuard.onIdle();
+        if (!shouldGeocode || !map || loading || !userInteracted) return;
         const c = map.getCenter();
         if (!c) return;
         lat = c.lat();
@@ -265,8 +272,8 @@ function render() {
 function moveTo(la: number, ln: number) {
   lat = la;
   lng = ln;
-  ignoreIdleUntil = Date.now() + 800;
   if (map) {
+    moveGuard.beginProgrammaticMove();
     map.setZoom(17);
     map.setCenter({ lat: la, lng: ln });
   }

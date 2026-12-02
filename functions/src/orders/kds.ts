@@ -1,8 +1,9 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
-import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { requireStaff, validDocId, cleanStr, optStr } from '../util/security';
 import { finiteNumber } from '../util';
+import { isDailyStatsBackfilled } from '../reporting/daily_stats';
 
 export const KDS_COLLECTION = 'kds_orders';
 export const KDS_MIRROR_TTL_MS = 10 * 24 * 60 * 60 * 1000;
@@ -158,6 +159,7 @@ export function buildKdsMirrorWrite(
   return {
     ...kdsMirrorDoc(id, data),
     sourceEventMs,
+    sourceEventAt: FieldValue.serverTimestamp(),
     expireAt: Timestamp.fromMillis(sourceEventMs + KDS_MIRROR_TTL_MS),
   };
 }
@@ -207,6 +209,60 @@ const SUMMARY_ORDER_FIELDS = [
   'status',
   'timestamp',
 ] as const;
+
+const SUMMARY_KDS_FIELDS = [
+  'orderNumber',
+  'customerName',
+  'paymentMethod',
+  'paymentStatus',
+  'entryType',
+  'itemsCount',
+  'total',
+  'type',
+  'status',
+  'timestamp',
+  'ts',
+] as const;
+
+/** Strips KDS mirror metadata so callable responses match `projectOrder` shape. */
+export function projectKdsMirrorOrder(id: string, d: FirebaseFirestore.DocumentData) {
+  return {
+    id,
+    orderNumber: d.orderNumber || id,
+    customerName: d.customerName || '',
+    customerPhone: d.customerPhone || '',
+    customerAddress: d.customerAddress || '',
+    lat: typeof d.lat === 'number' && Number.isFinite(d.lat) && Math.abs(d.lat) <= 90 ? d.lat : null,
+    lng: typeof d.lng === 'number' && Number.isFinite(d.lng) && Math.abs(d.lng) <= 180 ? d.lng : null,
+    deliveryFee: nonNegFinite(d.deliveryFee),
+    paymentMethod: String(d.paymentMethod || 'Cash'),
+    paymentStatus: String(d.paymentStatus || 'NOT PAID'),
+    entryType: String(d.entryType || ''),
+    items: Array.isArray(d.items) ? d.items : [],
+    itemsCount: validStoredItemsCount(d.itemsCount) ?? countItems(d.items),
+    total: nonNegFinite(d.total),
+    type: String(d.type || ''),
+    status: String(d.status || 'Pending'),
+    timestamp: toIsoTimestamp(d.timestamp ?? d.ts),
+  };
+}
+
+/** Lightweight summary projection directly from a `kds_orders` mirror doc. */
+export function projectKdsMirrorSummary(id: string, d: FirebaseFirestore.DocumentData) {
+  return {
+    id,
+    orderNumber: d.orderNumber || id,
+    customerName: d.customerName || '',
+    paymentMethod: String(d.paymentMethod || 'Cash'),
+    paymentStatus: String(d.paymentStatus || 'NOT PAID'),
+    entryType: String(d.entryType || ''),
+    itemsCount: validStoredItemsCount(d.itemsCount) ?? 0,
+    total: nonNegFinite(d.total),
+    type: String(d.type || ''),
+    status: String(d.status || 'Pending'),
+    timestamp: toIsoTimestamp(d.timestamp ?? d.ts),
+  };
+}
 
 const LEGACY_ITEM_COUNT_BATCH_SIZE = 100;
 
@@ -270,46 +326,73 @@ export async function applyOrderStatus(
   });
 }
 
-export const getActiveOrders = onCall(async (request) => {
-  requireStaff(request); // #6 + #7
-  const db = getFirestore();
-  const includeCompleted = request.data?.includeCompleted === true;
-  const summaryOnly = request.data?.summaryOnly === true;
-  const maxDocs = clampOrdersLimit(request.data?.limit);
-  try {
-    // 7-day lookback so yesterday's active and history orders are never cut off
-    const lookbackThreshold = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const orders = [];
-    let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
-    let scanned = 0;
-    let truncated = false;
+/**
+ * Fetches active (and optionally completed) kitchen orders, preferring the
+ * pre-filtered `kds_orders` mirror when derived views are backfilled and
+ * falling back to scanning `orders` otherwise.
+ */
+export async function fetchActiveOrders(
+  db: FirebaseFirestore.Firestore,
+  opts: {
+    includeCompleted: boolean;
+    summaryOnly: boolean;
+    maxDocs: number;
+    nowMs?: number;
+    useMirror?: boolean;
+  },
+): Promise<{ orders: Record<string, any>[]; scanned: number; truncated: boolean }> {
+  const { includeCompleted, summaryOnly, maxDocs } = opts;
+  const nowMs = opts.nowMs ?? Date.now();
+  // 7-day lookback so yesterday's active and history orders are never cut off
+  const lookbackThreshold = new Date(nowMs - 7 * 24 * 60 * 60 * 1000);
+  const useMirror = opts.useMirror ?? await isDailyStatsBackfilled(db);
+  const orders: Record<string, any>[] = [];
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  let scanned = 0;
+  let truncated = false;
 
-    while (orders.length < maxDocs) {
-      // Every iteration either stops or advances the cursor by a whole page, so
-      // this budget is the only termination guard the scan needs.
-      if (scanned >= MAX_SCAN_DOCS) {
-        truncated = true;
-        break;
+  while (orders.length < maxDocs) {
+    // Every iteration either stops or advances the cursor by a whole page, so
+    // this budget is the only termination guard the scan needs.
+    if (scanned >= MAX_SCAN_DOCS) {
+      truncated = true;
+      break;
+    }
+    const pageSize = pageSizeForActiveOrders(maxDocs, includeCompleted, MAX_SCAN_DOCS - scanned);
+    let q = useMirror
+      ? db.collection(KDS_COLLECTION)
+          .where('ts', '>=', Timestamp.fromDate(lookbackThreshold))
+          .orderBy('ts', 'desc')
+          .limit(pageSize)
+      : db.collection('orders')
+          .where('timestamp', '>=', lookbackThreshold)
+          .orderBy('timestamp', 'desc')
+          .limit(pageSize);
+    if (summaryOnly) {
+      q = useMirror ? q.select(...SUMMARY_KDS_FIELDS) : q.select(...SUMMARY_ORDER_FIELDS);
+    }
+    if (cursor) q = q.startAfter(cursor);
+    const snapshot = await q.get();
+    if (snapshot.empty) break;
+    scanned += snapshot.docs.length;
+
+    const eligibleDocs = snapshot.docs
+      .filter((doc) => {
+        const data = doc.data();
+        if (!useMirror && !isOrderVisibleInKds(data)) return false;
+        const status = data.status || 'Pending';
+        return includeCompleted || (status !== 'Completed' && status !== 'Cancelled');
+      })
+      .slice(0, maxDocs - orders.length);
+
+    if (useMirror) {
+      for (const doc of eligibleDocs) {
+        const data = doc.data();
+        orders.push(summaryOnly
+          ? projectKdsMirrorSummary(doc.id, data)
+          : projectKdsMirrorOrder(doc.id, data));
       }
-      const pageSize = pageSizeForActiveOrders(maxDocs, includeCompleted, MAX_SCAN_DOCS - scanned);
-      let q = db.collection('orders')
-        .where('timestamp', '>=', lookbackThreshold)
-        .orderBy('timestamp', 'desc')
-        .limit(pageSize);
-      if (summaryOnly) q = q.select(...SUMMARY_ORDER_FIELDS);
-      if (cursor) q = q.startAfter(cursor);
-      const snapshot = await q.get();
-      if (snapshot.empty) break;
-      scanned += snapshot.docs.length;
-
-      const eligibleDocs = snapshot.docs
-        .filter((doc) => {
-          const data = doc.data();
-          if (!isOrderVisibleInKds(data)) return false;
-          const status = data.status || 'Pending';
-          return includeCompleted || (status !== 'Completed' && status !== 'Cancelled');
-        })
-        .slice(0, maxDocs - orders.length);
+    } else {
       const legacyItemCounts = summaryOnly
         ? await getLegacyItemCounts(db, eligibleDocs)
         : new Map<string, number>();
@@ -319,10 +402,26 @@ export const getActiveOrders = onCall(async (request) => {
           ? projectOrderSummary(doc.id, data, legacyItemCounts.get(doc.id))
           : projectOrder(doc.id, data));
       }
-
-      if (snapshot.docs.length < pageSize) break;
-      cursor = snapshot.docs[snapshot.docs.length - 1];
     }
+
+    if (snapshot.docs.length < pageSize) break;
+    cursor = snapshot.docs[snapshot.docs.length - 1];
+  }
+  return { orders, scanned, truncated };
+}
+
+export const getActiveOrders = onCall(async (request) => {
+  requireStaff(request); // #6 + #7
+  const db = getFirestore();
+  const includeCompleted = request.data?.includeCompleted === true;
+  const summaryOnly = request.data?.summaryOnly === true;
+  const maxDocs = clampOrdersLimit(request.data?.limit);
+  try {
+    const { orders, scanned, truncated } = await fetchActiveOrders(db, {
+      includeCompleted,
+      summaryOnly,
+      maxDocs,
+    });
     if (truncated) {
       logger.warn(
         `getActiveOrders stopped after scanning ${scanned} orders without filling ${maxDocs} slots; some active orders are not on the board`,

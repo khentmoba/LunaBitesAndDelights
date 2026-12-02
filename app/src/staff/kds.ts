@@ -14,6 +14,7 @@ import {
   isClosedKdsStatus,
   isDelayed,
   kdsOrderFromDoc,
+  kdsSnapshotSignature,
   kdsTabTitle,
   mapsDirectionsUrl,
   mergeKdsOrders,
@@ -348,8 +349,21 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
             renderBanner();
             return;
           }
+          if (
+            wasLive &&
+            live !== null &&
+            !polledFresh &&
+            polled.length === 0 &&
+            typeof snap.docChanges === 'function' &&
+            snap.docChanges().length === 0
+          ) {
+            if (!fetchInFlight) loading = false;
+            renderBar();
+            renderBanner();
+            return;
+          }
           const nextLive = snap.docs.map((d) => kdsOrderFromDoc(d.id, d.data(), toDate));
-          const nextSignature = JSON.stringify(nextLive);
+          const nextSignature = kdsSnapshotSignature(nextLive);
           // includeMetadataChanges makes the listener fire for cache/server
           // flips that leave the documents untouched. Rebuilding every card for
           // those steals scroll position and burns the tablet's CPU, so only the

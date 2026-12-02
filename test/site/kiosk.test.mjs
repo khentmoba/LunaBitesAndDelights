@@ -15,7 +15,7 @@ const { resolvePicks, displayPrice } = await import('../../app/src/kiosk/presele
 const { cart } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
-const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE } = await import('../../app/src/kiosk/geo.ts');
+const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
 const { validReceipt, validPending } = await import('../../app/src/kiosk/handoff.ts');
 
 test('haversine stays finite for identical and antipodal-jitter coordinates', () => {
@@ -120,10 +120,32 @@ test('GCash checkout failure offers retry without discarding the pending order',
 test('opening the map preserves typed delivery addresses until the shopper pins a location', () => {
   const src = readFileSync(new URL('../../app/src/pages/kiosk/map.astro', import.meta.url), 'utf8');
   assert.match(src, /if \(draft\?\.pinned \|\| draft\?\.address\?\.trim\(\)\) return;/);
-  assert.match(src, /map\.addListener\('center_changed', \(\) => \{\s*if \(Date\.now\(\) < ignoreIdleUntil\) return;/);
-  assert.match(src, /if \(!map \|\| loading \|\| Date\.now\(\) < ignoreIdleUntil \|\| !userInteracted\) return;/);
+  assert.match(src, /map\.addListener\('dragstart',/);
+  assert.match(src, /if \(!moveGuard\.onCenterChanged\(\)\) return;/);
+  assert.match(src, /const shouldGeocode = moveGuard\.onIdle\(\);/);
   assert.match(src, /!draft\?\.pinned && !userInteracted/);
   assert.match(src, /const resolved = await fetchAddress\(lat, lng\);\s*if \(!resolved\)/);
+
+  const guard = createMapMoveGuard();
+  guard.beginProgrammaticMove();
+  assert.equal(guard.onCenterChanged(), false, 'programmatic center_changed must not unlock confirm');
+  assert.equal(guard.onIdle(), false, 'programmatic idle clears guard without geocoding');
+  assert.equal(guard.onCenterChanged(), true, 'user center_changed after settle counts as interaction');
+  assert.equal(guard.onIdle(), true, 'user idle triggers reverse geocode');
+
+  guard.beginProgrammaticMove();
+  assert.equal(guard.onDragStart(), true, 'early user drag cancels programmatic guard immediately');
+  assert.equal(guard.onCenterChanged(), true);
+  assert.equal(guard.onIdle(), true);
+});
+
+test('rejectionFor enforces MAX_PHONE_LENGTH for staff POS orders', () => {
+  assert.equal(order.rejectionFor('Walk-in Customer', 1, '09171234567'), null);
+  assert.equal(order.rejectionFor('Walk-in Customer', 1, 'x'.repeat(order.MAX_PHONE_LENGTH)), null);
+  assert.match(
+    order.rejectionFor('Walk-in Customer', 1, 'x'.repeat(order.MAX_PHONE_LENGTH + 1)) ?? '',
+    /Phone number is too long/,
+  );
 });
 
 test('a rejected Google Maps key shows our notice instead of the map error overlay', () => {

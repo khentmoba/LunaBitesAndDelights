@@ -985,4 +985,101 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
       logger.warn = origWarn;
     }
   });
+
+  test('notifyOrderOnce persists deliveredChatIds fallback when sent-state writes fail', async () => {
+    const { notifyOrderOnce } = require('../lib/orders/send_notification');
+    const origFetch = global.fetch;
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = '123456:TESTTOKEN';
+    process.env.TELEGRAM_CHAT_ID = 'chatA,chatB';
+
+    const sets = [];
+    const notifDoc = {};
+    const fakeRef = {
+      async set(data) {
+        sets.push(data);
+        if (data.telegramSent === true) {
+          throw new Error('simulated Firestore sent-state failure');
+        }
+        Object.assign(notifDoc, data);
+      },
+    };
+    const fakeDb = {
+      collection() {
+        return { doc: () => fakeRef };
+      },
+      async runTransaction(fn) {
+        return fn({
+          async get() { return { exists: false, data: () => ({}) }; },
+          set(_ref, data) { Object.assign(notifDoc, data); },
+        });
+      },
+    };
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      async json() { return { ok: true, result: { message_id: 1 } }; },
+    });
+    try {
+      const res = await notifyOrderOnce(
+        'ord_persist_fail',
+        { orderId: 'LU-PF-1', customerName: 'Test', totalAmount: 99, type: 'Pickup', paymentMethod: 'Cash', items: [] },
+        '',
+        { db: fakeDb, persistBackoffMs: [0, 0] },
+      );
+      assert.equal(res.sent, true);
+      assert.deepEqual(notifDoc.deliveredChatIds, ['chatA', 'chatB']);
+      assert.ok(notifDoc.expireAt, 'fallback write preserves expireAt');
+    } finally {
+      global.fetch = origFetch;
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
+
+  test('reconcileMissedOrderNotifications caches settled orders to avoid repeat notif reads', async () => {
+    const { reconcileMissedOrderNotifications } = require('../lib/orders/send_notification');
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = '123456:TESTTOKEN';
+    process.env.TELEGRAM_CHAT_ID = 'chatA';
+    let getAllCalls = 0;
+    const nowMs = 1_750_000_000_000;
+    const orderDoc = {
+      id: 'ord_settled_1',
+      data: () => ({
+        orderId: 'LU-SET-1',
+        paymentMethod: 'Cash',
+        paymentStatus: 'NOT PAID',
+        status: 'Pending',
+        timestamp: { toMillis: () => nowMs - 120_000 },
+      }),
+    };
+    const fakeDb = {
+      collection() {
+        const q = {
+          doc: (id) => ({ id }),
+          where() { return q; },
+          orderBy() { return q; },
+          limit() { return q; },
+          async get() { return { docs: [orderDoc] }; },
+        };
+        return q;
+      },
+      async getAll() {
+        getAllCalls++;
+        return [{ exists: true, data: () => ({ telegramSent: true, telegramStatus: 'sent' }) }];
+      },
+    };
+    try {
+      await reconcileMissedOrderNotifications(fakeDb, { nowMs, paidDocs: [] });
+      assert.equal(getAllCalls, 1);
+      await reconcileMissedOrderNotifications(fakeDb, { nowMs: nowMs + 120_000, paidDocs: [] });
+      assert.equal(getAllCalls, 1, 'second sweep skips getAll for already-settled order');
+    } finally {
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
 });

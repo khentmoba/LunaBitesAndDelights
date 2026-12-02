@@ -79,6 +79,30 @@ export function mergeKdsOrders(live: KdsOrder[], polled: KdsOrder[], polledWins 
 
 export const isClosedKdsStatus = (status: unknown): boolean => status === 'Completed' || status === 'Cancelled';
 
+export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {
+  return orders
+    .map((o) => {
+      const items = (o.items ?? [])
+        .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}`)
+        .join(',');
+      return [
+        o.id ?? '',
+        o.orderNumber ?? '',
+        o.status ?? '',
+        o.paymentStatus ?? '',
+        o.paymentMethod ?? '',
+        o.type ?? '',
+        o.customerName ?? '',
+        o.customerPhone ?? '',
+        o.customerAddress ?? '',
+        o.total ?? '',
+        o.timestamp ?? '',
+        items,
+      ].join('|');
+    })
+    .join('\n');
+}
+
 /**
  * True when a live Firestore snapshot only changed metadata (e.g. cache/server
  * sync) and can skip rebuilding cards. Requires the listener to already have

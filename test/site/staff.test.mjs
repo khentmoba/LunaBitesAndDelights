@@ -1757,3 +1757,45 @@ test('mountDashboard preserves healthy recent orders when getSalesAnalytics fail
     dom.window.close();
   }
 });
+
+test('kdsSnapshotSignature stays stable for identical orders and detects field or item changes', async () => {
+  const { kdsSnapshotSignature } = await import('../../app/src/staff/kds-data.ts');
+  const base = [
+    {
+      id: 'ord1',
+      orderNumber: 'LU-1',
+      status: 'Pending',
+      paymentStatus: 'NOT PAID',
+      paymentMethod: 'Cash',
+      type: 'Pickup',
+      customerName: 'Ana',
+      customerPhone: '09171234567',
+      customerAddress: 'Pickup',
+      total: 99,
+      timestamp: '2026-11-24T10:00:00.000Z',
+      items: [{ name: 'Shawarma Wrap', variant: 'Solo', quantity: 1 }],
+    },
+  ];
+  assert.equal(kdsSnapshotSignature(base), kdsSnapshotSignature(structuredClone(base)));
+  assert.notEqual(
+    kdsSnapshotSignature(base),
+    kdsSnapshotSignature([{ ...base[0], status: 'Preparing' }]),
+  );
+  assert.notEqual(
+    kdsSnapshotSignature(base),
+    kdsSnapshotSignature([{ ...base[0], items: [{ name: 'Shawarma Wrap', variant: 'Solo', quantity: 2 }] }]),
+  );
+});
+
+test('staff service worker classifies only /staff HTML pages as navigation cache entries', () => {
+  const swSrc = readFileSync(new URL('../../app/public/staff/sw.js', import.meta.url), 'utf8');
+  const match = swSrc.match(/function isNavigationCacheUrl\(url\) \{[\s\S]*?\n\}/);
+  assert.ok(match, 'isNavigationCacheUrl helper exists in sw.js');
+  const isNavigationCacheUrl = new Function(`${match[0]}; return isNavigationCacheUrl;`)();
+  assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/staff/'), true);
+  assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/staff/kds'), true);
+  assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/staff/sw.js'), false);
+  assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/staff/manifest.webmanifest'), false);
+  assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/_astro/chunk.js'), false);
+  assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/img/promo.webp'), false);
+});

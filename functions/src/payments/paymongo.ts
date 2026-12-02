@@ -167,6 +167,7 @@ export async function fetchCheckoutSessionDetailed(
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
+      logger.warn(`PayMongo checkout session fetch failed (HTTP ${res.status})`, { sessionId, status: res.status });
       if (res.status === 400 || res.status === 404) return { status: 'not_found' };
       return { status: 'transient_error' };
     }
@@ -176,9 +177,29 @@ export async function fetchCheckoutSessionDetailed(
       : {};
     const payments = Array.isArray(attributes.payments) ? attributes.payments : [];
     return { status: 'ok', session: { payments, attributes } };
-  } catch {
+  } catch (err: any) {
+    logger.warn('PayMongo checkout session fetch threw an error', {
+      sessionId,
+      errorName: err?.name || 'Error',
+      errorMessage: String(err?.message || err).slice(0, 200),
+    });
     return { status: 'transient_error' };
   }
+}
+
+/**
+ * Determines whether a cached PayMongo checkout session is still usable for
+ * redirecting a shopper. Expired, not-found, failed, or already-paid sessions
+ * must not be blindly returned from cache; transient lookup errors fall back
+ * to reusing the cached URL so a brief GET hiccup does not break checkout.
+ */
+export function isCheckoutSessionReusable(result: CheckoutSessionFetchResult): boolean {
+  if (result.status === 'not_found') return false;
+  if (result.status === 'transient_error') return true;
+  const sessionStatus = String(result.session.attributes?.status || '').toLowerCase();
+  if (sessionStatus === 'expired') return false;
+  if (hasPaidPayment(result.session.payments) || hasFailedPayment(result.session.payments)) return false;
+  return true;
 }
 
 /** Fetches the authoritative checkout session and its payments from PayMongo. */
