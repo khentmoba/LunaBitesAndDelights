@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { hasTokenCreatorRole } = require('../scripts/check-prod-config');
+const {
+  findFirebaseBrowserKey,
+  hasTokenCreatorRole,
+  missingRequiredReferrers,
+} = require('../scripts/check-prod-config');
 
 const SA = '379163254734-compute@developer.gserviceaccount.com';
 
@@ -54,4 +58,52 @@ test('hasTokenCreatorRole returns true when granted at the project level', () =>
 
 test('hasTokenCreatorRole returns false for empty serviceAccountEmail', () => {
   assert.equal(hasTokenCreatorRole('', { bindings: [] }, { bindings: [] }), false);
+});
+
+test('findFirebaseBrowserKey picks the key targeting identitytoolkit.googleapis.com', () => {
+  const keys = [
+    {
+      uid: 'maps-key',
+      displayName: 'Google Maps JavaScript API',
+      restrictions: { apiTargets: [{ service: 'maps-backend.googleapis.com' }] },
+    },
+    {
+      uid: 'firebase-key',
+      displayName: 'Browser key (auto created by Firebase)',
+      restrictions: { apiTargets: [{ service: 'identitytoolkit.googleapis.com' }] },
+    },
+  ];
+  assert.equal(findFirebaseBrowserKey(keys)?.uid, 'firebase-key');
+});
+
+test('missingRequiredReferrers flags missing canonical hosts when browser restrictions are set', () => {
+  const key = {
+    restrictions: {
+      browserKeyRestrictions: {
+        allowedReferrers: ['lunaexpress.web.app/*', 'localhost/*'],
+      },
+    },
+  };
+  assert.deepEqual(missingRequiredReferrers(key), [
+    'lunabitesanddelights.web.app/*',
+    'lunabitesanddelights.firebaseapp.com/*',
+  ]);
+});
+
+test('missingRequiredReferrers accepts bare and scheme-prefixed canonical referrers', () => {
+  const key = {
+    restrictions: {
+      browserKeyRestrictions: {
+        allowedReferrers: [
+          'https://lunabitesanddelights.web.app/*',
+          'lunabitesanddelights.firebaseapp.com/*',
+        ],
+      },
+    },
+  };
+  assert.deepEqual(missingRequiredReferrers(key), []);
+});
+
+test('missingRequiredReferrers returns empty for an unrestricted key', () => {
+  assert.deepEqual(missingRequiredReferrers({ restrictions: {} }), []);
 });

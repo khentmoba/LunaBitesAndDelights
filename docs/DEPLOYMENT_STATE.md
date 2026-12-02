@@ -37,11 +37,16 @@ Read-only reference for production state that cannot be inspected from a local c
 - Minting Firebase Auth custom tokens via `getAuth().createCustomToken(...)` uses IAM Credentials API (`iamcredentials.googleapis.com`, enabled) `iam.serviceAccounts.signBlob` on the runtime service account.
 - **Required IAM binding:** `379163254734-compute@developer.gserviceaccount.com` must hold `roles/iam.serviceAccountTokenCreator` on itself (granted `2026-12-02` after `verifyStaff` returned HTTP 500 `auth/insufficient-permission` on valid logins). Without it, all admin and staff logins fail with HTTP 500.
 
-## 6. Local Read-Only Inspection (`check:prod-config` & `check:rules-drift`)
+## 6. Firebase Web API Key Referrers & Auth Initialization
+
+- **Browser API key (`88a98efc-77e7-43f4-8202-39ba6381af35`, `AIzaSyBAtF167ua5zEH-xhP2U9dObFWlQz3lF-Y`):** `restrictions.browserKeyRestrictions.allowedReferrers` must include `lunabitesanddelights.web.app/*` and `lunabitesanddelights.firebaseapp.com/*` (added `2026-12-02` alongside the legacy `lunaexpress.*`, `localhost/*`, and `127.0.0.1/*` entries). Without them, client calls to `identitytoolkit.googleapis.com` (such as `signInWithCustomToken` on `/staff/`) fail with `403 API_KEY_HTTP_REFERRER_BLOCKED`.
+- **Firebase Auth project config (`projects/379163254734/config`):** Initialized via `identityPlatform:initializeAuth` on `2026-12-02`. Without an initialized Identity Platform config, `signInWithCustomToken` returns `400 CONFIGURATION_NOT_FOUND`.
+
+## 7. Local Read-Only Inspection (`check:prod-config` & `check:rules-drift`)
 
 - Both `npm --prefix functions run check:prod-config` and `npm --prefix functions run check:rules-drift` automatically resolve an OAuth token from:
   1. `FIREBASE_RULES_ACCESS_TOKEN`
   2. The local Firebase CLI session (`~/.config/configstore/firebase-tools.json` via `firebase-tools/lib/auth`)
   3. `gcloud auth print-access-token`
   4. `GOOGLE_APPLICATION_CREDENTIALS` (Application Default Credentials)
-- Run `npm --prefix functions run check:prod-config` to inspect live Secret Manager secret names (metadata only), live Firestore ruleset release status, composite indexes, and `verifyStaff` custom-token signing IAM readiness without touching secret values or deploying anything.
+- Run `npm --prefix functions run check:prod-config` to inspect live Secret Manager secret names (metadata only), live Firestore ruleset release status, composite indexes, `verifyStaff` custom-token signing IAM readiness, Firebase Auth initialization status, and Firebase browser API key referrer coverage without touching secret values or deploying anything.

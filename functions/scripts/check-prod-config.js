@@ -1,7 +1,8 @@
 // Read-only production config & state inspector for lunaexpress.
 // Lists Secret Manager secret names and enabled version counts (metadata only, never secret values),
 // live Firestore ruleset release metadata + drift status against firestore.rules,
-// live Firestore composite indexes, and verifyStaff custom-token signing IAM readiness.
+// live Firestore composite indexes, verifyStaff custom-token signing IAM readiness,
+// Firebase Auth initialization status, and Firebase browser API key referrer coverage.
 //
 // From functions/:
 //   npm run check:prod-config
@@ -11,6 +12,10 @@ const { accessToken, getJson, normalize, PROJECT_ID } = require('./check-firesto
 
 const RULES_PATH = path.resolve(__dirname, '../../firestore.rules');
 const TOKEN_CREATOR_ROLE = 'roles/iam.serviceAccountTokenCreator';
+const REQUIRED_WEB_REFERRERS = [
+  'lunabitesanddelights.web.app/*',
+  'lunabitesanddelights.firebaseapp.com/*',
+];
 
 async function postJson(url, token, body = {}) {
   const res = await fetch(url, {
@@ -35,6 +40,55 @@ function hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy) {
       (b) => b.role === TOKEN_CREATOR_ROLE && Array.isArray(b.members) && b.members.includes(member),
     ),
   );
+}
+
+function normalizeReferrer(referrer) {
+  return String(referrer || '').trim().toLowerCase().replace(/^https?:\/\//, '');
+}
+
+function findFirebaseBrowserKey(keys) {
+  if (!Array.isArray(keys)) return null;
+  return (
+    keys.find((key) =>
+      (key?.restrictions?.apiTargets || []).some((t) => t?.service === 'identitytoolkit.googleapis.com'),
+    ) ||
+    keys.find((key) => /browser key/i.test(key?.displayName || '')) ||
+    null
+  );
+}
+
+function missingRequiredReferrers(key, required = REQUIRED_WEB_REFERRERS) {
+  const allowed = key?.restrictions?.browserKeyRestrictions?.allowedReferrers;
+  if (!Array.isArray(allowed) || allowed.length === 0) return [];
+  const normalized = new Set(allowed.map(normalizeReferrer));
+  return required.filter((req) => !normalized.has(normalizeReferrer(req)));
+}
+
+async function getApiKeys(token) {
+  const url = `https://apikeys.googleapis.com/v2/projects/${PROJECT_ID}/locations/global/keys`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
+  const data = await res.json();
+  return Array.isArray(data.keys) ? data.keys : [];
+}
+
+async function getFirebaseAuthConfig(token) {
+  const url = `https://identitytoolkit.googleapis.com/admin/v2/projects/${PROJECT_ID}/config`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-goog-user-project': PROJECT_ID,
+    },
+  });
+  if (res.status === 404) return { initialized: false, authorizedDomains: [] };
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
+  const data = await res.json();
+  return {
+    initialized: true,
+    authorizedDomains: Array.isArray(data.authorizedDomains) ? data.authorizedDomains : [],
+  };
 }
 
 async function main() {
@@ -98,6 +152,17 @@ async function main() {
       ])
     : [null, null];
 
+  // 5. Firebase Auth initialization & Firebase browser API key referrer coverage
+  const [firebaseAuth, apiKeys] = await Promise.all([
+    getFirebaseAuthConfig(token),
+    getApiKeys(token),
+  ]);
+  const browserKey = findFirebaseBrowserKey(apiKeys);
+  const allowedReferrers = browserKey?.restrictions?.browserKeyRestrictions?.allowedReferrers || [];
+  const missingReferrers = browserKey
+    ? missingRequiredReferrers(browserKey)
+    : [...REQUIRED_WEB_REFERRERS];
+
   console.log(
     JSON.stringify(
       {
@@ -115,6 +180,14 @@ async function main() {
           serviceAccountEmail,
           hasTokenCreatorRole: hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy),
         },
+        firebaseAuth,
+        firebaseWebApiKey: {
+          uid: browserKey?.uid || null,
+          displayName: browserKey?.displayName || null,
+          allowedReferrers,
+          missingRequiredReferrers: missingReferrers,
+          allowsCanonicalHosts: Boolean(browserKey) && missingReferrers.length === 0,
+        },
       },
       null,
       2,
@@ -129,4 +202,9 @@ if (require.main === module) {
   });
 }
 
-module.exports = { hasTokenCreatorRole };
+module.exports = {
+  REQUIRED_WEB_REFERRERS,
+  findFirebaseBrowserKey,
+  hasTokenCreatorRole,
+  missingRequiredReferrers,
+};
