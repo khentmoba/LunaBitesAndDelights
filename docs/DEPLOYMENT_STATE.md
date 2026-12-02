@@ -31,11 +31,17 @@ Read-only reference for production state that cannot be inspected from a local c
   - Legacy rule blocks in `firestore.rules` (direct client `create` on `orders/{orderId}`, `pasugo_errands`, `pasugo_sessions`, `riders`) and composite index rollouts in `firestore.indexes.json` are tracked as production-gated items (`SEC-01`, `SEC-02`, `REL-01`, `PERF-01` in `docs/reliability-performance-security-baseline.md`). Do not modify `firestore.rules` in routine code PRs unless the task explicitly targets rules and coordinates deployment.
   - If `.github/workflows/rules-drift.yml` is already failing on `main` for a PR that did not touch `firestore.rules`, it reflects pre-existing production rules drift (not a regression from the PR); do not edit `firestore.rules` to silence it.
 
-## 5. Local Read-Only Inspection (`check:prod-config` & `check:rules-drift`)
+## 5. Cloud Functions v2 Custom-Token Signing IAM (`verifyStaff`)
+
+- `verifyStaff` runs on Cloud Functions v2 under the default Compute Engine runtime service account (`379163254734-compute@developer.gserviceaccount.com`).
+- Minting Firebase Auth custom tokens via `getAuth().createCustomToken(...)` uses IAM Credentials API (`iamcredentials.googleapis.com`, enabled) `iam.serviceAccounts.signBlob` on the runtime service account.
+- **Required IAM binding:** `379163254734-compute@developer.gserviceaccount.com` must hold `roles/iam.serviceAccountTokenCreator` on itself (granted `2026-12-02` after `verifyStaff` returned HTTP 500 `auth/insufficient-permission` on valid logins). Without it, all admin and staff logins fail with HTTP 500.
+
+## 6. Local Read-Only Inspection (`check:prod-config` & `check:rules-drift`)
 
 - Both `npm --prefix functions run check:prod-config` and `npm --prefix functions run check:rules-drift` automatically resolve an OAuth token from:
   1. `FIREBASE_RULES_ACCESS_TOKEN`
   2. The local Firebase CLI session (`~/.config/configstore/firebase-tools.json` via `firebase-tools/lib/auth`)
   3. `gcloud auth print-access-token`
   4. `GOOGLE_APPLICATION_CREDENTIALS` (Application Default Credentials)
-- Run `npm --prefix functions run check:prod-config` to inspect live Secret Manager secret names (metadata only), live Firestore ruleset release status, and composite indexes without touching secret values or deploying anything.
+- Run `npm --prefix functions run check:prod-config` to inspect live Secret Manager secret names (metadata only), live Firestore ruleset release status, composite indexes, and `verifyStaff` custom-token signing IAM readiness without touching secret values or deploying anything.
