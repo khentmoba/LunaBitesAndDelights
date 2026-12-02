@@ -1,7 +1,7 @@
 // Read-only production config & state inspector for lunaexpress.
 // Lists Secret Manager secret names and enabled version counts (metadata only, never secret values),
 // live Firestore ruleset release metadata + drift status against firestore.rules,
-// and live Firestore composite indexes.
+// live Firestore composite indexes, and verifyStaff custom-token signing IAM readiness.
 //
 // From functions/:
 //   npm run check:prod-config
@@ -10,6 +10,32 @@ const path = require('node:path');
 const { accessToken, getJson, normalize, PROJECT_ID } = require('./check-firestore-rules-drift');
 
 const RULES_PATH = path.resolve(__dirname, '../../firestore.rules');
+const TOKEN_CREATOR_ROLE = 'roles/iam.serviceAccountTokenCreator';
+
+async function postJson(url, token, body = {}) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-goog-user-project': PROJECT_ID,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
+  return res.json();
+}
+
+function hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy) {
+  if (!serviceAccountEmail) return false;
+  const member = `serviceAccount:${serviceAccountEmail}`;
+  const policies = [saPolicy, projectPolicy];
+  return policies.some((policy) =>
+    (policy?.bindings || []).some(
+      (b) => b.role === TOKEN_CREATOR_ROLE && Array.isArray(b.members) && b.members.includes(member),
+    ),
+  );
+}
 
 async function main() {
   const token = await accessToken();
@@ -53,6 +79,25 @@ async function main() {
     fields: (i.fields || []).map((f) => `${f.fieldPath}:${f.order || f.arrayConfig}`),
   }));
 
+  // 4. verifyStaff custom-token signing IAM readiness (iam.serviceAccounts.signBlob)
+  const verifyStaffFn = await getJson(
+    `https://cloudfunctions.googleapis.com/v2/projects/${PROJECT_ID}/locations/us-central1/functions/verifyStaff`,
+    token,
+  );
+  const serviceAccountEmail = verifyStaffFn.serviceConfig?.serviceAccountEmail || '';
+  const [saPolicy, projectPolicy] = serviceAccountEmail
+    ? await Promise.all([
+        postJson(
+          `https://iam.googleapis.com/v1/projects/${PROJECT_ID}/serviceAccounts/${encodeURIComponent(serviceAccountEmail)}:getIamPolicy`,
+          token,
+        ),
+        postJson(
+          `https://cloudresourcemanager.googleapis.com/v1/projects/${PROJECT_ID}:getIamPolicy`,
+          token,
+        ),
+      ])
+    : [null, null];
+
   console.log(
     JSON.stringify(
       {
@@ -65,6 +110,11 @@ async function main() {
           matchesRepoFirestoreRules: inSync,
         },
         compositeIndexes,
+        staffAuthSigning: {
+          function: 'verifyStaff',
+          serviceAccountEmail,
+          hasTokenCreatorRole: hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy),
+        },
       },
       null,
       2,
@@ -72,7 +122,11 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(`Could not inspect production config: ${err.message}`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`Could not inspect production config: ${err.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { hasTokenCreatorRole };
