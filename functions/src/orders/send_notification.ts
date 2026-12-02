@@ -483,6 +483,11 @@ export async function notifyPaymentConfirmedOnce(
       `Telegram payment notification sent for ${orderDocId} but failed to persist sent state after ${persistBackoffMs.length} attempts`,
       { error: lastPersistErr },
     );
+    await notifRef.set({ paymentDeliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
+      logger.warn(`Could not record delivered payment chats for ${orderDocId}`, e);
+    });
+  } else {
+    markSettled(settledPaymentNotifsByDb, db, orderDocId, nowMs);
   }
   return { sent: true, alreadySent: false };
 }
@@ -498,13 +503,13 @@ export async function notifyOrderOnce(
   orderDocId: string,
   orderData: Record<string, any>,
   timeStrOverride = '',
-  opts: { forceRetry?: boolean; source?: 'trigger' | 'callable' | 'reconciler' } = {},
+  opts: { forceRetry?: boolean; source?: 'trigger' | 'callable' | 'reconciler'; db?: Firestore; persistBackoffMs?: number[] } = {},
 ): Promise<{ sent: boolean; alreadySent: boolean; inFlight?: boolean; permanentFailure?: boolean }> {
   if (orderData.telegramSent === true) {
     return { sent: false, alreadySent: true, inFlight: false };
   }
 
-  const db = getFirestore();
+  const db = opts.db ?? getFirestore();
   const notifRef = db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(orderDocId);
 
   const nowMs = Date.now();
@@ -610,7 +615,7 @@ export async function notifyOrderOnce(
     sentAt: Timestamp.now(),
     lastError: null,
   };
-  const persistBackoffMs = [0, 250, 500, 1000];
+  const persistBackoffMs = opts.persistBackoffMs ?? [0, 250, 500, 1000];
   let lastPersistErr: unknown = null;
   for (let attempt = 0; attempt < persistBackoffMs.length; attempt++) {
     if (persistBackoffMs[attempt] > 0) {
@@ -633,6 +638,11 @@ export async function notifyOrderOnce(
       `Telegram notification sent for ${data.orderNumber} (${orderDocId}) but failed to persist sent state after ${persistBackoffMs.length} attempts`,
       { error: lastPersistErr },
     );
+    await notifRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
+      logger.warn(`Could not record delivered chats for order ${orderDocId}`, e);
+    });
+  } else {
+    markSettled(settledOrderNotifsByDb, db, orderDocId, nowMs);
   }
   return { sent: true, alreadySent: false };
 }
@@ -640,6 +650,42 @@ export async function notifyOrderOnce(
 export const RECONCILE_LOOKBACK_MS = 2 * 60 * 60 * 1000;
 export const RECONCILE_MIN_AGE_MS = 30_000;
 export const RECONCILE_MAX_ATTEMPTS = 60;
+const SETTLED_CACHE_MAX_ENTRIES = 500;
+
+const settledOrderNotifsByDb = new WeakMap<object, Map<string, number>>();
+const settledPaymentNotifsByDb = new WeakMap<object, Map<string, number>>();
+
+function settledCacheFor(store: WeakMap<object, Map<string, number>>, db: object): Map<string, number> {
+  let cache = store.get(db);
+  if (!cache) {
+    cache = new Map<string, number>();
+    store.set(db, cache);
+  }
+  return cache;
+}
+
+function isSettledCached(store: WeakMap<object, Map<string, number>>, db: object, id: string, nowMs: number): boolean {
+  const cache = store.get(db);
+  if (!cache) return false;
+  const expiresAt = cache.get(id);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= nowMs) {
+    cache.delete(id);
+    return false;
+  }
+  return true;
+}
+
+function markSettled(store: WeakMap<object, Map<string, number>>, db: object, id: string, nowMs: number): void {
+  const cache = settledCacheFor(store, db);
+  cache.set(id, nowMs + RECONCILE_LOOKBACK_MS);
+  if (cache.size <= SETTLED_CACHE_MAX_ENTRIES) return;
+  for (const [k, exp] of cache) {
+    if (exp <= nowMs || cache.size > SETTLED_CACHE_MAX_ENTRIES) cache.delete(k);
+    if (cache.size <= SETTLED_CACHE_MAX_ENTRIES) break;
+  }
+}
+
 // The scan filters already-sent docs *after* fetching, so this is the number of
 // recent orders visible to a sweep, not the number it will retry. Keep it well
 // above the busiest 2-hour window so unresolved orders are not starved by newer
@@ -736,6 +782,7 @@ export async function reconcileMissedOrderNotifications(
     if (data.status === 'Cancelled') return false;
     const readyMs = orderReadyTimeMs(data);
     if (readyMs > 0 && nowMs - readyMs < minAgeMs) return false;
+    if (isSettledCached(settledOrderNotifsByDb, db, doc.id, nowMs)) return false;
     return true;
   });
 
@@ -759,8 +806,14 @@ export async function reconcileMissedOrderNotifications(
     // terminal guard is defence in depth for any future caller of this filter.
     const terminal = orderDoc.data().status === 'Cancelled' || orderDoc.data().status === 'Completed';
     if (terminal && !hasOrderNotificationState(notifData)) return false;
-    if (notifData?.telegramSent === true) return false;
-    if (notifData?.telegramStatus === 'failed_permanent') return false;
+    if (notifData?.telegramSent === true) {
+      markSettled(settledOrderNotifsByDb, db, orderDoc.id, nowMs);
+      return false;
+    }
+    if (notifData?.telegramStatus === 'failed_permanent') {
+      markSettled(settledOrderNotifsByDb, db, orderDoc.id, nowMs);
+      return false;
+    }
     const reconcileAttempts = typeof notifData?.reconcileAttempts === 'number' && Number.isFinite(notifData.reconcileAttempts)
       ? notifData.reconcileAttempts
       : 0;
@@ -844,6 +897,7 @@ export async function reconcileMissedPaymentNotifications(
     }
     const paidAtMs = typeof data.paidAt === 'string' ? Date.parse(data.paidAt) : NaN;
     if (Number.isFinite(paidAtMs) && nowMs - paidAtMs < minAgeMs) return false;
+    if (isSettledCached(settledPaymentNotifsByDb, db, doc.id, nowMs)) return false;
     return true;
   });
   if (docs.length === 0) {
@@ -862,6 +916,10 @@ export async function reconcileMissedPaymentNotifications(
     return { orderDoc, notifData, priorAttempts: attempts };
   }).filter(({ orderDoc, notifData, priorAttempts }) => {
     const status = evaluatePaymentNotificationClaim(notifData, nowMs);
+    if (status === 'already-sent' || status === 'failed-permanent') {
+      markSettled(settledPaymentNotifsByDb, db, orderDoc.id, nowMs);
+      return false;
+    }
     if (status !== 'claimed' && status !== 'missing') return false;
     if (priorAttempts >= maxAttempts) {
       logger.warn(`Skipping payment reconciliation for ${orderDoc.id}: reached max attempts (${priorAttempts})`);

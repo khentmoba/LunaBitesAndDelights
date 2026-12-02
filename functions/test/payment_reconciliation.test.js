@@ -886,3 +886,55 @@ test('markOrderPaidOnce atomically mirrors a paid GCash order to kds_orders in t
     firestoreMod.getFirestore = origGetFirestore;
   }
 });
+
+test('isCheckoutSessionReusable rejects expired, not_found, failed, and paid sessions', () => {
+  const { isCheckoutSessionReusable } = require('../lib/payments/paymongo');
+  assert.strictEqual(isCheckoutSessionReusable({ status: 'not_found' }), false);
+  assert.strictEqual(isCheckoutSessionReusable({ status: 'transient_error' }), true);
+  assert.strictEqual(isCheckoutSessionReusable({ status: 'ok', session: { attributes: { status: 'active' }, payments: [] } }), true);
+  assert.strictEqual(isCheckoutSessionReusable({ status: 'ok', session: { attributes: { status: 'expired' }, payments: [] } }), false);
+  assert.strictEqual(isCheckoutSessionReusable({ status: 'ok', session: { attributes: { status: 'active' }, payments: [{ attributes: { status: 'failed' } }] } }), false);
+  assert.strictEqual(isCheckoutSessionReusable({ status: 'ok', session: { attributes: { status: 'active' }, payments: [{ attributes: { status: 'paid' } }] } }), false);
+});
+
+test('claimCheckoutCreationLease serializes concurrent creation and allows replacing superseded sessions', async () => {
+  const { claimCheckoutCreationLease, persistCheckoutSession } = require('../lib/payments/create_checkout');
+  const nowMs = 1_750_000_000_000;
+  const docState = {
+    paymentMethod: 'GCash',
+    paymentStatus: 'AWAITING_PAYMENT',
+    status: 'Pending',
+    checkoutSessionId: 'cs_dead',
+    checkoutUrl: 'https://checkout.paymongo.com/cs_dead',
+    checkoutCreatedAt: nowMs - 60_000,
+  };
+  const fakeDb = {
+    async runTransaction(fn) {
+      return fn({
+        async get() { return { exists: true, data: () => ({ ...docState }) }; },
+        set(_ref, data) { Object.assign(docState, data); },
+      });
+    },
+  };
+
+  const reused = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs);
+  assert.strictEqual(reused.action, 'reuse');
+
+  const claimed = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs, 'cs_dead');
+  assert.strictEqual(claimed.action, 'create');
+  assert.strictEqual(docState.checkoutCreatingAt, nowMs);
+
+  const concurrent = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs + 1000, 'cs_dead');
+  assert.strictEqual(concurrent.action, 'in_flight');
+
+  const persisted = await persistCheckoutSession(
+    fakeDb,
+    { id: 'ord1' },
+    { sessionId: 'cs_fresh', checkoutUrl: 'https://checkout.paymongo.com/cs_fresh' },
+    120,
+    nowMs + 2000,
+    'cs_dead',
+  );
+  assert.strictEqual(persisted.sessionId, 'cs_fresh');
+  assert.strictEqual(docState.checkoutCreatingAt, null);
+});

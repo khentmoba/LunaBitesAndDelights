@@ -17,9 +17,8 @@ self.addEventListener('activate', (event) => {
 
 function isNavigationCacheUrl(url) {
   const { pathname } = new URL(url);
-  return !pathname.startsWith('/_astro/') &&
-    !pathname.startsWith('/kiosk/fonts/') &&
-    !pathname.startsWith('/kiosk/images/luna_logo');
+  if (pathname === '/staff/sw.js' || pathname === '/staff/manifest.webmanifest') return false;
+  return pathname === '/staff' || pathname.startsWith('/staff/');
 }
 
 async function cacheAndPrune(req, res) {

@@ -34,6 +34,16 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return keysA.every((k) => Object.prototype.hasOwnProperty.call(objB, k) && deepEqual(objA[k], objB[k]));
 }
 
+export function kdsMirrorWatermarkMs(existing: FirebaseFirestore.DocumentData | undefined): number {
+  if (!existing) return 0;
+  const serverMs = typeof existing.sourceEventAt?.toMillis === 'function'
+    ? existing.sourceEventAt.toMillis()
+    : NaN;
+  if (Number.isFinite(serverMs)) return serverMs;
+  const numericMs = Number(existing.sourceEventMs);
+  return Number.isFinite(numericMs) ? numericMs : 0;
+}
+
 /**
  * Returns true when an existing `kds_orders/{id}` mirror doc already matches
  * `next` (ignoring event watermark and TTL metadata, and key insertion order).
@@ -43,12 +53,32 @@ export function isKdsMirrorUnchanged(
   next: ReturnType<typeof kdsMirrorDoc>,
 ): boolean {
   if (!existing || !existing.expireAt) return false;
-  const { sourceEventMs: _s, expireAt: _e, ts: existingTs, ...existingRest } = existing;
+  const { sourceEventMs: _s, sourceEventAt: _sa, expireAt: _e, ts: existingTs, ...existingRest } = existing;
   const { ts: nextTs, ...nextRest } = next;
   const existingMs = typeof existingTs?.toMillis === 'function' ? existingTs.toMillis() : NaN;
   const nextMs = typeof nextTs?.toMillis === 'function' ? nextTs.toMillis() : NaN;
   if (!Number.isFinite(existingMs) || existingMs !== nextMs) return false;
   return deepEqual(existingRest, nextRest);
+}
+
+/**
+ * Returns false when both `before` and `after` are already KDS-visible and
+ * produce the exact same mirror projection, skipping a redundant transaction
+ * on non-KDS field writes (e.g. `checkoutSessionId`, `checkoutUrl`, `paidAfterCancel`).
+ */
+export function shouldSyncKdsMirror(
+  orderId: string,
+  before: FirebaseFirestore.DocumentData | undefined,
+  after: FirebaseFirestore.DocumentData | undefined,
+): boolean {
+  if (!after || !isOrderVisibleInKds(after)) return false;
+  if (!before || !isOrderVisibleInKds(before)) return true;
+  const prevMirror = kdsMirrorDoc(orderId, before);
+  const nextMirror = kdsMirrorDoc(orderId, after);
+  const { ts: prevTs, ...prevRest } = prevMirror;
+  const { ts: nextTs, ...nextRest } = nextMirror;
+  if (prevTs.toMillis() !== nextTs.toMillis()) return true;
+  return !deepEqual(prevRest, nextRest);
 }
 
 /**
@@ -122,16 +152,18 @@ export const onOrderWritten = onDocumentWritten(
     const mirror = (async () => {
       const shouldExist = Boolean(after && isOrderVisibleInKds(after));
       if (shouldExist) {
+        if (!shouldSyncKdsMirror(orderId, before, after)) return;
         const next = kdsMirrorDoc(orderId, after!);
         await db.runTransaction(async (tx) => {
           const snap = await tx.get(mirrorRef);
           const existing = snap.exists ? snap.data() : undefined;
-          const prevMs = existing ? Number(existing.sourceEventMs) : 0;
-          if (Number.isFinite(prevMs) && prevMs > eventTimeMs) return;
+          const prevMs = kdsMirrorWatermarkMs(existing);
+          if (prevMs > eventTimeMs) return;
           if (isKdsMirrorUnchanged(existing, next)) return;
           tx.set(mirrorRef, {
             ...next,
             sourceEventMs: eventTimeMs,
+            sourceEventAt: Timestamp.fromMillis(eventTimeMs),
             expireAt: Timestamp.fromMillis(eventTimeMs + KDS_MIRROR_TTL_MS),
           });
         });
@@ -141,8 +173,8 @@ export const onOrderWritten = onDocumentWritten(
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(mirrorRef);
         if (!snap.exists) return;
-        const prevMs = Number(snap.data()?.sourceEventMs);
-        if (Number.isFinite(prevMs) && prevMs > eventTimeMs) return;
+        const prevMs = kdsMirrorWatermarkMs(snap.data());
+        if (prevMs > eventTimeMs) return;
         tx.delete(mirrorRef);
       });
     })();

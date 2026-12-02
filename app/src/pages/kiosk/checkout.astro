@@ -377,7 +377,7 @@ async function submit() {
   const phone = phoneInput.value.trim() || (isStaff ? 'N/A' : '');
   const address = delivery ? addressInput.value.trim() : draft.orderType;
 
-  let error = (isStaff ? null : (validateName(name) ?? validatePhone(phone))) ?? rejectionFor(name, items.length);
+  let error = (isStaff ? null : (validateName(name) ?? validatePhone(phone))) ?? rejectionFor(name, items.length, phone);
   if (!error && delivery && address.length === 0) error = 'Please pin your delivery address on the map.';
   if (error) {
     snack(error, { color: PINK });
