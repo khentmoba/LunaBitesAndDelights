@@ -1,6 +1,7 @@
 // The live kitchen board. Orders come
 // from the kds_orders mirror in real time, with one getActiveOrders call on
 // open; if the listener fails the board polls every 10 s instead.
+import { cart } from '../kiosk/cart.ts';
 import { callFn, firebaseDb } from '../kiosk/firebase.ts';
 import { glyph, type IconName } from '../kiosk/icons.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
@@ -72,6 +73,8 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
   let cacheFallbackTimer = 0;
   let lookbackTimer = 0;
   let searchTimer = 0;
+  let scrollTarget: number | null = null;
+  let scrollUnlockTimer = 0;
   let clock = 0;
   let wakeLock: { release: () => Promise<void> } | null = null;
   const baseTitle = document.title || 'Luna Live Operations';
@@ -222,6 +225,7 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     cacheFallbackTimer = 0;
     clearTimeout(searchTimer);
     searchTimer = 0;
+    clearScrollLock();
     clearInterval(pollTimer);
     pollTimer = 0;
     clearInterval(reconnectTimer);
@@ -463,9 +467,16 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     renderBar();
   }
 
+  function clearScrollLock() {
+    clearTimeout(scrollUnlockTimer);
+    scrollUnlockTimer = 0;
+    scrollTarget = null;
+  }
+
   // signOut must finish before the page unloads, or the Auth row stays in
   // IndexedDB and customer pages still treat this browser as staff.
   function exit() {
+    cart.clear();
     void logout().then(() => go('/'));
   }
 
@@ -697,6 +708,7 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     }
     if (layout !== 'tabs') {
       layout = 'tabs';
+      clearScrollLock();
       lastHtml.clear();
       board.className = 'kboard kboard--tabs';
       board.innerHTML = `
@@ -704,8 +716,20 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
 <div class="kpanes" data-panes>${COLUMNS.map((c, i) => `<div class="kpane" role="tabpanel" id="kpane-${i}" aria-labelledby="ktab-${i}" data-list="${c.status}"></div>`).join('')}</div>`;
       const panes = board.querySelector<HTMLElement>('[data-panes]')!;
       panes.scrollLeft = tab * panes.clientWidth;
+      panes.addEventListener('pointerdown', clearScrollLock, { passive: true });
+      panes.addEventListener('touchstart', clearScrollLock, { passive: true });
+      panes.addEventListener('wheel', clearScrollLock, { passive: true });
+      panes.addEventListener('scrollend', clearScrollLock, { passive: true });
       panes.addEventListener('scroll', () => {
-        const i = Math.round(panes.scrollLeft / Math.max(1, panes.clientWidth));
+        const width = Math.max(1, panes.clientWidth);
+        if (scrollTarget !== null) {
+          if (Math.abs(panes.scrollLeft - scrollTarget * width) <= 2) {
+            clearScrollLock();
+          } else {
+            return;
+          }
+        }
+        const i = Math.round(panes.scrollLeft / width);
         if (i !== tab) selectTab(i, false);
       }, { passive: true });
     }
@@ -735,9 +759,18 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     if (scroll) {
       const panes = board.querySelector<HTMLElement>('[data-panes]');
       if (panes) {
+        const targetLeft = tab * panes.clientWidth;
+        const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!reduced && Math.abs(panes.scrollLeft - targetLeft) > 2) {
+          scrollTarget = tab;
+          clearTimeout(scrollUnlockTimer);
+          scrollUnlockTimer = window.setTimeout(clearScrollLock, 700);
+        } else {
+          clearScrollLock();
+        }
         panes.scrollTo({
-          left: tab * panes.clientWidth,
-          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+          left: targetLeft,
+          behavior: reduced ? 'auto' : 'smooth',
         });
       }
     }
@@ -888,7 +921,7 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     if (!t || t.hasAttribute('disabled')) return;
     const act = t.dataset.act;
     if (act === 'back') {
-      if (history.length > 1) history.back();
+      if (cameFromApp() && history.length > 1) history.back();
       else go('/staff/dashboard');
     } else if (act === 'sync') {
       void fetchActive();

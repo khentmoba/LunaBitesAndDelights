@@ -1799,3 +1799,205 @@ test('staff service worker classifies only /staff HTML pages as navigation cache
   assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/_astro/chunk.js'), false);
   assert.equal(isNavigationCacheUrl('https://lunabitesanddelights.web.app/img/promo.webp'), false);
 });
+
+test('mountKds guards external back navigation, clears cart on exit, and ignores intermediate smooth-scroll events', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/kds',
+    referrer: 'https://t.me/lunabites',
+  });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevLocation = globalThis.location;
+  const prevHistory = globalThis.history;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevAddEventListener = globalThis.addEventListener;
+  const prevRemoveEventListener = globalThis.removeEventListener;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+
+  let historyBackCalls = 0;
+  const fakeHistory = {
+    length: 3,
+    back() {
+      historyBackCalls += 1;
+    },
+  };
+  globalThis.history = fakeHistory;
+  Object.defineProperty(dom.window, 'history', { value: fakeHistory, configurable: true });
+
+  const fakeMatchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.matchMedia = fakeMatchMedia;
+  dom.window.matchMedia = fakeMatchMedia;
+
+  const events = [];
+  const navigatedTo = [];
+  globalThis.__kdsBugfixStubs = {
+    callFn: async () => ({ success: true, orders: [] }),
+    clearCart: () => events.push('cart.clear'),
+    logout: async () => { events.push('logout'); },
+    go: (path) => navigatedTo.push(path),
+  };
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../kiosk/firebase.ts') return { url: 'stub://kds-bugfix-firebase', shortCircuit: true };
+      if (specifier === '../kiosk/cart.ts') return { url: 'stub://kds-bugfix-cart', shortCircuit: true };
+      if (specifier === './chime.ts') return { url: 'stub://kds-bugfix-chime', shortCircuit: true };
+      if (specifier === './session.ts') return { url: 'stub://kds-bugfix-session', shortCircuit: true };
+      if (specifier === './ui.ts' && context.parentURL?.includes('app/src/staff/kds.ts')) {
+        return { url: 'stub://kds-bugfix-ui', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://kds-bugfix-firebase') {
+        return {
+          format: 'module',
+          source: `export const callFn = (...args) => globalThis.__kdsBugfixStubs.callFn(...args);
+export const firebaseDb = () => Promise.reject(new Error('offline'));`,
+          shortCircuit: true,
+        };
+      }
+      if (url === 'stub://kds-bugfix-cart') {
+        return {
+          format: 'module',
+          source: 'export const cart = { clear: () => globalThis.__kdsBugfixStubs.clearCart() };',
+          shortCircuit: true,
+        };
+      }
+      if (url === 'stub://kds-bugfix-chime') {
+        return {
+          format: 'module',
+          source: 'export let soundEnabled = false; export const setSound = () => {}; export const playOrderChime = () => {}; export const unlockAudio = () => {};',
+          shortCircuit: true,
+        };
+      }
+      if (url === 'stub://kds-bugfix-session') {
+        return {
+          format: 'module',
+          source: `export const fnError = () => null;
+export const isAuthCode = () => false;
+export const isAuthErrorText = () => false;
+export const logout = () => globalThis.__kdsBugfixStubs.logout();`,
+          shortCircuit: true,
+        };
+      }
+      if (url === 'stub://kds-bugfix-ui') {
+        return {
+          format: 'module',
+          source: `export * from '${new URL('../../app/src/staff/ui.ts', import.meta.url).href}';
+export const go = (path) => globalThis.__kdsBugfixStubs.go(path);`,
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { mountKds } = await import(`../../app/src/staff/kds.ts?bugfix=${Date.now()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountKds(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    const panes = root.querySelector('[data-panes]');
+    assert.ok(panes, 'mobile viewport should render tab panes');
+    Object.defineProperty(panes, 'clientWidth', { value: 300, configurable: true });
+    let scrollLeft = 0;
+    Object.defineProperty(panes, 'scrollLeft', {
+      get: () => scrollLeft,
+      set: (v) => { scrollLeft = v; },
+      configurable: true,
+    });
+    const scrollToCalls = [];
+    panes.scrollTo = (opts) => {
+      scrollToCalls.push(opts);
+    };
+
+    // Click non-adjacent tab 3 (Done) from tab 0
+    root.querySelector('[data-tab="3"]').click();
+    assert.equal(root.querySelector('[data-tab="3"]').getAttribute('aria-selected'), 'true');
+    assert.equal(scrollToCalls.length, 1);
+    assert.equal(scrollToCalls[0].left, 900);
+
+    // Simulate intermediate smooth-scroll positions (0, 300, 600) — must not revert active tab
+    for (const pos of [0, 300, 600]) {
+      scrollLeft = pos;
+      panes.dispatchEvent(new dom.window.Event('scroll'));
+      assert.equal(
+        root.querySelector('[data-tab="3"]').getAttribute('aria-selected'),
+        'true',
+        `intermediate scrollLeft=${pos} must not revert selected tab`,
+      );
+    }
+
+    // Arrive at target pane (900) to unlock, then manual swipe to pane 1 (300) updates tab
+    scrollLeft = 900;
+    panes.dispatchEvent(new dom.window.Event('scroll'));
+    scrollLeft = 300;
+    panes.dispatchEvent(new dom.window.Event('scroll'));
+    assert.equal(root.querySelector('[data-tab="1"]').getAttribute('aria-selected'), 'true');
+
+    // Back action with external referrer must go to /staff/dashboard, never history.back()
+    assert.equal(root.querySelector('[data-act="back"]'), null, 'external referrer omits header back button');
+    const syntheticBack = dom.window.document.createElement('button');
+    syntheticBack.dataset.act = 'back';
+    root.appendChild(syntheticBack);
+    syntheticBack.click();
+    assert.equal(historyBackCalls, 0, 'external referrer must not call history.back()');
+    assert.ok(navigatedTo.includes('/staff/dashboard'), 'back should navigate to /staff/dashboard');
+    syntheticBack.remove();
+
+    // Exit button should clear cart before logout
+    root.querySelector('[data-act="exit"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(events, ['cart.clear', 'logout'], 'exit must clear POS cart before logout');
+
+    dispose();
+
+    // Same-origin referrer renders the back button and uses history.back()
+    const sameOriginDom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'https://lunabitesanddelights.web.app/staff/kds',
+      referrer: 'https://lunabitesanddelights.web.app/staff/dashboard',
+    });
+    try {
+      globalThis.window = sameOriginDom.window;
+      globalThis.document = sameOriginDom.window.document;
+      globalThis.location = sameOriginDom.window.location;
+      globalThis.addEventListener = sameOriginDom.window.addEventListener.bind(sameOriginDom.window);
+      globalThis.removeEventListener = sameOriginDom.window.removeEventListener.bind(sameOriginDom.window);
+      sameOriginDom.window.matchMedia = fakeMatchMedia;
+      Object.defineProperty(sameOriginDom.window, 'history', { value: fakeHistory, configurable: true });
+
+      const sameRoot = sameOriginDom.window.document.getElementById('root');
+      const disposeSame = mountKds(sameRoot, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+      await new Promise((r) => setTimeout(r, 20));
+
+      const sameBackBtn = sameRoot.querySelector('[data-act="back"]');
+      assert.ok(sameBackBtn, 'same-origin referrer renders header back button');
+      sameBackBtn.click();
+      assert.equal(historyBackCalls, 1, 'same-origin referrer with history should call history.back()');
+      disposeSame();
+    } finally {
+      sameOriginDom.window.close();
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__kdsBugfixStubs;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.location = prevLocation;
+    globalThis.history = prevHistory;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.addEventListener = prevAddEventListener;
+    globalThis.removeEventListener = prevRemoveEventListener;
+    dom.window.close();
+  }
+});

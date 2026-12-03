@@ -126,6 +126,7 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
     try {
       const res = await callFn<{
         success?: boolean;
+        error?: string;
         notes?: CustomerNote[];
         counts?: { open?: number; done?: number; total?: number };
       }>('getCustomerFeedback', {
@@ -133,6 +134,12 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
         limit: 200,
       });
       if (disposed || seq !== fetchSeq) return;
+      if (res.success === false) {
+        loading = false;
+        error = res.error || 'Could not load customer notes.';
+        render();
+        return;
+      }
       notes = Array.isArray(res.notes) ? res.notes : [];
       if (res.counts && typeof res.counts.open === 'number' && typeof res.counts.done === 'number') {
         counts = {
@@ -140,9 +147,13 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
           done: res.counts.done,
           total: typeof res.counts.total === 'number' ? res.counts.total : res.counts.open + res.counts.done,
         };
-      } else {
+      } else if (filter === 'all') {
         const open = notes.filter((n) => n.status === 'open').length;
         counts = { open, done: notes.length - open, total: notes.length };
+      } else if (filter === 'open') {
+        counts = { open: notes.length, done: counts.done, total: notes.length + counts.done };
+      } else {
+        counts = { open: counts.open, done: notes.length, total: counts.open + notes.length };
       }
       loading = false;
       render();

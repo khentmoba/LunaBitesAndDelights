@@ -892,6 +892,7 @@ export async function reconcileMissedPaymentNotifications(
 
   const docs = paidDocs.filter((doc) => {
     const data = doc.data();
+    if (data.entryType === 'Staff') return false;
     if (String(data.paymentMethod || '').toLowerCase() !== 'gcash' || data.paymentStatus !== 'PAID') {
       return false;
     }
