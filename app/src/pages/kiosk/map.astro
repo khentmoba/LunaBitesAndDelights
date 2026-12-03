@@ -114,7 +114,7 @@ body { overflow: hidden; }
 <script>
 import { $, esc } from '../../kiosk/dom';
 import { DRAFT, load, save, type CheckoutDraft } from '../../kiosk/handoff';
-import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
+import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { STORE, deliveryDistance } from '../../kiosk/order';
@@ -273,9 +273,18 @@ function moveTo(la: number, ln: number) {
   lat = la;
   lng = ln;
   if (map) {
+    const cur = map.getCenter();
+    const { centerChanged, zoomChanged } = mapViewportDiffers(
+      cur ? { lat: cur.lat(), lng: cur.lng() } : null,
+      map.getZoom(),
+      la,
+      ln,
+      17,
+    );
+    if (!centerChanged && !zoomChanged) return;
     moveGuard.beginProgrammaticMove();
-    map.setZoom(17);
-    map.setCenter({ lat: la, lng: ln });
+    if (zoomChanged) map.setZoom(17);
+    if (centerChanged) map.setCenter({ lat: la, lng: ln });
   }
 }
 
@@ -465,8 +474,8 @@ void (async () => {
       lat = pos.lat;
       lng = pos.lng;
       userInteracted = true;
+      moveTo(lat, lng);
     }
-    moveTo(lat, lng);
     await fetchAddress(lat, lng);
   } finally {
     if (seq === locateSeq) {

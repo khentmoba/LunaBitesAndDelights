@@ -184,6 +184,22 @@ export interface MapMoveGuard {
   onIdle(): boolean;
 }
 
+/** Returns whether moving the map to `(targetLat, targetLng, targetZoom)` will actually change viewport state. */
+export function mapViewportDiffers(
+  currentCenter: { lat: number; lng: number } | null | undefined,
+  currentZoom: number | null | undefined,
+  targetLat: number,
+  targetLng: number,
+  targetZoom: number,
+): { centerChanged: boolean; zoomChanged: boolean } {
+  const centerChanged =
+    !currentCenter ||
+    Math.abs(currentCenter.lat - targetLat) >= 1e-6 ||
+    Math.abs(currentCenter.lng - targetLng) >= 1e-6;
+  const zoomChanged = currentZoom !== targetZoom;
+  return { centerChanged, zoomChanged };
+}
+
 /**
  * Tracks programmatic map moves without a fixed wall-clock timer:
  * - `center_changed` is ignored while a programmatic move is settling.

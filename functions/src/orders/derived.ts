@@ -119,6 +119,7 @@ export function shouldNotifyPaymentConfirmed(
 ): boolean {
   return Boolean(
     after &&
+    after.entryType !== 'Staff' &&
     String(after.paymentMethod || '').toLowerCase() === 'gcash' &&
     after.paymentStatus === 'PAID' &&
     before?.paymentStatus !== 'PAID',

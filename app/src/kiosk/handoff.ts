@@ -115,3 +115,18 @@ export function validPending(value: unknown): value is PendingPayment {
     && Array.isArray(p.items) && p.items.length > 0 && p.items.every(validItem)
     && validReceipt(p.receipt);
 }
+
+/**
+ * Decides how checkout should handle a `watchStaff` update.
+ * While a submission is in flight (`loading`), staff state changes are deferred
+ * so neither `isStaff` nor `loading` mutates before `placeOrder` settles.
+ */
+export function resolveStaffCheckoutSync(
+  wasStaff: boolean,
+  nextStaff: boolean,
+  loading: boolean,
+): 'noop' | 'apply' | 'defer' {
+  if (loading) return 'defer';
+  if (wasStaff === nextStaff) return 'noop';
+  return 'apply';
+}

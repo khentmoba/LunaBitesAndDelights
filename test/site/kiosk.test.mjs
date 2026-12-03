@@ -562,3 +562,34 @@ test('checkout form name and phone maxlength match placeOrder server caps', asyn
   assert.equal(phone?.getAttribute('maxlength'), '32');
   dom.window.close();
 });
+
+test('mapViewportDiffers detects no-op moves so MapMoveGuard never sticks on identical center and zoom', async () => {
+  const { mapViewportDiffers } = await import('../../app/src/kiosk/geo.ts');
+  assert.deepEqual(
+    mapViewportDiffers({ lat: 9.020509, lng: 125.517591 }, 17, 9.020509, 125.517591, 17),
+    { centerChanged: false, zoomChanged: false },
+  );
+  assert.deepEqual(
+    mapViewportDiffers({ lat: 9.020509, lng: 125.517591 }, 15, 9.020509, 125.517591, 17),
+    { centerChanged: false, zoomChanged: true },
+  );
+  assert.deepEqual(
+    mapViewportDiffers({ lat: 9.020509, lng: 125.517591 }, 17, 9.021, 125.517591, 17),
+    { centerChanged: true, zoomChanged: false },
+  );
+  assert.deepEqual(
+    mapViewportDiffers(null, undefined, 9.020509, 125.517591, 17),
+    { centerChanged: true, zoomChanged: true },
+  );
+});
+
+test('resolveStaffCheckoutSync defers staff updates while checkout submission is in flight', async () => {
+  const { resolveStaffCheckoutSync } = await import('../../app/src/kiosk/handoff.ts');
+  assert.equal(resolveStaffCheckoutSync(false, false, false), 'noop');
+  assert.equal(resolveStaffCheckoutSync(true, true, false), 'noop');
+  assert.equal(resolveStaffCheckoutSync(false, true, false), 'apply');
+  assert.equal(resolveStaffCheckoutSync(true, false, false), 'apply');
+  assert.equal(resolveStaffCheckoutSync(false, true, true), 'defer');
+  assert.equal(resolveStaffCheckoutSync(true, false, true), 'defer');
+  assert.equal(resolveStaffCheckoutSync(true, true, true), 'defer');
+});

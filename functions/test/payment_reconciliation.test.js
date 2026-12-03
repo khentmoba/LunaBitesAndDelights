@@ -938,3 +938,35 @@ test('claimCheckoutCreationLease serializes concurrent creation and allows repla
   assert.strictEqual(persisted.sessionId, 'cs_fresh');
   assert.strictEqual(docState.checkoutCreatingAt, null);
 });
+
+test('reconcilePaidCheckoutSession marks matching paid sessions PAID and rejects amount mismatches', async () => {
+  const { reconcilePaidCheckoutSession } = require('../lib/payments/create_checkout');
+  const calls = [];
+  const markPaid = async (...args) => {
+    calls.push(args);
+    return { transitioned: true, alreadyPaid: false };
+  };
+  const orderRef = { id: 'ord_paid_1' };
+  const orderData = { orderId: 'LU-PAID-1', totalAmount: 99 };
+
+  const ok = await reconcilePaidCheckoutSession(
+    orderRef,
+    orderData,
+    'cs_paid_1',
+    [{ id: 'pay_1', attributes: { status: 'paid', amount: 9900, currency: 'PHP' } }],
+    markPaid,
+  );
+  assert.strictEqual(ok, true);
+  assert.strictEqual(calls.length, 1);
+  assert.deepStrictEqual(calls[0], [orderRef, 'pay_1', 'LU-PAID-1', 'cs_paid_1', 9900]);
+
+  const mismatch = await reconcilePaidCheckoutSession(
+    orderRef,
+    orderData,
+    'cs_paid_1',
+    [{ id: 'pay_2', attributes: { status: 'paid', amount: 5000, currency: 'PHP' } }],
+    markPaid,
+  );
+  assert.strictEqual(mismatch, false);
+  assert.strictEqual(calls.length, 1);
+});

@@ -827,7 +827,7 @@ export async function reconcileMissedOrderNotifications(
   const outcomes = await runBounded(jobs, concurrency, async ({ orderDoc }) => {
     const orderData = orderDoc.data();
     try {
-      const res = await notifyOrderOnce(orderDoc.id, orderData, '', { source: 'reconciler' });
+      const res = await notifyOrderOnce(orderDoc.id, orderData, '', { db, source: 'reconciler' });
       return { orderDocId: orderDoc.id, orderData, sent: res.sent, error: null as unknown };
     } catch (err) {
       return { orderDocId: orderDoc.id, orderData, sent: false, error: err };

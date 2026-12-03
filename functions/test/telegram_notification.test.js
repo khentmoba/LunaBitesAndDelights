@@ -1082,4 +1082,79 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
       if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
     }
   });
+
+  test('reconcileMissedOrderNotifications forwards injected db to notifyOrderOnce', async () => {
+    const { reconcileMissedOrderNotifications } = require('../lib/orders/send_notification');
+    const { setBot } = require('../lib/telegram_api');
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = '123456:TESTTOKEN';
+    process.env.TELEGRAM_CHAT_ID = 'chatA';
+    let txCalls = 0;
+    const notifDocs = new Map();
+    const nowMs = 1_750_000_000_000;
+    const orderDoc = {
+      id: 'ord_reconcile_db_1',
+      data: () => ({
+        orderId: 'LU-REC-DB-1',
+        customerName: 'Ana',
+        type: 'Pickup',
+        paymentMethod: 'Cash',
+        paymentStatus: 'NOT PAID',
+        status: 'Pending',
+        totalAmount: 99,
+        items: [{ name: 'Shawarma Wrap', variant: 'Buy 1 Take 1', price: 99, quantity: 1 }],
+        timestamp: { toMillis: () => nowMs - 120_000, toDate: () => new Date(nowMs - 120_000) },
+      }),
+    };
+    const fakeDb = {
+      collection(name) {
+        const q = {
+          doc(id) {
+            return {
+              id,
+              collection: name,
+              async set(data) {
+                notifDocs.set(id, { ...(notifDocs.get(id) || {}), ...data });
+              },
+            };
+          },
+          where() { return q; },
+          orderBy() { return q; },
+          limit() { return q; },
+          async get() { return { docs: [orderDoc] }; },
+        };
+        return q;
+      },
+      async getAll() {
+        return [{ exists: false, data: () => undefined }];
+      },
+      async runTransaction(fn) {
+        txCalls++;
+        return fn({
+          async get(ref) {
+            const d = notifDocs.get(ref.id);
+            return { exists: !!d, data: () => d };
+          },
+          set(ref, data) {
+            notifDocs.set(ref.id, { ...(notifDocs.get(ref.id) || {}), ...data });
+          },
+        });
+      },
+    };
+    setBot({
+      async sendMessage() { return { message_id: 1 }; },
+      async sendPhoto() { return { message_id: 2 }; },
+    });
+    try {
+      const summary = await reconcileMissedOrderNotifications(fakeDb, { nowMs, paidDocs: [] });
+      assert.equal(txCalls, 1, 'notifyOrderOnce should claim lease on the injected db');
+      assert.equal(summary.sent, 1);
+      assert.equal(notifDocs.get('ord_reconcile_db_1')?.telegramSent, true);
+    } finally {
+      setBot(null);
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
 });
