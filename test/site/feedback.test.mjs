@@ -211,3 +211,159 @@ test('mountNotes removes its click listener on cleanup and renders server counts
     globalThis.HTMLElement = prevHTMLElement;
   }
 });
+
+test('mountNotes surfaces success:false errors and preserves cross-tab counts when counts are omitted', async () => {
+  const dom = new JSDOM('<div id="app"></div>', { url: 'https://lunabitesanddelights.test/staff/notes/' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+
+  const responses = [
+    { success: false, error: 'Notes service unavailable' },
+    {
+      success: true,
+      notes: [
+        {
+          id: 'n1', category: 'bug', message: 'Open note', contact: '', page: '/',
+          orderNumber: '', viewport: '390x844', status: 'open', telegramSent: true,
+          createdAt: '2026-12-03T04:18:00.000Z', resolvedAt: null, resolvedBy: null,
+        },
+      ],
+      counts: { open: 1, done: 5, total: 6 },
+    },
+    {
+      success: true,
+      notes: [
+        {
+          id: 'n1', category: 'bug', message: 'Open note', contact: '', page: '/',
+          orderNumber: '', viewport: '390x844', status: 'open', telegramSent: true,
+          createdAt: '2026-12-03T04:18:00.000Z', resolvedAt: null, resolvedBy: null,
+        },
+      ],
+    },
+  ];
+  globalThis.__notesEdgeResponses = responses;
+
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.includes('app/src/staff/notes.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://notes-edge-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://notes-edge-snackbar', shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === 'stub://notes-edge-firebase') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export async function callFn() {
+            return globalThis.__notesEdgeResponses.shift() ?? { success: true, notes: [] };
+          }`,
+        };
+      }
+      if (url === 'stub://notes-edge-snackbar') {
+        return { format: 'module', shortCircuit: true, source: 'export function snack() {}' };
+      }
+      return next(url, context);
+    },
+  });
+
+  try {
+    const { mountNotes } = await import(`../../app/src/staff/notes.ts?edge=${Date.now()}`);
+    const root = dom.window.document.getElementById('app');
+    const cleanup = mountNotes(root, () => ({ uid: 's1', name: 'Staff', role: 'staff' }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.match(root.textContent, /Notes service unavailable/, 'success:false must render error state');
+    assert.doesNotMatch(root.textContent, /All caught up!/, 'success:false must not show empty caught-up state');
+
+    // Refresh loads counts { open: 1, done: 5, total: 6 }
+    root.querySelector('[data-act="refresh"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(root.textContent, /Open 1/);
+    assert.match(root.textContent, /Done 5/);
+    assert.match(root.textContent, /All 6/);
+
+    // Next refresh omits res.counts while filtered to 'open' — must not zero out Done count
+    root.querySelector('[data-act="refresh"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(root.textContent, /Open 1/);
+    assert.match(root.textContent, /Done 5/);
+    assert.match(root.textContent, /All 6/);
+
+    cleanup();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__notesEdgeResponses;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+  }
+});
+
+test('storefront note dialog keeps submit locked if reopened while a submission is in flight', async () => {
+  for (const [rel, expectedPage] of [
+    ['build/app/index.html', '/'],
+    ['build/app/menu/index.html', '/menu/'],
+  ]) {
+    const file = join(root, rel);
+    assert.ok(existsSync(file), `${rel} must exist after build`);
+    const html = readFileSync(file, 'utf8');
+    const dom = new JSDOM(html, {
+      runScripts: 'outside-only',
+      url: `https://lunabitesanddelights.test${expectedPage}`,
+    });
+    const { window } = dom;
+    const { document } = window;
+    let resolveFetch;
+    let fetchCount = 0;
+    window.fetch = () => {
+      fetchCount += 1;
+      return new Promise((resolve) => {
+        resolveFetch = () => resolve({ ok: true, json: async () => ({ result: { ok: true } }) });
+      });
+    };
+
+    window.eval(inlineScriptOf(html));
+
+    const openBtn = document.querySelector('[data-open-note]');
+    const closeBtn = document.querySelector('[data-note-close]');
+    const form = document.querySelector('[data-note-form]');
+    const done = document.querySelector('[data-note-done]');
+    const msg = document.querySelector('[data-note-message]');
+    const send = document.querySelector('[data-note-send]');
+
+    openBtn.click();
+    msg.value = 'First note in flight';
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(fetchCount, 1);
+    assert.equal(send.disabled, true);
+
+    // Close and reopen while fetch is still pending
+    closeBtn.click();
+    openBtn.click();
+    assert.equal(send.disabled, true, `${rel}: reopening during in-flight submit must keep Send disabled`);
+    assert.equal(send.textContent, 'Sending...');
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(fetchCount, 1, `${rel}: must not allow a second overlapping submit`);
+
+    // Resolve in-flight request, then reopen cleanly for a fresh note
+    resolveFetch();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(form.hidden, true);
+    assert.equal(done.hidden, false);
+
+    closeBtn.click();
+    openBtn.click();
+    assert.equal(form.hidden, false);
+    assert.equal(done.hidden, true);
+    assert.equal(send.disabled, false);
+    assert.equal(send.textContent, 'Send note');
+
+    dom.window.close();
+  }
+});

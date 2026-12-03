@@ -831,6 +831,40 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     assert.deepEqual(summary, { checked: 0, retried: 0, sent: 0, failed: 0 });
   });
 
+  test('reconcileMissedPaymentNotifications skips staff-entered GCash orders', async () => {
+    const { reconcileMissedPaymentNotifications } = require('../lib/orders/send_notification');
+    process.env.TELEGRAM_TOKEN = 'test-token';
+    process.env.TELEGRAM_CHAT_ID = '555';
+
+    const nowMs = 1_700_000_000_000;
+    let getAllCalled = false;
+    const fakeDb = {
+      collection(name) {
+        throw new Error(`Unexpected collection query: ${name}`);
+      },
+      async getAll() {
+        getAllCalled = true;
+        return [];
+      },
+    };
+    const staffPaidDoc = {
+      id: 'ord_staff_gcash_paid',
+      data: () => ({
+        entryType: 'Staff',
+        paymentMethod: 'GCash',
+        paymentStatus: 'PAID',
+        paidAt: new Date(nowMs - 120_000).toISOString(),
+      }),
+    };
+
+    const summary = await reconcileMissedPaymentNotifications(fakeDb, {
+      nowMs,
+      paidDocs: [staffPaidDoc],
+    });
+    assert.equal(getAllCalled, false, 'should skip Staff-entered paid GCash orders before inspecting notification docs');
+    assert.deepEqual(summary, { checked: 0, retried: 0, sent: 0, failed: 0 });
+  });
+
   test('runOrderNotificationReconciliation runs order and payment passes sequentially with shared paidDocs', async () => {
     const { runOrderNotificationReconciliation } = require('../lib/orders/send_notification');
     const sharedDocs = [{ id: 'ord_1' }];
