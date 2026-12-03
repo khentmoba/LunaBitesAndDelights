@@ -1,0 +1,13 @@
+---
+import Staff from '../../layouts/Staff.astro';
+import '../../staff/notes.css';
+---
+<Staff title="Customer Notes · Luna Bites & Delights" ground="blush">
+<div id="app" class="staff-boot"></div>
+</Staff>
+<script>
+import { gate } from '../../staff/gate.ts';
+import { mountNotes } from '../../staff/notes.ts';
+
+gate(document.getElementById('app')!, mountNotes);
+</script>

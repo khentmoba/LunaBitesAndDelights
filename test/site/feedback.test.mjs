@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { registerHooks } from 'node:module';
+import { JSDOM } from 'jsdom';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+function inlineScriptOf(html) {
+  const matches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  return matches.length ? matches[matches.length - 1][1] : '';
+}
+
+test('storefront and menu footer note dialog opens, switches chips, validates, and submits', async () => {
+  for (const [rel, expectedPage] of [
+    ['build/app/index.html', '/'],
+    ['build/app/menu/index.html', '/menu/'],
+  ]) {
+    const file = join(root, rel);
+    assert.ok(existsSync(file), `${rel} must exist after build`);
+    const html = readFileSync(file, 'utf8');
+    const dom = new JSDOM(html, {
+      runScripts: 'outside-only',
+      url: `https://lunabitesanddelights.test${expectedPage}`,
+    });
+    const { window } = dom;
+    window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+
+    const calls = [];
+    window.fetch = async (url, init) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ result: { success: true, id: 'n1' } }) };
+    };
+
+    window.eval(inlineScriptOf(html));
+
+    const doc = window.document;
+    const openBtn = doc.querySelector('[data-open-note]');
+    const dlg = doc.querySelector('[data-note-dialog]');
+    assert.ok(openBtn, `${rel} must include footer Leave a note button`);
+    assert.ok(dlg, `${rel} must include note dialog`);
+
+    openBtn.click();
+    assert.ok(dlg.hasAttribute('open'), `${rel} dialog opens on footer click`);
+
+    const bugChip = dlg.querySelector('[data-note-chip="bug"]');
+    bugChip.click();
+    assert.equal(bugChip.getAttribute('aria-checked'), 'true');
+
+    const msg = dlg.querySelector('[data-note-message]');
+    const form = dlg.querySelector('[data-note-form]');
+    const err = dlg.querySelector('[data-note-err]');
+    msg.value = 'hi';
+    form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    assert.equal(err.hidden, false, 'short message shows validation error');
+    assert.equal(calls.length, 0);
+
+    msg.value = 'Button overlapped on my phone';
+    msg.dispatchEvent(new window.Event('input'));
+    dlg.querySelector('[data-note-contact]').value = 'Ana';
+    form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.data.category, 'bug');
+    assert.equal(calls[0].body.data.message, 'Button overlapped on my phone');
+    assert.equal(calls[0].body.data.contact, 'Ana');
+    assert.equal(calls[0].body.data.page, expectedPage);
+    assert.equal(dlg.querySelector('[data-note-done]').hidden, false);
+  }
+});
+
+test('staff notes page builds cleanly without inline scripts or handlers', () => {
+  const notesHtmlPath = join(root, 'build', 'app', 'staff', 'notes', 'index.html');
+  assert.ok(existsSync(notesHtmlPath), 'build/app/staff/notes/index.html must exist');
+  const html = readFileSync(notesHtmlPath, 'utf8');
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, 'staff notes must not have inline scripts');
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i, 'staff notes must not have inline event handlers');
+});
+
+test('renderNoteCard escapes untrusted HTML and renders open/done states', async () => {
+  const { renderNoteCard } = await import('../../app/src/staff/notes.ts');
+  const openHtml = renderNoteCard(
+    {
+      id: 'note1',
+      category: 'menu',
+      message: 'Add <script>alert(1)</script> shake',
+      contact: '<b>Ana</b>',
+      page: '/kiosk/receipt',
+      orderNumber: 'ORD-77',
+      viewport: '390x844',
+      status: 'open',
+      telegramSent: true,
+      createdAt: '2026-12-03T04:00:00.000Z',
+      resolvedAt: null,
+      resolvedBy: null,
+    },
+    false,
+  );
+  assert.doesNotMatch(openHtml, /<script>/);
+  assert.doesNotMatch(openHtml, /<b>Ana<\/b>/);
+  assert.match(openHtml, /Menu wish/);
+  assert.match(openHtml, /ORD-77/);
+  assert.match(openHtml, /Mark Done/);
+
+  const doneHtml = renderNoteCard(
+    {
+      id: 'note2',
+      category: 'bug',
+      message: 'Fixed issue',
+      contact: '',
+      page: '/',
+      orderNumber: '',
+      viewport: '',
+      status: 'done',
+      telegramSent: false,
+      createdAt: '',
+      resolvedAt: '2026-12-03T05:00:00.000Z',
+      resolvedBy: 'staff1',
+    },
+    false,
+  );
+  assert.match(doneHtml, /is-done/);
+  assert.match(doneHtml, /Reopen/);
+});
+
+test('formatNoteTime renders month/day and time without duplicating the ISO date', async () => {
+  const { formatNoteTime } = await import('../../app/src/staff/notes.ts');
+  const formatted = formatNoteTime('2026-12-03T04:18:00.000Z');
+  assert.ok(formatted.includes('·'), `expected separator in ${formatted}`);
+  assert.doesNotMatch(formatted, /\d{4}-\d{2}-\d{2}/, 'must not repeat YYYY-MM-DD');
+  assert.equal(formatNoteTime(''), '');
+  assert.equal(formatNoteTime('not-a-date'), '');
+});
+
+test('mountNotes removes its click listener on cleanup and renders server counts', async () => {
+  const dom = new JSDOM('<div id="app"></div>', { url: 'https://lunabitesanddelights.test/staff/notes/' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+
+  const fnCalls = [];
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.includes('app/src/staff/notes.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://notes-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://notes-snackbar', shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === 'stub://notes-firebase') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export async function callFn(name, params) {
+            globalThis.__notesFnCalls.push({ name, params });
+            if (name === 'getCustomerFeedback') {
+              return {
+                success: true,
+                notes: [{
+                  id: 'n1', category: 'bug', message: 'Test note', contact: '', page: '/',
+                  orderNumber: '', viewport: '390x844', status: 'open', telegramSent: true,
+                  createdAt: '2026-12-03T04:18:00.000Z', resolvedAt: null, resolvedBy: null,
+                }],
+                counts: { open: 250, done: 40, total: 290 },
+              };
+            }
+            return { success: true };
+          }`,
+        };
+      }
+      if (url === 'stub://notes-snackbar') {
+        return { format: 'module', shortCircuit: true, source: 'export function snack() {}' };
+      }
+      return next(url, context);
+    },
+  });
+
+  globalThis.__notesFnCalls = fnCalls;
+  try {
+    const { mountNotes } = await import(`../../app/src/staff/notes.ts?cleanup=${Date.now()}`);
+    const root = dom.window.document.getElementById('app');
+    const staff = { uid: 's1', name: 'Staff', role: 'staff' };
+    const cleanup1 = mountNotes(root, () => staff);
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.match(root.textContent, /Open 250/);
+    assert.match(root.textContent, /Done 40/);
+    assert.match(root.textContent, /All 290/);
+
+    cleanup1();
+    const cleanup2 = mountNotes(root, () => staff);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const callsBefore = fnCalls.length;
+    root.querySelector('[data-act="refresh"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fnCalls.length - callsBefore, 1, 'refresh click must fire once after remount');
+    cleanup2();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__notesFnCalls;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+  }
+});

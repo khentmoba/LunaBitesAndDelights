@@ -38,6 +38,7 @@ const ACTIONS: { icon: IconName; title: string; sub: string; color: string; act:
   { icon: 'receipt_long_rounded', title: 'Order History', sub: 'Recent orders', color: 'var(--purple)', act: 'history' },
   { icon: 'menu_book_rounded', title: 'Menu Manager', sub: 'View menu items', color: 'var(--success)', act: 'walkin' },
   { icon: 'tv_rounded', title: 'KDS Display', sub: 'Kitchen display system', color: 'var(--warning)', act: 'kds' },
+  { icon: 'receipt_long_outlined', title: 'Customer Notes', sub: 'Bugs, ideas & wishes', color: 'var(--pink-ink)', act: 'notes' },
 ];
 
 export function orderTile(o: Tile): string {
@@ -256,6 +257,7 @@ ${
     else if (act === 'history') void showSheet();
     else if (act === 'walkin') go('/kiosk/menu');
     else if (act === 'kds') go('/staff/kds');
+    else if (act === 'notes') go('/staff/notes');
   });
 
   let resizeRaf = 0;
