@@ -227,7 +227,32 @@ test('names and PH mobile numbers validate as the Flutter kiosk did', () => {
   assert.equal(order.validateName('Ana Reyes'), null);
   for (const ok of ['09171234567', '0917 123 4567', '0917-123-4567', '+639171234567', '639171234567']) assert.equal(order.validatePhone(ok), null, ok);
   assert.equal(order.validatePhone(''), 'Phone is required');
-  for (const bad of ['0817123456', '0917123456', '091712345678', '+6309171234567']) assert.equal(order.validatePhone(bad), 'Enter a valid PH mobile number', bad);
+  assert.equal(order.validatePhone('0917123456'), 'Missing 1 digit (11 digits: 09XX XXX XXXX)');
+  assert.equal(order.validatePhone('091712345'), 'Missing 2 digits (11 digits: 09XX XXX XXXX)');
+  assert.equal(order.validatePhone('091712345678'), '1 digit too many (11 digits: 09XX XXX XXXX)');
+  assert.equal(order.validatePhone('0817123456'), 'PH mobile numbers start with 09 (e.g. 0917 123 4567)');
+  assert.equal(order.validatePhone('+6309171234567'), 'Drop the 0 after +63 (e.g. +63 917 123 4567)');
+  assert.equal(order.validatePhone('+63917123456'), 'Missing 1 digit (+63 9XX XXX XXXX)');
+  assert.equal(order.validatePhone('9171234567'), 'Start with 09 or +639 (e.g. 0917 123 4567)');
+  assert.equal(order.validatePhone('0917abc4567'), 'Use digits only (e.g. 0917 123 4567)');
+  assert.deepEqual(order.inspectPhone('0917 123 456'), {
+    status: 'invalid',
+    digits: 10,
+    expected: 11,
+    error: 'Missing 1 digit (11 digits: 09XX XXX XXXX)',
+  });
+  assert.deepEqual(order.inspectPhone('0917 123 4567'), {
+    status: 'valid',
+    digits: 11,
+    expected: 11,
+    error: null,
+  });
+  assert.deepEqual(order.inspectPhone('+63 917 123 4567'), {
+    status: 'valid',
+    digits: 12,
+    expected: 12,
+    error: null,
+  });
 });
 
 test('order numbers and date labels use Philippine time', () => {
@@ -560,6 +585,10 @@ test('checkout form name and phone maxlength match placeOrder server caps', asyn
   const phone = dom.window.document.querySelector('input[name="phone"]');
   assert.equal(name?.getAttribute('maxlength'), '100');
   assert.equal(phone?.getAttribute('maxlength'), '32');
+  assert.equal(phone?.getAttribute('aria-invalid'), 'false');
+  assert.equal(phone?.getAttribute('data-error'), 'phone-error');
+  assert.ok(dom.window.document.querySelector('[data-phone-count]'));
+  assert.ok(dom.window.document.querySelector('#phone-error[data-phone-error][hidden]'));
   dom.window.close();
 });
 
