@@ -52,11 +52,66 @@ export function validateName(v: string, max = 100): string | null {
   return null;
 }
 
+export interface PhoneCheck {
+  status: 'empty' | 'valid' | 'invalid';
+  digits: number;
+  expected: number;
+  error: string | null;
+}
+
+export function inspectPhone(v: string): PhoneCheck {
+  const compact = v.trim().replace(/[\s-]/g, '');
+  if (compact.length === 0) {
+    return { status: 'empty', digits: 0, expected: 11, error: 'Phone is required' };
+  }
+  const digits = (compact.match(/\d/g) ?? []).length;
+  const isIntl = compact.startsWith('+63') || compact.startsWith('63');
+  const expected = isIntl ? 12 : 11;
+
+  if (!/^\+?\d+$/.test(compact)) {
+    return { status: 'invalid', digits, expected, error: 'Use digits only (e.g. 0917 123 4567)' };
+  }
+
+  if (isIntl) {
+    const prefix = compact.startsWith('+') ? '+63' : '63';
+    const rest = compact.slice(prefix.length);
+    if (rest.startsWith('0')) {
+      return { status: 'invalid', digits, expected: 12, error: `Drop the 0 after ${prefix} (e.g. ${prefix} 917 123 4567)` };
+    }
+    if (rest.length > 0 && rest[0] !== '9') {
+      return { status: 'invalid', digits, expected: 12, error: 'PH mobile numbers start with 09 or +639' };
+    }
+    if (digits < 12) {
+      const missing = 12 - digits;
+      return { status: 'invalid', digits, expected: 12, error: `Missing ${missing} ${missing === 1 ? 'digit' : 'digits'} (${prefix} 9XX XXX XXXX)` };
+    }
+    if (digits > 12) {
+      const extra = digits - 12;
+      return { status: 'invalid', digits, expected: 12, error: `${extra} ${extra === 1 ? 'digit' : 'digits'} too many (${prefix} 9XX XXX XXXX)` };
+    }
+    return { status: 'valid', digits: 12, expected: 12, error: null };
+  }
+
+  if (compact.startsWith('0')) {
+    if (compact.length >= 2 && compact[1] !== '9') {
+      return { status: 'invalid', digits, expected: 11, error: 'PH mobile numbers start with 09 (e.g. 0917 123 4567)' };
+    }
+    if (digits < 11) {
+      const missing = 11 - digits;
+      return { status: 'invalid', digits, expected: 11, error: `Missing ${missing} ${missing === 1 ? 'digit' : 'digits'} (11 digits: 09XX XXX XXXX)` };
+    }
+    if (digits > 11) {
+      const extra = digits - 11;
+      return { status: 'invalid', digits, expected: 11, error: `${extra} ${extra === 1 ? 'digit' : 'digits'} too many (11 digits: 09XX XXX XXXX)` };
+    }
+    return { status: 'valid', digits: 11, expected: 11, error: null };
+  }
+
+  return { status: 'invalid', digits, expected, error: 'Start with 09 or +639 (e.g. 0917 123 4567)' };
+}
+
 export function validatePhone(v: string): string | null {
-  const p = v.trim().replace(/[\s-]/g, '');
-  if (p.length === 0) return 'Phone is required';
-  if (!/^(\+?63|0)9\d{9}$/.test(p)) return 'Enter a valid PH mobile number';
-  return null;
+  return inspectPhone(v).error;
 }
 
 const two = (n: number) => String(n).padStart(2, '0');

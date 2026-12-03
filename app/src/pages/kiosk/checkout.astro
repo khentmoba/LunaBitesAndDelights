@@ -95,13 +95,34 @@ const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', '
         </label>
       </div>
 
-      <label class="co-field">
-        <span class="co-field__label" data-phone-label>CONTACT NUMBER</span>
-        <span class="co-input">
+      <div class="co-field">
+        <div class="co-field__head">
+          <label class="co-field__label" for="co-phone" data-phone-label>CONTACT NUMBER</label>
+          <span class="co-field__count" data-phone-count aria-hidden="true">11 digits</span>
+        </div>
+        <label class="co-input" data-phone-box>
           <span class="icon" aria-hidden="true">{glyph('phone_rounded')}</span>
-          <input name="phone" type="tel" placeholder="e.g. 09XX XXX XXXX" autocomplete="tel" enterkeyhint="done" maxlength="32">
-        </span>
-      </label>
+          <input
+            id="co-phone"
+            name="phone"
+            type="tel"
+            inputmode="tel"
+            placeholder="e.g. 09XX XXX XXXX"
+            autocomplete="tel"
+            enterkeyhint="done"
+            maxlength="32"
+            aria-invalid="false"
+            aria-describedby="phone-format-hint"
+            data-error="phone-error"
+          >
+          <span class="icon co-input__status" data-phone-status aria-hidden="true" hidden></span>
+        </label>
+        <span class="sr-only" id="phone-format-hint">11-digit Philippine mobile number starting with 09, or +639</span>
+        <p class="co-field__error" id="phone-error" data-phone-error hidden>
+          <span class="icon" role="img" aria-label="Error">{glyph('error_outline_rounded')}</span>
+          <span data-phone-error-text></span>
+        </p>
+      </div>
 
       <div class="co-submit">
         <p class="co-blocked" data-blocked hidden><span class="icon" aria-hidden="true">{glyph('location_on_outlined')}</span><span>Pin your delivery address on the map above to continue.</span></p>
@@ -160,12 +181,26 @@ body { overflow: hidden; }
 .co-details { margin-bottom: 14px; }
 .co-field { display: flex; flex-direction: column; gap: 8px; }
 .co-field--name { margin-bottom: 16px; }
+.co-field__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .co-field__label { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; line-height: 1.2; }
+.co-field__count { font-size: 12px; font-weight: 700; letter-spacing: .4px; line-height: 1.2; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.co-field__count.is-valid { color: var(--success); }
+.co-field__count.is-invalid { color: var(--error); }
+.co-field__error { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--error); }
+.co-field__error .icon { flex: none; font-size: 17px; margin-top: 1px; }
 /* OutlineInputBorder, 1.5px rule, 2px plate when focused, painted inside a 48px compact box. */
 .co-input { position: relative; display: flex; align-items: center; min-height: 48px; border-radius: var(--radius); background: #fff; box-shadow: inset 0 0 0 1.5px var(--rule); }
 .co-input:focus-within { box-shadow: inset 0 0 0 2px var(--plate); }
+.co-input.is-valid { box-shadow: inset 0 0 0 1.5px var(--success); }
+.co-input.is-valid:focus-within { box-shadow: inset 0 0 0 2px var(--success); }
+.co-input.is-invalid { background: #FFF7F7; box-shadow: inset 0 0 0 1.5px var(--error); }
+.co-input.is-invalid:focus-within { box-shadow: inset 0 0 0 2px var(--error); }
 .co-input > .icon { flex: none; width: 40px; font-size: 20px; text-align: center; color: var(--pink-ink); }
+.co-input > .co-input__status { width: 40px; font-size: 20px; }
+.co-input.is-valid > .co-input__status { color: var(--success); }
+.co-input.is-invalid > .co-input__status { color: var(--error); }
 .co-input input, .co-input textarea { flex: 1; min-width: 0; align-self: stretch; margin: 0; padding: 0 20px 0 4px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 16px; font-weight: 600; letter-spacing: .5px; line-height: 24px; color: var(--ink); caret-color: var(--plate); }
+.co-input.is-valid input, .co-input.is-invalid input { padding-right: 4px; }
 .co-input ::placeholder { color: var(--ink-muted); font-size: 14px; font-weight: 600; opacity: 1; }
 .co-input--area { align-items: flex-start; }
 .co-input--area > .icon { margin-top: 14px; }
@@ -214,7 +249,7 @@ import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { DRAFT, PENDING, RECEIPT, load, resolveStaffCheckoutSync, save, type CheckoutDraft, type PendingPayment, type Receipt } from '../../kiosk/handoff';
 import {
-  STORE, localStamp, newIdempotencyKey, orderItems, orderNumberFor, phtDateLabel, placeOrder, rejectionFor, statusesFor,
+  STORE, inspectPhone, localStamp, newIdempotencyKey, orderItems, orderNumberFor, phtDateLabel, placeOrder, rejectionFor, statusesFor,
   validateName, validatePhone, type Order, type OrderType, type PaymentMethod,
 } from '../../kiosk/order';
 import { snack } from '../../kiosk/snackbar';
@@ -228,6 +263,18 @@ const nameInput = form.elements.namedItem('name') as HTMLInputElement;
 const phoneInput = form.elements.namedItem('phone') as HTMLInputElement;
 const addressInput = form.elements.namedItem('address') as HTMLTextAreaElement;
 const confirmBtn = $<HTMLButtonElement>('[data-confirm]');
+const phoneBox = $('[data-phone-box]');
+const phoneCount = $('[data-phone-count]');
+const phoneStatus = $('[data-phone-status]');
+const phoneError = $('[data-phone-error]');
+const phoneErrorText = $('[data-phone-error-text]');
+
+const announcer = document.createElement('div');
+announcer.setAttribute('aria-live', 'polite');
+announcer.className = 'sr-only';
+document.body.append(announcer);
+let announceTimer: ReturnType<typeof setTimeout> | undefined;
+let lastAnnouncedPhoneError = '';
 
 const fresh = (): CheckoutDraft => ({
   name: '', phone: '', address: '', orderType: 'Pickup', paymentMethod: 'Cash',
@@ -237,6 +284,68 @@ let draft: CheckoutDraft = fresh();
 let loading = false;
 /** session.isStaff: a signed-in staff member rings walk-ins up here (POS checkout). */
 let isStaff = false;
+let phoneTouched = false;
+
+function setPhoneDescribedBy(showError: boolean) {
+  const errorId = phoneInput.dataset.error;
+  const ids = (phoneInput.getAttribute('aria-describedby') || '')
+    .split(/\s+/)
+    .filter((id) => id && id !== errorId);
+  if (showError && errorId) ids.push(errorId);
+  if (ids.length) phoneInput.setAttribute('aria-describedby', ids.join(' '));
+  else phoneInput.removeAttribute('aria-describedby');
+}
+
+function renderPhoneState(announce = false) {
+  const check = inspectPhone(phoneInput.value);
+  const optionalEmpty = isStaff && check.status === 'empty';
+  const valid = check.status === 'valid';
+  const showError = !isStaff && check.status !== 'valid' && (phoneTouched || check.digits > check.expected);
+
+  phoneInput.setCustomValidity(isStaff ? '' : (check.error ?? ''));
+  phoneInput.setAttribute('aria-invalid', String(showError));
+  setPhoneDescribedBy(showError);
+
+  phoneBox.classList.toggle('is-valid', valid);
+  phoneBox.classList.toggle('is-invalid', showError);
+
+  phoneCount.hidden = optionalEmpty;
+  phoneCount.classList.toggle('is-valid', valid);
+  phoneCount.classList.toggle('is-invalid', showError);
+  if (check.status === 'empty') {
+    phoneCount.textContent = '11 digits';
+  } else if (valid) {
+    phoneCount.textContent = `${check.digits} / ${check.expected} · Valid`;
+  } else {
+    phoneCount.textContent = `${check.digits} / ${check.expected}`;
+  }
+
+  if (valid) {
+    phoneStatus.textContent = glyph('check_circle_rounded');
+    phoneStatus.hidden = false;
+  } else if (showError) {
+    phoneStatus.textContent = glyph('error_outline_rounded');
+    phoneStatus.hidden = false;
+  } else {
+    phoneStatus.hidden = true;
+  }
+
+  phoneError.hidden = !showError;
+  phoneErrorText.textContent = showError && check.error ? check.error : '';
+
+  if (showError && check.error) {
+    if (announce && check.error !== lastAnnouncedPhoneError) {
+      clearTimeout(announceTimer);
+      announcer.textContent = '';
+      lastAnnouncedPhoneError = check.error;
+      const message = `Contact number: Error: ${check.error}`;
+      announceTimer = setTimeout(() => { announcer.textContent = message; }, 500);
+    }
+  } else {
+    clearTimeout(announceTimer);
+    lastAnnouncedPhoneError = '';
+  }
+}
 
 const persist = () => save(DRAFT, draft);
 function clearPending() {
@@ -266,6 +375,7 @@ function renderStaff() {
   $('[data-name-label]').textContent = isStaff ? 'FULL NAME (OPTIONAL FOR POS)' : 'FULL NAME';
   nameInput.placeholder = isStaff ? 'e.g. Walk-in Customer (Default)' : 'e.g. Juan Dela Cruz';
   $('[data-phone-label]').textContent = isStaff ? 'CONTACT NUMBER (OPTIONAL FOR POS)' : 'CONTACT NUMBER';
+  renderPhoneState(false);
 }
 
 function renderForm() {
@@ -315,12 +425,14 @@ function restore() {
   nameInput.value = draft.name;
   phoneInput.value = draft.phone;
   addressInput.value = draft.address;
+  phoneTouched = false;
   if ((draft.pendingDocId !== null || draft.idempotencyKey) && draft.pendingCart !== cartKey()) {
     clearPending();
     persist();
   }
   loading = false;
   renderForm();
+  renderPhoneState(false);
   if (draft.gcashCancelled) {
     delete draft.gcashCancelled;
     persist();
@@ -350,6 +462,13 @@ form.addEventListener('input', () => {
   draft.address = addressInput.value;
   clearPending();
   persist();
+  renderPhoneState(false);
+});
+
+phoneInput.addEventListener('blur', () => {
+  if (loading) return;
+  phoneTouched = true;
+  renderPhoneState(true);
 });
 
 $('[data-pin]').addEventListener('click', (e) => {
@@ -377,9 +496,17 @@ async function submit() {
   const phone = phoneInput.value.trim() || (isStaff ? 'N/A' : '');
   const address = delivery ? addressInput.value.trim() : draft.orderType;
 
-  let error = (isStaff ? null : (validateName(name) ?? validatePhone(phone))) ?? rejectionFor(name, items.length, phone);
+  const nameError = isStaff ? null : validateName(name);
+  const phoneValidationError = isStaff ? null : validatePhone(phone);
+  if (!isStaff && phoneValidationError) {
+    phoneTouched = true;
+    renderPhoneState(false);
+  }
+  let error = (nameError ?? phoneValidationError) ?? rejectionFor(name, items.length, phone);
   if (!error && delivery && address.length === 0) error = 'Please pin your delivery address on the map.';
   if (error) {
+    if (nameError) nameInput.focus();
+    else if (phoneValidationError) phoneInput.focus();
     snack(error, { color: PINK });
     return;
   }

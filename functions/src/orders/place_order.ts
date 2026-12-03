@@ -14,8 +14,14 @@ export { parseIdempotencyKey } from './idempotency';
 const ORDER_TYPES = new Set(['Pickup', 'Delivery', 'Walk-In']);
 const PAYMENT_METHODS = new Set(['Cash', 'GCash']);
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
+const PH_MOBILE_RE = /^(\+?63|0)9\d{9}$/;
 const PLACE_ORDER_RATE_WINDOW_MS = 5 * 60 * 1000;
 const PLACE_ORDER_RATE_MAX = 20;
+
+export function isValidPhMobile(phone: string): boolean {
+  const compact = phone.trim().replace(/[\s-]/g, '');
+  return PH_MOBILE_RE.test(compact);
+}
 
 /** Legacy SHA-256 fingerprint (pre-entryType) for seamless dedupe across deploy boundaries. */
 export function legacyOrderPayloadFingerprint(input: {
@@ -120,6 +126,10 @@ export const placeOrder = onCall(async (request) => {
   const customerName = cleanStr(d.customerName, 100, 'customerName');
   const customerPhone = optStr(d.customerPhone, 32);
   const customerAddress = optStr(d.customerAddress, 300);
+
+  if (!isStaff && !isValidPhMobile(customerPhone)) {
+    throw new HttpsError('invalid-argument', 'Valid PH mobile number is required');
+  }
 
   if (!isStaff && type === 'Delivery' && customerAddress.length === 0) {
     throw new HttpsError('invalid-argument', 'Delivery address is required');

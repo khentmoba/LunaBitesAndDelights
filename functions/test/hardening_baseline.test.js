@@ -14,6 +14,7 @@ const { canClaimDailyReport, scheduledReportDate } = require('../lib/reporting/d
 const { isStaleUnpaidOrder, expireUnpaidUpdate, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
 const { projectOrderSummary, getLegacyItemCounts } = require('../lib/orders/kds');
 const { clientIpFromRequest } = require('../lib/util/security');
+const { isValidPhMobile } = require('../lib/orders/place_order');
 const {
   scanOrdersForDate, FALLBACK_PAGE_SIZE, MAX_FALLBACK_PAGES,
 } = require('../lib/reporting/daily_stats');
@@ -162,6 +163,15 @@ test('payment-only notification records do not qualify as order notification cla
   assert.equal(hasOrderNotificationState({ telegramSent: false, telegramStatus: 'failed' }), true);
   const notifSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
   assert.match(notifSrc, /terminal && !hasOrderNotificationState\(notifData\)/);
+});
+
+test('placeOrder PH mobile validator rejects missing or extra digits', () => {
+  for (const ok of ['09171234567', '0917 123 4567', '0917-123-4567', '+639171234567', '639171234567']) {
+    assert.equal(isValidPhMobile(ok), true, ok);
+  }
+  for (const bad of ['', '0917123456', '091712345678', '08171234567', '+6309171234567', '9171234567']) {
+    assert.equal(isValidPhMobile(bad), false, bad);
+  }
 });
 
 test('scanOrdersForDate stops at the page cap instead of reading a whole busy day', async () => {
