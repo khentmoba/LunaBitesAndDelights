@@ -62,6 +62,9 @@ export const verifyCheckoutPayment = onCall(
     if (orderData.paymentStatus === 'PAID') {
       return { paid: true, paymentStatus: 'PAID' };
     }
+    if (!hasMatchingCheckoutSession(orderData, sessionId)) {
+      throw new HttpsError('permission-denied', 'Checkout session does not match order');
+    }
 
     const auth = paymongoAuthHeader(true);
 
@@ -79,9 +82,6 @@ export const verifyCheckoutPayment = onCall(
       logger.warn(
         `Refusing verifyCheckoutPayment for ${orderDocId}: session ${sessionId} belongs to ${sessionOrderDocId}`,
       );
-      throw new HttpsError('permission-denied', 'Checkout session does not match order');
-    }
-    if (!hasMatchingCheckoutSession(orderData, sessionId)) {
       throw new HttpsError('permission-denied', 'Checkout session does not match order');
     }
 

@@ -188,11 +188,13 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     logger.info(`Upgraded legacy staff PIN hash to scrypt for ${matchedUser.id}`);
   }
 
-  await clearLoginAttempts(pinRateKey);
-  if (matchedUser.docRef) {
-    await matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {});
-  }
-  const { role, customToken } = await createStaffToken(matchedUser.id, matchedUser.data.role);
+  const [, , { role, customToken }] = await Promise.all([
+    clearLoginAttempts(pinRateKey),
+    matchedUser.docRef
+      ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
+      : Promise.resolve(),
+    createStaffToken(matchedUser.id, matchedUser.data.role),
+  ]);
   logger.info(`Staff PIN login successful for ${matchedUser.id} as ${role}`);
   return { success: true, username: accountName, role, customToken };
 }
@@ -264,11 +266,12 @@ async function verifyPasswordLogin(
     logger.info('Upgraded legacy staff password hash to scrypt');
   }
 
-  await clearLoginAttempts(rateKey);
-  await clearWindowBudget(userFailKey);
-  await staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {});
-
-  const { role, customToken } = await createStaffToken(username, data.role);
+  const [, , , { role, customToken }] = await Promise.all([
+    clearLoginAttempts(rateKey),
+    clearWindowBudget(userFailKey),
+    staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
+    createStaffToken(username, data.role),
+  ]);
   logger.info('Staff login successful');
   return { success: true, username: data.username || username, role, customToken };
 }

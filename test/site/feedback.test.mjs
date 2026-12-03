@@ -367,3 +367,61 @@ test('storefront note dialog keeps submit locked if reopened while a submission 
     dom.window.close();
   }
 });
+
+test('storefront and menu note dialogs pass an AbortSignal to fetch so stalled requests time out', () => {
+  for (const rel of ['build/app/index.html', 'build/app/menu/index.html']) {
+    const html = readFileSync(join(root, rel), 'utf8');
+    const dom = new JSDOM(html, { url: 'https://lunabitesanddelights.web.app/', runScripts: 'outside-only' });
+    const { window } = dom;
+    const { document } = window;
+    let capturedSignal = null;
+    window.fetch = (_url, opts) => {
+      capturedSignal = opts?.signal ?? null;
+      return new Promise(() => {});
+    };
+
+    window.eval(inlineScriptOf(html));
+    document.querySelector('[data-open-note]').click();
+    document.querySelector('[data-note-message]').value = 'Checking abort signal';
+    document.querySelector('[data-note-form]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+
+    assert.ok(capturedSignal && typeof capturedSignal.aborted === 'boolean', `${rel}: fetch must receive an AbortSignal`);
+    dom.window.close();
+  }
+});
+
+test('applyNoteToggleState preserves fresh tab state when a note toggle finishes after a tab switch', async () => {
+  const { applyNoteToggleState } = await import('../../app/src/staff/notes.ts');
+  const note = {
+    id: 'n1',
+    category: 'bug',
+    message: 'Test note',
+    contact: '',
+    page: '/',
+    orderNumber: '',
+    viewport: '390x844',
+    status: 'done',
+    telegramSent: true,
+    createdAt: '2026-12-03T04:00:00.000Z',
+    resolvedAt: null,
+    resolvedBy: null,
+  };
+  const stateAfterSwitch = {
+    filter: 'done',
+    notes: [note],
+    counts: { open: 0, done: 1, total: 1 },
+  };
+  const staleResult = applyNoteToggleState(stateAfterSwitch, 'n1', 'done', true);
+  assert.equal(staleResult.shouldRefetch, true);
+  assert.deepEqual(staleResult.next, stateAfterSwitch);
+
+  const openState = {
+    filter: 'open',
+    notes: [{ ...note, status: 'open' }],
+    counts: { open: 1, done: 0, total: 1 },
+  };
+  const freshResult = applyNoteToggleState(openState, 'n1', 'done', false);
+  assert.equal(freshResult.shouldRefetch, false);
+  assert.equal(freshResult.next.notes.length, 0);
+  assert.deepEqual(freshResult.next.counts, { open: 0, done: 1, total: 1 });
+});

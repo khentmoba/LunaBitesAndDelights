@@ -1191,4 +1191,70 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
       if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
     }
   });
+
+  test('marks exhausted reconciler notifications as settled so subsequent ticks skip db.getAll', async () => {
+    const {
+      reconcileMissedOrderNotifications,
+      reconcileMissedPaymentNotifications,
+    } = require('../lib/orders/send_notification');
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = 'test-token';
+    process.env.TELEGRAM_CHAT_ID = '12345';
+    const nowMs = Date.now();
+    const orderDoc = {
+      id: 'ord_exhausted_1',
+      data: () => ({
+        orderId: 'LU-EX-1',
+        type: 'Pickup',
+        paymentMethod: 'GCash',
+        paymentStatus: 'PAID',
+        status: 'Pending',
+        customerName: 'Ana',
+        totalAmount: 99,
+        items: [{ name: 'Shawarma Wrap', price: 99, quantity: 1 }],
+        timestamp: { toDate: () => new Date(nowMs - 5 * 60 * 1000) },
+        paidAt: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+      }),
+    };
+    let getAllCalls = 0;
+    const fakeDb = {
+      collection() {
+        const q = {
+          doc(id) { return { id }; },
+          where() { return q; },
+          orderBy() { return q; },
+          limit() { return q; },
+          async get() { return { docs: [orderDoc] }; },
+        };
+        return q;
+      },
+      async getAll() {
+        getAllCalls++;
+        return [{
+          exists: true,
+          data: () => ({
+            telegramSent: false,
+            telegramStatus: 'failed',
+            reconcileAttempts: 5,
+            paymentNotifSent: false,
+            paymentNotifStatus: 'failed',
+            paymentReconcileAttempts: 5,
+          }),
+        }];
+      },
+    };
+    try {
+      await reconcileMissedOrderNotifications(fakeDb, { nowMs, paidDocs: [orderDoc], maxAttempts: 5 });
+      await reconcileMissedOrderNotifications(fakeDb, { nowMs: nowMs + 120_000, paidDocs: [orderDoc], maxAttempts: 5 });
+      assert.equal(getAllCalls, 1, 'second order reconciliation pass should skip settled exhausted doc');
+
+      await reconcileMissedPaymentNotifications(fakeDb, { nowMs, paidDocs: [orderDoc], maxAttempts: 5 });
+      await reconcileMissedPaymentNotifications(fakeDb, { nowMs: nowMs + 120_000, paidDocs: [orderDoc], maxAttempts: 5 });
+      assert.equal(getAllCalls, 2, 'second payment reconciliation pass should skip settled exhausted doc');
+    } finally {
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
 });

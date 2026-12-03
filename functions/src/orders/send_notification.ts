@@ -818,6 +818,7 @@ export async function reconcileMissedOrderNotifications(
       ? notifData.reconcileAttempts
       : 0;
     if (reconcileAttempts >= maxAttempts) {
+      markSettled(settledOrderNotifsByDb, db, orderDoc.id, nowMs);
       logger.warn(`Skipping Telegram reconciliation for ${orderDoc.id}: reached max reconcile attempts (${reconcileAttempts})`);
       return false;
     }
@@ -923,6 +924,7 @@ export async function reconcileMissedPaymentNotifications(
     }
     if (status !== 'claimed' && status !== 'missing') return false;
     if (priorAttempts >= maxAttempts) {
+      markSettled(settledPaymentNotifsByDb, db, orderDoc.id, nowMs);
       logger.warn(`Skipping payment reconciliation for ${orderDoc.id}: reached max attempts (${priorAttempts})`);
       return false;
     }
