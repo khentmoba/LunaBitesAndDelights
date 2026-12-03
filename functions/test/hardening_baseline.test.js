@@ -216,6 +216,13 @@ test('shouldNotifyPaymentConfirmed fires once on GCash transition to PAID (inclu
     ),
     false,
   );
+  assert.equal(
+    shouldNotifyPaymentConfirmed(
+      undefined,
+      { entryType: 'Staff', paymentMethod: 'GCash', paymentStatus: 'PAID', status: 'Pending' },
+    ),
+    false,
+  );
 });
 
 test('evaluatePaymentNotificationClaim deduplicates sent and in-flight alerts', () => {

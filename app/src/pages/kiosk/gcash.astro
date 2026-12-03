@@ -155,7 +155,7 @@ async function start(p: PendingPayment) {
   show('loading');
   $<HTMLButtonElement>('[data-retry]').disabled = true;
   try {
-    const data = await callFn<{ checkoutUrl: string; checkoutSessionId?: unknown }>('createCheckoutSession', {
+    const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean }>('createCheckoutSession', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
       amount: p.amount,
@@ -163,6 +163,14 @@ async function start(p: PendingPayment) {
       customerName: p.customerName,
       customerPhone: p.customerPhone,
     });
+    if (data.alreadyPaid === true) {
+      cart.clear();
+      save(DRAFT, null);
+      save(PENDING, null);
+      save(RECEIPT, p.receipt);
+      location.replace('/kiosk/receipt');
+      return;
+    }
     const parsed = parseCheckoutSessionResponse(data);
     checkoutUrl = parsed.checkoutUrl;
     sessionId = parsed.sessionId;

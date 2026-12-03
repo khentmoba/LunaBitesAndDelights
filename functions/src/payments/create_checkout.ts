@@ -5,8 +5,12 @@ import { paymongoSecret } from '../secrets';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
   fetchCheckoutSessionDetailed,
+  firstPaymentId,
   hasPaidPayment,
+  hasPaidPaymentForAmount,
   isCheckoutSessionReusable,
+  markOrderPaidOnce,
+  paidPaymentAmountCentavos,
   paymongoAuthHeader,
   requireOrderAccess,
   requireOrderDoc,
@@ -144,6 +148,31 @@ export function validateAndPriceItems(rawItems: unknown): { items: PricedItem[];
     return { name, variant, price, quantity, total: lineTotal };
   });
   return { items, total };
+}
+
+/**
+ * Reconciles an already-paid PayMongo session discovered during checkout reuse,
+ * returning true when the order is confirmed PAID for the expected amount.
+ */
+export async function reconcilePaidCheckoutSession(
+  orderRef: FirebaseFirestore.DocumentReference,
+  orderData: Record<string, any>,
+  sessionId: string,
+  payments: any[],
+  markPaid = markOrderPaidOnce,
+): Promise<boolean> {
+  const expectedTotal = Number(orderData.totalAmount);
+  if (!hasPaidPaymentForAmount(payments, expectedTotal)) return false;
+  const paymentId = firstPaymentId(payments);
+  const paidCentavos = paidPaymentAmountCentavos(payments);
+  const { transitioned, alreadyPaid } = await markPaid(
+    orderRef,
+    paymentId,
+    String(orderData.orderId || ''),
+    sessionId,
+    paidCentavos ?? undefined,
+  );
+  return transitioned || alreadyPaid;
 }
 
 /** Rejects orders that cannot accept a new PayMongo checkout session. */
@@ -342,6 +371,19 @@ export const createCheckoutSession = onCall(
     ) {
       const liveCheck = await fetchCheckoutSessionDetailed(orderData.checkoutSessionId, auth);
       if (liveCheck.status === 'ok' && hasPaidPayment(liveCheck.session.payments)) {
+        const reconciled = await reconcilePaidCheckoutSession(
+          orderRef,
+          orderData,
+          orderData.checkoutSessionId,
+          liveCheck.session.payments,
+        );
+        if (reconciled) {
+          return {
+            success: true,
+            alreadyPaid: true,
+            checkoutSessionId: orderData.checkoutSessionId,
+          };
+        }
         throw new HttpsError('failed-precondition', 'Order is already paid');
       }
       if (isCheckoutSessionReusable(liveCheck)) {
