@@ -23,6 +23,39 @@ export interface CustomerNote {
   resolvedBy: string | null;
 }
 
+export interface NotesViewState {
+  filter: NoteFilter;
+  notes: CustomerNote[];
+  counts: { open: number; done: number; total: number };
+}
+
+/**
+ * Applies a completed note status mutation to the current view state.
+ * When `stale` is true (e.g. staff switched filter tabs while the request was in flight),
+ * returns the state untouched and signals a refresh instead of corrupting the active tab.
+ */
+export function applyNoteToggleState(
+  state: NotesViewState,
+  noteId: string,
+  nextStatus: NoteStatus,
+  stale: boolean,
+): { next: NotesViewState; shouldRefetch: boolean } {
+  if (stale) {
+    return { next: state, shouldRefetch: true };
+  }
+  let counts = state.counts;
+  const prev = state.notes.find((n) => n.id === noteId);
+  if (prev && prev.status !== nextStatus) {
+    counts = nextStatus === 'done'
+      ? { open: Math.max(0, counts.open - 1), done: counts.done + 1, total: counts.total }
+      : { open: counts.open + 1, done: Math.max(0, counts.done - 1), total: counts.total };
+  }
+  const notes = state.filter === 'all'
+    ? state.notes.map((n) => (n.id === noteId ? { ...n, status: nextStatus } : n))
+    : state.notes.filter((n) => n.id !== noteId);
+  return { next: { filter: state.filter, notes, counts }, shouldRefetch: false };
+}
+
 const CATEGORY_META: Record<NoteCategory, { label: string; cls: string }> = {
   bug: { label: 'Something broke', cls: 'snotes-tag--bug' },
   idea: { label: 'Idea / tweak', cls: 'snotes-tag--idea' },
@@ -172,25 +205,24 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
 
   async function toggleNote(noteId: string, nextStatus: NoteStatus) {
     if (busyIds.has(noteId) || !getStaff()) return;
+    const seq = fetchSeq;
     busyIds.add(noteId);
     render();
     try {
       await callFn('updateFeedbackStatus', { noteId, status: nextStatus });
       if (disposed) return;
-      const prev = notes.find((n) => n.id === noteId);
-      if (prev && prev.status !== nextStatus) {
-        if (nextStatus === 'done') {
-          counts = { open: Math.max(0, counts.open - 1), done: counts.done + 1, total: counts.total };
-        } else {
-          counts = { open: counts.open + 1, done: Math.max(0, counts.done - 1), total: counts.total };
-        }
-      }
-      notes = filter === 'all'
-        ? notes.map((n) => (n.id === noteId ? { ...n, status: nextStatus } : n))
-        : notes.filter((n) => n.id !== noteId);
       busyIds.delete(noteId);
+      const { next, shouldRefetch } = applyNoteToggleState(
+        { filter, notes, counts },
+        noteId,
+        nextStatus,
+        seq !== fetchSeq,
+      );
+      notes = next.notes;
+      counts = next.counts;
       render();
       snack(nextStatus === 'done' ? 'Note marked done' : 'Note reopened', { color: 'var(--success)' });
+      if (shouldRefetch) void fetchNotes();
     } catch (err) {
       if (disposed) return;
       busyIds.delete(noteId);

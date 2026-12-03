@@ -8,6 +8,7 @@ const {
   parseTelegramChatIds,
   isMissingIndexError,
   fetchFeedbackNotesList,
+  deliverFeedbackTelegram,
   FEEDBACK_MAX_LIST_LIMIT,
 } = require('../lib/feedback/notes');
 
@@ -146,4 +147,39 @@ test('fetchFeedbackNotesList falls back to paged createdAt scan when composite i
 
   const openNotes = await fetchFeedbackNotesList(fakeCol, 'open', 10);
   assert.deepEqual(openNotes.map((n) => n.id), ['n2', 'n3']);
+});
+
+test('deliverFeedbackTelegram routes through sendToAll in plain text and handles partial delivery', async () => {
+  const note = {
+    category: 'bug',
+    message: 'Checkout button lagged on mobile.',
+    contact: 'Ana',
+    page: '/kiosk/checkout',
+    orderNumber: '',
+    viewport: '390x844',
+  };
+
+  const calls = [];
+  const ok = await deliverFeedbackTelegram(note, 'note_1', async (text, opts) => {
+    calls.push({ text, opts });
+    return Object.assign([], { deliveredChatIds: ['-100123'] });
+  });
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.parse_mode, undefined);
+  assert.match(calls[0].text, /Checkout button lagged on mobile\./);
+
+  const partial = await deliverFeedbackTelegram(note, 'note_2', async () => {
+    const err = new Error('1 of 2 failed');
+    err.deliveredChatIds = ['-100123'];
+    throw err;
+  });
+  assert.equal(partial, true);
+
+  const failed = await deliverFeedbackTelegram(note, 'note_3', async () => {
+    const err = new Error('all failed');
+    err.deliveredChatIds = [];
+    throw err;
+  });
+  assert.equal(failed, false);
 });

@@ -2,7 +2,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { telegramToken, telegramChatIds } from '../secrets';
-import { getBot, hasTelegramConfig } from '../telegram_api';
+import { sendToAll, hasTelegramConfig } from '../telegram_api';
 import {
   cleanStr,
   optStr,
@@ -241,6 +241,24 @@ export async function fetchFeedbackNotesList(
   }
 }
 
+/** Delivers a customer feedback note via the shared resilient Telegram pipeline. */
+export async function deliverFeedbackTelegram(
+  note: ValidatedFeedbackPayload,
+  noteId: string,
+  send: typeof sendToAll = sendToAll,
+): Promise<boolean> {
+  try {
+    const res = await send(formatFeedbackTelegramMessage(note), { parse_mode: undefined });
+    return Array.isArray(res?.deliveredChatIds) && res.deliveredChatIds.length > 0;
+  } catch (err: any) {
+    logger.warn('submitFeedback Telegram delivery failed', {
+      noteId,
+      error: String(err?.message || err || 'unknown'),
+    });
+    return Array.isArray(err?.deliveredChatIds) && err.deliveredChatIds.length > 0;
+  }
+}
+
 export const submitFeedback = onCall(
   { secrets: [telegramToken, telegramChatIds] },
   async (request) => {
@@ -277,30 +295,14 @@ export const submitFeedback = onCall(
 
     let telegramSent = false;
     if (hasTelegramConfig()) {
-      const chatIds = parseTelegramChatIds(telegramChatIds.value());
-      if (chatIds.length > 0) {
-        const text = formatFeedbackTelegramMessage(validated.payload);
-        const bot = getBot();
-        const results = await Promise.allSettled(
-          chatIds.map((chatId) => bot.sendMessage(chatId, text)),
-        );
-        telegramSent = results.some((res) => res.status === 'fulfilled');
-        for (const res of results) {
-          if (res.status === 'rejected') {
-            logger.warn('submitFeedback Telegram delivery failed', {
-              noteId: docRef.id,
-              error: String(res.reason?.message || res.reason || 'unknown'),
-            });
-          }
-        }
-        if (telegramSent) {
-          await docRef.update({ telegramSent: true }).catch((err) => {
-            logger.warn('submitFeedback failed to persist telegramSent', {
-              noteId: docRef.id,
-              error: String(err?.message || err || 'unknown'),
-            });
+      telegramSent = await deliverFeedbackTelegram(validated.payload, docRef.id);
+      if (telegramSent) {
+        await docRef.update({ telegramSent: true }).catch((err) => {
+          logger.warn('submitFeedback failed to persist telegramSent', {
+            noteId: docRef.id,
+            error: String(err?.message || err || 'unknown'),
           });
-        }
+        });
       }
     }
 

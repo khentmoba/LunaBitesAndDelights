@@ -33,6 +33,7 @@ import { glyph } from '../../kiosk/icons';
         <h2 class="gc-head">Complete GCash Payment</h2>
         <p class="gc-body" data-summary></p>
         <button type="button" class="btn-filled gc-icon-btn gc-open" data-open><span class="icon" aria-hidden="true">{glyph('open_in_new_rounded')}</span>OPEN PAYMENT PAGE</button>
+        <button type="button" class="btn-filled gc-icon-btn gc-open" data-retry-payment hidden><span class="icon" aria-hidden="true">{glyph('refresh_rounded')}</span>RETRY PAYMENT</button>
         <p class="gc-verify-error" data-verify-error hidden><span class="icon" aria-hidden="true">{glyph('error_outline_rounded')}</span><span data-verify-text></span></p>
         <button type="button" class="btn-filled gc-icon-btn" data-paid><span class="icon" aria-hidden="true" data-paid-icon>{glyph('check_circle_outline_rounded')}</span><span data-paid-label>I HAVE PAID — VIEW RECEIPT</span></button>
         <button type="button" class="gc-outlined" data-cancel data-cancel-pay>CANCEL PAYMENT</button>
@@ -128,10 +129,16 @@ function setVerifyError(message: string | null) {
   $('[data-verify-text]').textContent = message ?? '';
 }
 
+function setPaymentFailed(failed: boolean) {
+  $('[data-open]').hidden = failed;
+  $('[data-retry-payment]').hidden = !failed;
+}
+
 function setVerifying(on: boolean) {
   verifying = on;
   const paid = $<HTMLButtonElement>('[data-paid]');
   paid.disabled = on;
+  $<HTMLButtonElement>('[data-retry-payment]').disabled = on;
   document.querySelectorAll<HTMLButtonElement>('[data-cancel]').forEach((b) => {
     b.disabled = on;
   });
@@ -152,6 +159,7 @@ async function start(p: PendingPayment) {
   checkoutUrl = null;
   sessionId = null;
   setVerifyError(null);
+  setPaymentFailed(false);
   show('loading');
   $<HTMLButtonElement>('[data-retry]').disabled = true;
   try {
@@ -206,6 +214,9 @@ async function verify(p: PendingPayment) {
       return;
     }
     setVerifying(false);
+    if (res.paymentStatus === 'PAYMENT_FAILED') {
+      setPaymentFailed(true);
+    }
     setVerifyError(verifyPaymentErrorMessage(res.paymentStatus));
   } catch {
     setVerifying(false);
@@ -222,6 +233,7 @@ if (!validPending(pending)) {
   $('[data-summary]').textContent = `Order #${pending.orderId} · ₱${pending.amount}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', cancel));
   $('[data-open]').addEventListener('click', openPayment);
+  $('[data-retry-payment]').addEventListener('click', () => void start(pending));
   $('[data-paid]').addEventListener('click', () => void verify(pending));
   $('[data-retry]').addEventListener('click', () => void start(pending));
   let lastAutoVerifyAt = 0;
