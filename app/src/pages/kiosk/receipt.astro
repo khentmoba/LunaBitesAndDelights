@@ -37,6 +37,8 @@ import { glyph } from '../../kiosk/icons';
       </section>
 
       <button type="button" class="rc-again" data-again>ORDER AGAIN</button>
+
+      <section class="rc-stub" data-feedback aria-label="Leave a note for Luna"></section>
     </div>
   </main>
 </div>
@@ -93,6 +95,44 @@ body { overflow: hidden; }
 .rc-again { margin: 28px 0 16px; min-height: 46px; padding: 0 24px; border-radius: var(--radius); background: var(--plate); color: #fff; font-size: 16px; font-weight: 800; letter-spacing: 1.5px; line-height: 1.42; }
 .rc-again:hover { background: color-mix(in srgb, var(--plate), white 8%); }
 
+.rc-stub { margin: 8px 0 16px; padding: 18px; border-radius: var(--radius-xl); background: #fff9e6; border: 1.5px dashed rgb(179 14 82 / .32); box-shadow: var(--shadow-sm); }
+.rc-stub__closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; }
+.rc-stub__copy { min-width: 0; flex: 1 1 200px; }
+.rc-stub__kicker { margin: 0 0 2px; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: var(--pink-ink); }
+.rc-stub__hand { margin: 0; font-family: var(--hand); font-size: 24px; font-weight: 700; line-height: 1.1; color: var(--ink); }
+.rc-stub__sub { margin: 4px 0 0; font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--ink-soft); }
+.rc-stub__btn { flex: none; min-height: 42px; padding: 0 16px; border-radius: var(--radius); background: #fff; color: var(--pink-ink); border: 2px solid var(--pink-ink); font-size: 14px; font-weight: 700; cursor: pointer; }
+.rc-stub__btn:hover { background: var(--pink-ink); color: #fff; }
+.rc-stub__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.rc-stub__close { flex: none; width: 36px; height: 36px; border-radius: var(--radius); background: transparent; color: var(--ink-soft); font-size: 22px; line-height: 1; cursor: pointer; }
+.rc-stub__close:hover { background: rgb(179 14 82 / .08); color: var(--ink); }
+.rc-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.rc-chip { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 10px; border-radius: var(--radius); background: #fff; border: 1.5px solid rgb(179 14 82 / .22); color: var(--ink); text-align: left; cursor: pointer; transition: border-color .15s, background-color .15s; }
+.rc-chip:hover { border-color: var(--pink-ink); }
+.rc-chip.is-active { background: var(--blush-light); border-color: var(--plate); box-shadow: inset 0 0 0 1px var(--plate); }
+.rc-chip__label { font-size: 13px; font-weight: 800; line-height: 1.2; color: var(--ink); }
+.rc-chip__sub { font-family: var(--hand); font-size: 16px; font-weight: 600; line-height: 1.1; color: var(--ink-soft); }
+.rc-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.rc-field__label { font-size: 13px; font-weight: 700; color: var(--ink); }
+.rc-field__label em { font-style: normal; font-weight: 500; color: var(--ink-muted); }
+.rc-field__input { width: 100%; padding: 10px 12px; border-radius: var(--radius); border: 1.5px solid rgb(179 14 82 / .28); background: #fff; color: var(--ink); font: 500 15px/1.45 var(--print); }
+.rc-field__input:focus { outline: 2px solid var(--plate); outline-offset: 1px; border-color: var(--plate); }
+.rc-field__area { resize: vertical; min-height: 82px; }
+.rc-field__count { align-self: flex-end; font-size: 12px; font-weight: 600; color: var(--ink-muted); }
+.rc-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.rc-stub__err { margin: 0 0 12px; padding: 10px 12px; border-radius: var(--radius); background: #fdecec; color: var(--error); font-size: 13px; font-weight: 600; }
+.rc-stub__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.rc-stub__send { min-height: 44px; padding: 0 20px; border-radius: var(--radius); background: var(--plate); color: #fff; font-size: 14px; font-weight: 800; letter-spacing: 1px; cursor: pointer; }
+.rc-stub__send:hover:not(:disabled) { background: var(--pink-ink); }
+.rc-stub__send:disabled { opacity: .65; cursor: progress; }
+.rc-stub__cancel { min-height: 44px; padding: 0 12px; border-radius: var(--radius); background: transparent; color: var(--ink-soft); font-size: 14px; font-weight: 700; cursor: pointer; }
+.rc-stub__cancel:hover { color: var(--ink); }
+.rc-stub__done { text-align: center; padding: 6px 4px; }
+@media (max-width: 520px) {
+  .rc-chips { grid-template-columns: minmax(0, 1fr); }
+  .rc-stub__btn { width: 100%; }
+}
+
 @media (min-width: 600px) {
   .rc-title { letter-spacing: 2px; }
   .rc { padding: 32px 32px calc(32px + env(safe-area-inset-bottom)); }
@@ -110,6 +150,7 @@ body { overflow: hidden; }
 <script>
 import { peso } from '../../kiosk/cart';
 import { $, esc } from '../../kiosk/dom';
+import { mountReceiptFeedback } from '../../kiosk/feedback';
 import { fitLabels } from '../../kiosk/fit';
 import { RECEIPT, load, save, validReceipt } from '../../kiosk/handoff';
 import { glyph } from '../../kiosk/icons';
@@ -164,5 +205,7 @@ if (!r) {
     save(RECEIPT, null);
     location.replace('/kiosk/menu');
   });
+
+  mountReceiptFeedback($('[data-feedback]'), r.orderNumber);
 }
 </script>

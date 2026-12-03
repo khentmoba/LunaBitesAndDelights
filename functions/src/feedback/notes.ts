@@ -1,0 +1,368 @@
+import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions';
+import { telegramToken, telegramChatIds } from '../secrets';
+import { getBot, hasTelegramConfig } from '../telegram_api';
+import {
+  cleanStr,
+  optStr,
+  validDocId,
+  requireStaff,
+  clientIpFromRequest,
+  enforceFixedWindowRateLimit,
+} from '../util/security';
+
+export const FEEDBACK_COLLECTION = 'customer_feedback';
+export const FEEDBACK_CATEGORIES = ['bug', 'idea', 'menu'] as const;
+export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number];
+export const FEEDBACK_STATUSES = ['open', 'done'] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+export const FEEDBACK_RATE_WINDOW_MS = 10 * 60 * 1000;
+export const FEEDBACK_RATE_MAX = 5;
+export const FEEDBACK_MIN_MESSAGE = 3;
+export const FEEDBACK_MAX_MESSAGE = 500;
+export const FEEDBACK_MAX_LIST_LIMIT = 200;
+export const FEEDBACK_FALLBACK_MAX_SCAN = 1000;
+const FEEDBACK_FALLBACK_PAGE_SIZE = 200;
+
+const CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
+const STATUS_SET = new Set<string>(FEEDBACK_STATUSES);
+
+const CATEGORY_LABELS: Record<FeedbackCategory, string> = {
+  bug: 'Something broke',
+  idea: 'Idea / tweak',
+  menu: 'Menu wish',
+};
+
+export interface ValidatedFeedbackPayload {
+  category: FeedbackCategory;
+  message: string;
+  contact: string;
+  page: string;
+  orderNumber: string;
+  viewport: string;
+}
+
+export interface FeedbackNoteDto {
+  id: string;
+  category: FeedbackCategory;
+  message: string;
+  contact: string;
+  page: string;
+  orderNumber: string;
+  viewport: string;
+  status: FeedbackStatus;
+  telegramSent: boolean;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+}
+
+export function validateFeedbackInput(raw: unknown): {
+  honeypot: boolean;
+  payload?: ValidatedFeedbackPayload;
+} {
+  const d = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const website = optStr(d.website, 120);
+  if (website.length > 0) {
+    return { honeypot: true };
+  }
+
+  const categoryRaw = cleanStr(d.category, 16, 'category').toLowerCase();
+  if (!CATEGORY_SET.has(categoryRaw)) {
+    throw new HttpsError('invalid-argument', 'Invalid feedback category');
+  }
+
+  const message = cleanStr(d.message, FEEDBACK_MAX_MESSAGE, 'message');
+  if (message.length < FEEDBACK_MIN_MESSAGE) {
+    throw new HttpsError('invalid-argument', 'Please write a short note (at least 3 characters)');
+  }
+
+  return {
+    honeypot: false,
+    payload: {
+      category: categoryRaw as FeedbackCategory,
+      message,
+      contact: optStr(d.contact, 120),
+      page: optStr(d.page, 160),
+      orderNumber: optStr(d.orderNumber, 40),
+      viewport: optStr(d.viewport, 32),
+    },
+  };
+}
+
+export function clampFeedbackLimit(raw: unknown): number {
+  if (raw == null) return 100;
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return 100;
+  return Math.min(FEEDBACK_MAX_LIST_LIMIT, Math.max(1, Math.trunc(n)));
+}
+
+export function formatFeedbackTelegramMessage(note: ValidatedFeedbackPayload): string {
+  const label = CATEGORY_LABELS[note.category];
+  const lines = [
+    `NEW CUSTOMER NOTE · ${label}`,
+    '',
+    note.message,
+    '',
+    `From: ${note.contact || 'Anonymous'}`,
+  ];
+  if (note.page) lines.push(`Page: ${note.page}`);
+  if (note.orderNumber) lines.push(`Order: ${note.orderNumber}`);
+  if (note.viewport) lines.push(`Screen: ${note.viewport}`);
+  return lines.join('\n');
+}
+
+function toIsoTimestamp(value: unknown, fallbackIso: unknown): string {
+  if (value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+    const dt = (value as { toDate: () => Date }).toDate();
+    if (dt instanceof Date && !Number.isNaN(dt.getTime())) return dt.toISOString();
+  }
+  if (typeof fallbackIso === 'string' && fallbackIso.trim().length > 0) {
+    return fallbackIso.trim();
+  }
+  return '';
+}
+
+export function normalizeFeedbackDoc(id: string, data: Record<string, unknown> | undefined): FeedbackNoteDto {
+  const d = data || {};
+  const rawCategory = String(d.category || 'idea').toLowerCase();
+  const category: FeedbackCategory = CATEGORY_SET.has(rawCategory)
+    ? (rawCategory as FeedbackCategory)
+    : 'idea';
+  const rawStatus = String(d.status || 'open').toLowerCase();
+  const status: FeedbackStatus = STATUS_SET.has(rawStatus)
+    ? (rawStatus as FeedbackStatus)
+    : 'open';
+  const resolvedAt = toIsoTimestamp(d.resolvedAt, d.resolvedAtIso);
+  return {
+    id,
+    category,
+    message: typeof d.message === 'string' ? d.message : '',
+    contact: typeof d.contact === 'string' ? d.contact : '',
+    page: typeof d.page === 'string' ? d.page : '',
+    orderNumber: typeof d.orderNumber === 'string' ? d.orderNumber : '',
+    viewport: typeof d.viewport === 'string' ? d.viewport : '',
+    status,
+    telegramSent: d.telegramSent === true,
+    createdAt: toIsoTimestamp(d.createdAt, d.createdAtIso),
+    resolvedAt: resolvedAt || null,
+    resolvedBy: typeof d.resolvedBy === 'string' && d.resolvedBy.trim() ? d.resolvedBy.trim() : null,
+  };
+}
+
+export function parseTelegramChatIds(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+/** Detects Firestore missing-composite-index errors (gRPC code 9 / failed-precondition). */
+export function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = e.code;
+  if (code === 9 || code === '9' || code === 'failed-precondition' || code === 'FAILED_PRECONDITION') {
+    return true;
+  }
+  const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
+  return msg.includes('requires an index') || msg.includes('failed_precondition');
+}
+
+export interface FeedbackQueryDoc {
+  id: string;
+  data(): Record<string, unknown> | undefined;
+}
+
+export interface FeedbackCollectionLike {
+  where(field: string, op: '==', value: string): {
+    orderBy(field: string, dir: 'desc'): {
+      limit(n: number): { get(): Promise<{ docs: FeedbackQueryDoc[] }> };
+    };
+  };
+  orderBy(field: string, dir: 'desc'): {
+    limit(n: number): { get(): Promise<{ docs: FeedbackQueryDoc[] }> };
+    startAfter(doc: FeedbackQueryDoc): {
+      limit(n: number): { get(): Promise<{ docs: FeedbackQueryDoc[] }> };
+    };
+  };
+}
+
+/**
+ * Fetches customer feedback notes for a status filter, gracefully degrading to
+ * a bounded single-field `createdAt desc` scan if the `(status, createdAt)`
+ * composite index has not been deployed yet.
+ */
+export async function fetchFeedbackNotesList(
+  col: FeedbackCollectionLike,
+  statusFilter: 'all' | FeedbackStatus,
+  limit: number,
+): Promise<FeedbackNoteDto[]> {
+  if (statusFilter === 'all') {
+    const snap = await col.orderBy('createdAt', 'desc').limit(limit).get();
+    return snap.docs.map((doc) => normalizeFeedbackDoc(doc.id, doc.data()));
+  }
+  try {
+    const snap = await col
+      .where('status', '==', statusFilter)
+      .orderBy('createdAt', 'desc')
+      .limit(limit)
+      .get();
+    return snap.docs.map((doc) => normalizeFeedbackDoc(doc.id, doc.data()));
+  } catch (err) {
+    if (!isMissingIndexError(err)) throw err;
+    logger.warn(
+      'customer_feedback composite index missing; falling back to paged createdAt scan. Run `firebase deploy --only firestore:indexes` to enable indexed status filtering.',
+    );
+    const matched: FeedbackNoteDto[] = [];
+    let scanned = 0;
+    let cursor: FeedbackQueryDoc | null = null;
+    while (matched.length < limit && scanned < FEEDBACK_FALLBACK_MAX_SCAN) {
+      const pageSize = Math.min(FEEDBACK_FALLBACK_PAGE_SIZE, FEEDBACK_FALLBACK_MAX_SCAN - scanned);
+      const base = col.orderBy('createdAt', 'desc');
+      const snap: { docs: FeedbackQueryDoc[] } = cursor
+        ? await base.startAfter(cursor).limit(pageSize).get()
+        : await base.limit(pageSize).get();
+      if (snap.docs.length === 0) break;
+      scanned += snap.docs.length;
+      for (const doc of snap.docs) {
+        const note = normalizeFeedbackDoc(doc.id, doc.data());
+        if (note.status === statusFilter) {
+          matched.push(note);
+          if (matched.length >= limit) break;
+        }
+      }
+      if (snap.docs.length < pageSize) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return matched;
+  }
+}
+
+export const submitFeedback = onCall(
+  { secrets: [telegramToken, telegramChatIds] },
+  async (request) => {
+    const role = (request.auth?.token as { role?: unknown } | undefined)?.role;
+    const isStaff = Boolean(request.auth?.uid) && (role === 'staff' || role === 'admin');
+    const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+
+    if (!isStaff) {
+      await enforceFixedWindowRateLimit(
+        `feedback:${clientIp}`,
+        FEEDBACK_RATE_MAX,
+        FEEDBACK_RATE_WINDOW_MS,
+      );
+    }
+
+    const validated = validateFeedbackInput(request.data);
+    if (validated.honeypot || !validated.payload) {
+      return { success: true, id: 'accepted', telegramSent: false };
+    }
+
+    const db = getFirestore();
+    const nowIso = new Date().toISOString();
+    const docRef = db.collection(FEEDBACK_COLLECTION).doc();
+    await docRef.set({
+      ...validated.payload,
+      status: 'open',
+      telegramSent: false,
+      createdAt: FieldValue.serverTimestamp(),
+      createdAtIso: nowIso,
+      resolvedAt: null,
+      resolvedAtIso: null,
+      resolvedBy: null,
+    });
+
+    let telegramSent = false;
+    if (hasTelegramConfig()) {
+      const chatIds = parseTelegramChatIds(telegramChatIds.value());
+      if (chatIds.length > 0) {
+        const text = formatFeedbackTelegramMessage(validated.payload);
+        const bot = getBot();
+        const results = await Promise.allSettled(
+          chatIds.map((chatId) => bot.sendMessage(chatId, text)),
+        );
+        telegramSent = results.some((res) => res.status === 'fulfilled');
+        for (const res of results) {
+          if (res.status === 'rejected') {
+            logger.warn('submitFeedback Telegram delivery failed', {
+              noteId: docRef.id,
+              error: String(res.reason?.message || res.reason || 'unknown'),
+            });
+          }
+        }
+        if (telegramSent) {
+          await docRef.update({ telegramSent: true }).catch((err) => {
+            logger.warn('submitFeedback failed to persist telegramSent', {
+              noteId: docRef.id,
+              error: String(err?.message || err || 'unknown'),
+            });
+          });
+        }
+      }
+    }
+
+    return { success: true, id: docRef.id, telegramSent };
+  },
+);
+
+export const getCustomerFeedback = onCall(async (request) => {
+  requireStaff(request);
+  const rawStatus = typeof request.data?.status === 'string'
+    ? request.data.status.trim().toLowerCase()
+    : 'all';
+  if (rawStatus !== 'all' && !STATUS_SET.has(rawStatus)) {
+    throw new HttpsError('invalid-argument', 'Invalid status filter');
+  }
+  const limit = clampFeedbackLimit(request.data?.limit);
+
+  const db = getFirestore();
+  const col = db.collection(FEEDBACK_COLLECTION);
+  const [notes, openAgg, doneAgg] = await Promise.all([
+    fetchFeedbackNotesList(col, rawStatus as 'all' | FeedbackStatus, limit),
+    col.where('status', '==', 'open').count().get(),
+    col.where('status', '==', 'done').count().get(),
+  ]);
+  const openCount = openAgg.data().count;
+  const doneCount = doneAgg.data().count;
+
+  return {
+    success: true,
+    notes,
+    counts: {
+      open: openCount,
+      done: doneCount,
+      total: openCount + doneCount,
+    },
+  };
+});
+
+export const updateFeedbackStatus = onCall(async (request) => {
+  const uid = requireStaff(request);
+  const noteId = validDocId(request.data?.noteId, 'noteId');
+  const status = cleanStr(request.data?.status, 16, 'status').toLowerCase();
+  if (!STATUS_SET.has(status)) {
+    throw new HttpsError('invalid-argument', 'Invalid status');
+  }
+
+  const db = getFirestore();
+  const ref = db.collection(FEEDBACK_COLLECTION).doc(noteId);
+  const resolvedAtIso = status === 'done' ? new Date().toISOString() : null;
+
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      throw new HttpsError('not-found', 'Note not found');
+    }
+    tx.update(ref, {
+      status,
+      resolvedAt: status === 'done' ? FieldValue.serverTimestamp() : null,
+      resolvedAtIso,
+      resolvedBy: status === 'done' ? uid : null,
+    });
+  });
+
+  return { success: true, noteId, status };
+});

@@ -19,3 +19,4 @@ export { getLifetimeSalesReport } from './reporting/lifetime_report';
 export { createCheckoutSession } from './payments/create_checkout';
 export { verifyCheckoutPayment } from './payments/verify_payment';
 export { paymongoWebhook } from './payments/webhook';
+export { submitFeedback, getCustomerFeedback, updateFeedbackStatus } from './feedback/notes';

@@ -1,0 +1,83 @@
+---
+import { FEEDBACK_CHIPS, FEEDBACK_MAX_CHARS, feedbackEndpoint } from '../data/feedback';
+
+interface Props {
+  page: string;
+}
+
+const { page } = Astro.props;
+const endpoint = feedbackEndpoint();
+---
+<dialog class="note-dlg" data-note-dialog data-endpoint={endpoint} data-page={page} aria-labelledby="note-dlg-title">
+  <div class="note-dlg__sheet">
+    <div class="note-dlg__top">
+      <div>
+        <p class="note-dlg__kicker">PASS A NOTE TO LUNA</p>
+        <h2 class="note-dlg__title" id="note-dlg-title">Spotted a bug or naay idea?</h2>
+      </div>
+      <button type="button" class="note-dlg__close" data-note-close aria-label="Close note form"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    </div>
+    <p class="note-dlg__sub">Tell us what wobbled, what we can improve, or a treat you're craving.</p>
+
+    <form class="note-dlg__form" data-note-form novalidate>
+      <div class="note-dlg__chips" role="radiogroup" aria-label="Note type">
+        {FEEDBACK_CHIPS.map((chip, idx) => (
+          <button
+            type="button"
+            class:list={['note-chip', idx === 1 && 'is-active']}
+            role="radio"
+            aria-checked={idx === 1 ? 'true' : 'false'}
+            data-note-chip={chip.id}
+          >
+            <span class="note-chip__label">{chip.label}</span>
+            <span class="note-chip__sub">{chip.sub}</span>
+          </button>
+        ))}
+      </div>
+
+      <label class="note-dlg__field">
+        <span class="note-dlg__label">Your note</span>
+        <textarea
+          class="note-dlg__input note-dlg__area"
+          name="message"
+          rows="3"
+          maxlength={FEEDBACK_MAX_CHARS}
+          placeholder="Tell us what happened or what you'd love to see..."
+          required
+          data-note-message
+        ></textarea>
+        <span class="note-dlg__count" data-note-count>0/{FEEDBACK_MAX_CHARS}</span>
+      </label>
+
+      <label class="note-dlg__field">
+        <span class="note-dlg__label">Name or FB/number <em>(optional — only if you want a reply)</em></span>
+        <input
+          class="note-dlg__input"
+          type="text"
+          name="contact"
+          maxlength="120"
+          autocomplete="name"
+          placeholder="e.g. Ana · 0917..."
+          data-note-contact
+        />
+      </label>
+
+      <div class="note-dlg__hp" aria-hidden="true">
+        <label>Website<input type="text" name="website" tabindex="-1" autocomplete="off" data-note-hp /></label>
+      </div>
+
+      <p class="note-dlg__err" role="alert" data-note-err hidden></p>
+
+      <div class="note-dlg__actions">
+        <button type="submit" class="stamp stamp--sm note-dlg__send" data-note-send>Send note</button>
+        <button type="button" class="note-dlg__cancel" data-note-close>Maybe later</button>
+      </div>
+    </form>
+
+    <div class="note-dlg__done" data-note-done hidden>
+      <p class="note-dlg__done-hand">Salamat!</p>
+      <p class="note-dlg__done-msg">Note tucked into our order pad. Thanks for helping Luna get better.</p>
+      <button type="button" class="btn-line note-dlg__done-btn" data-note-close>Back to page</button>
+    </div>
+  </div>
+</dialog>
