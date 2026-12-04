@@ -424,8 +424,10 @@ test('placeOrder requires staff auth for Others and records channel.others in or
   assert.strictEqual(mirrorSnap.get('type'), 'Others');
 
   const dateLabel = orderSnap.get('dateLabel');
-  const statsSnap = await db.doc(`dailyStats/${dateLabel}`).get();
-  assert.strictEqual(statsSnap.exists, true);
+  const statsSnap = await until('dailyStats records channel.others', async () => {
+    const snap = await db.doc(`dailyStats/${dateLabel}`).get();
+    return snap.exists && (snap.get('channel.others.count') ?? 0) >= 1 ? snap : null;
+  });
   assert.ok((statsSnap.get('channel.others.count') ?? 0) >= 1);
   assert.ok((statsSnap.get('channel.others.revenue') ?? 0) >= 60);
 });
