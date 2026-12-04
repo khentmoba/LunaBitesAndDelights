@@ -165,6 +165,7 @@ export function deliveryDistance(lat: number, lng: number): number {
 }
 
 export interface OrderItem {
+  menuItemId?: string;
   name: string;
   variant: string;
   price: number;
@@ -192,7 +193,13 @@ export interface Order {
 }
 
 export const orderItems = (items: readonly CartItem[]): OrderItem[] =>
-  items.map((i) => ({ name: i.name, variant: i.variant, price: i.price, quantity: i.quantity }));
+  items.map((i) => ({
+    ...(i.menuItemId ? { menuItemId: i.menuItemId } : {}),
+    name: i.name,
+    variant: i.variant,
+    price: i.price,
+    quantity: i.quantity,
+  }));
 
 /** Generates an alphanumeric idempotency key for safe order submission retries. */
 export function newIdempotencyKey(): string {

@@ -3,6 +3,7 @@
 
 export interface CartItem {
   id: string;
+  menuItemId?: string;
   name: string;
   emoji: string;
   imageUrl: string;
@@ -22,6 +23,7 @@ function isValidCartItem(v: unknown): v is CartItem {
   const o = v as Record<string, unknown>;
   return (
     typeof o.id === 'string' && o.id.length > 0 &&
+    (o.menuItemId === undefined || typeof o.menuItemId === 'string') &&
     typeof o.name === 'string' && o.name.length > 0 &&
     typeof o.emoji === 'string' &&
     typeof o.imageUrl === 'string' &&

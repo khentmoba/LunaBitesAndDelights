@@ -2,8 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  applyDeleteCustomMenuItem,
   applyMenuOverrideMutation,
+  applySaveCustomMenuItem,
+  buildCustomItemsByName,
   buildOverridesByName,
+  normalizeCustomMenuItems,
   normalizeMenuOverrides,
 } = require('../lib/menu/overrides');
 const { validateAndPriceItems } = require('../lib/payments/create_checkout');
@@ -151,4 +155,146 @@ test('normalizeRequestItemsForFingerprint normalizes valid retries and rejects m
   assert.equal(normalizeRequestItemsForFingerprint([]), null);
   assert.equal(normalizeRequestItemsForFingerprint([{ name: '', price: 198, quantity: 1 }]), null);
   assert.equal(normalizeRequestItemsForFingerprint([{ name: 'Couple Snack Combo', price: 0, quantity: 1 }]), null);
+});
+
+test('applySaveCustomMenuItem and applyDeleteCustomMenuItem validate create, edit, and delete', () => {
+  const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const now = '2026-12-04T06:00:00.000Z';
+
+  const created = applySaveCustomMenuItem({}, {
+    name: 'Iced Matcha Cooler',
+    price: 59,
+    sectionId: 'drinks',
+    subGroupId: 'header_coolers',
+    description: 'Sweet matcha over crushed ice',
+    imageDataUrl: validImg,
+  }, now);
+  assert.match(created.item.id, /^custom_/);
+  assert.equal(created.item.name, 'Iced Matcha Cooler');
+  assert.equal(created.item.sectionId, 'drinks');
+  assert.equal(created.item.subGroupId, 'header_coolers');
+  assert.equal(created.item.imageDataUrl, validImg);
+
+  // Editing existing custom item preserves id and updates price/section.
+  const edited = applySaveCustomMenuItem(created.nextCustomItems, {
+    id: created.item.id,
+    name: 'Iced Matcha Cooler',
+    price: 69,
+    sectionId: 'extras',
+    description: 'Updated desc',
+    imageDataUrl: null,
+  }, '2026-12-04T06:05:00.000Z');
+  assert.equal(edited.item.id, created.item.id);
+  assert.equal(edited.item.price, 69);
+  assert.equal(edited.item.sectionId, 'extras');
+  assert.equal(edited.item.subGroupId, undefined);
+  assert.equal(edited.item.imageDataUrl, undefined);
+
+  // Rejects duplicate name against built-in menu or another custom item.
+  assert.throws(
+    () => applySaveCustomMenuItem(created.nextCustomItems, {
+      name: 'couple snack combo',
+      price: 150,
+      sectionId: 'combos',
+    }, now),
+    /already on the built-in menu/,
+  );
+  assert.throws(
+    () => applySaveCustomMenuItem(created.nextCustomItems, {
+      name: 'iced matcha cooler',
+      price: 59,
+      sectionId: 'drinks',
+    }, now),
+    /Another custom item/,
+  );
+
+  // Rejects SVG data URLs, invalid sections, and invalid prices.
+  assert.throws(
+    () => applySaveCustomMenuItem({}, {
+      name: 'Bad Photo Item',
+      price: 50,
+      sectionId: 'extras',
+      imageDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    }, now),
+    /WebP, JPEG, or PNG/,
+  );
+  assert.throws(
+    () => applySaveCustomMenuItem({}, {
+      name: 'Bad Section Item',
+      price: 50,
+      sectionId: 'nonexistent',
+    }, now),
+    /Unknown menu section/,
+  );
+
+  const deleted = applyDeleteCustomMenuItem(edited.nextCustomItems, { itemId: created.item.id });
+  assert.deepEqual(deleted.nextCustomItems, {});
+  assert.throws(
+    () => applyDeleteCustomMenuItem({}, { itemId: created.item.id }),
+    /not found/,
+  );
+});
+
+test('validateAndPriceItems enforces custom item prices, out-of-stock, and server-verified checkout retries', () => {
+  const customItems = normalizeCustomMenuItems({
+    custom_matcha1: {
+      id: 'custom_matcha1',
+      name: 'Iced Matcha Cooler',
+      description: 'Cold matcha',
+      price: 59,
+      sectionId: 'drinks',
+      subGroupId: 'header_coolers',
+    },
+    custom_oos1: {
+      id: 'custom_oos1',
+      name: 'Sold Out Special',
+      description: '',
+      price: 99,
+      sectionId: 'extras',
+      outOfStock: true,
+    },
+  });
+  const customItemsByName = buildCustomItemsByName(customItems);
+
+  const priced = validateAndPriceItems([{ name: 'Iced Matcha Cooler', price: 59, quantity: 2 }], {
+    customItemsByName,
+    customItemsById: customItems,
+    rejectOutOfStock: true,
+  });
+  assert.equal(priced.total, 118);
+
+  // D2 regression: renamed custom item still resolves via stable menuItemId and stores canonical name.
+  const renamed = validateAndPriceItems(
+    [{ menuItemId: 'custom_matcha1', name: 'Old Matcha Name', price: 59, quantity: 1 }],
+    {
+      customItemsByName,
+      customItemsById: customItems,
+      rejectOutOfStock: true,
+    },
+  );
+  assert.equal(renamed.items[0].name, 'Iced Matcha Cooler');
+  assert.equal(renamed.total, 59);
+  assert.throws(
+    () => validateAndPriceItems([{ name: 'Iced Matcha Cooler', price: 49, quantity: 1 }], {
+      customItemsByName,
+      rejectOutOfStock: true,
+    }),
+    /Price mismatch/,
+  );
+
+  assert.throws(
+    () => validateAndPriceItems([{ name: 'Sold Out Special', price: 99, quantity: 1 }], {
+      customItemsByName,
+      rejectOutOfStock: true,
+    }),
+    /out of stock/,
+  );
+
+  // Already-placed server-verified order remains payable even if custom item is later deleted.
+  const deletedCustomCheckout = validateAndPriceItems([{ name: 'Iced Matcha Cooler', price: 59, quantity: 1 }], {
+    customItemsByName: {},
+    rejectOutOfStock: false,
+    trustServerPricedItems: true,
+  });
+  assert.equal(deletedCustomCheckout.total, 59);
 });
