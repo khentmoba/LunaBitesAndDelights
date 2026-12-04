@@ -26,11 +26,12 @@ export interface ChannelBreakdown {
   walkIn: ChannelBucket;
   delivery: ChannelBucket;
   pickup: ChannelBucket;
+  others: ChannelBucket;
 }
 
 export function emptyChannel(): ChannelBreakdown {
   const zero = () => ({ revenue: 0, count: 0 });
-  return { walkIn: zero(), delivery: zero(), pickup: zero() };
+  return { walkIn: zero(), delivery: zero(), pickup: zero(), others: zero() };
 }
 
 /** Adds an order total to the matching channel bucket (Pickup default). */
@@ -41,7 +42,8 @@ export function addToChannel(
 ): void {
   const bucket =
     orderType === "Walk-In" ? b.walkIn :
-    orderType === "Delivery" ? b.delivery : b.pickup;
+    orderType === "Delivery" ? b.delivery :
+    orderType === "Others" ? b.others : b.pickup;
   bucket.revenue += amount;
   bucket.count += 1;
 }

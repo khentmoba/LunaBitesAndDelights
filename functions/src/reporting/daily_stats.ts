@@ -68,7 +68,7 @@ export interface DayStats {
   revenue: number;
   orders: number;
   itemsSold: number;
-  channel: { walkIn: ChannelBucket; delivery: ChannelBucket; pickup: ChannelBucket };
+  channel: { walkIn: ChannelBucket; delivery: ChannelBucket; pickup: ChannelBucket; others: ChannelBucket };
   entryType: { kiosk: ChannelBucket; staff: ChannelBucket };
   paymentMethod: { cash: ChannelBucket; gcash: ChannelBucket };
   items: { [key: string]: { name: string; variant: string; qty: number; revenue: number } };
@@ -97,7 +97,7 @@ export function emptyDay(date: string): DayStats {
     revenue: 0,
     orders: 0,
     itemsSold: 0,
-    channel: { walkIn: bucket(), delivery: bucket(), pickup: bucket() },
+    channel: { walkIn: bucket(), delivery: bucket(), pickup: bucket(), others: bucket() },
     entryType: { kiosk: bucket(), staff: bucket() },
     paymentMethod: { cash: bucket(), gcash: bucket() },
     items: {},
@@ -148,7 +148,7 @@ export function contributionOf(data: Record<string, any> | undefined): Contribut
     date: safeDateLabel(data.dateLabel),
     amount: finiteNumber(data.totalAmount),
     itemsSold,
-    channel: type === 'Walk-In' ? 'walkIn' : type === 'Delivery' ? 'delivery' : 'pickup',
+    channel: type === 'Walk-In' ? 'walkIn' : type === 'Delivery' ? 'delivery' : type === 'Others' ? 'others' : 'pickup',
     entryType: data.entryType === 'Staff' ? 'staff' : 'kiosk',
     paymentMethod: String(data.paymentMethod || 'Cash').toLowerCase() === 'gcash' ? 'gcash' : 'cash',
     items,
@@ -256,7 +256,7 @@ export function dayFromDoc(id: string, d: Record<string, any>): DayStats {
   day.revenue = num(d.revenue);
   day.orders = num(d.orders);
   day.itemsSold = num(d.itemsSold);
-  for (const k of ['walkIn', 'delivery', 'pickup'] as const) day.channel[k] = readBucket(d.channel?.[k]);
+  for (const k of ['walkIn', 'delivery', 'pickup', 'others'] as const) day.channel[k] = readBucket(d.channel?.[k]);
   for (const k of ['kiosk', 'staff'] as const) day.entryType[k] = readBucket(d.entryType?.[k]);
   for (const k of ['cash', 'gcash'] as const) day.paymentMethod[k] = readBucket(d.paymentMethod?.[k]);
   if (d.items && typeof d.items === 'object' && !Array.isArray(d.items)) {
@@ -301,6 +301,7 @@ export function salesAnalyticsFromDay(dateLabel: string, day: DayStats) {
       walkIn: day.channel.walkIn,
       delivery: day.channel.delivery,
       pickup: day.channel.pickup,
+      others: day.channel.others,
     },
     topItems,
   };

@@ -155,7 +155,8 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
       const walkIn = rev('walkIn');
       const pickup = rev('pickup');
       const delivery = rev('delivery');
-      const max = Math.max(walkIn, pickup, delivery);
+      const others = rev('others');
+      const max = Math.max(walkIn, pickup, delivery, others);
       const bar = (label: string, v: number, color: string) => {
         const h = 15 + (max > 0 ? v / max : 0.05) * 135;
         return `<div class="cbar"><span class="cbar__value">₱${v}</span><span class="cbar__bar" style="--c:${color};height:${h}px"></span><span class="cbar__label">${label}</span></div>`;
@@ -174,7 +175,7 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
 <div class="ana__split">
   <section class="rcard rcard--flat ana__chart">
     <h2 class="rcard__title">CHANNEL SALES SPLIT</h2><hr class="kdivider">
-    <div class="cbars">${bar('Walk-In', walkIn, ORANGE)}${bar('Pickup', pickup, INFO)}${bar('Delivery', delivery, PURPLE)}</div>
+    <div class="cbars">${bar('Walk-In', walkIn, ORANGE)}${bar('Pickup', pickup, INFO)}${bar('Delivery', delivery, PURPLE)}${bar('Others', others, 'var(--pink-ink)')}</div>
   </section>
   <section class="rcard rcard--flat ana__top">
     <h2 class="rcard__title">TOP MENU ITEMS</h2><hr class="kdivider">
@@ -290,13 +291,13 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
     .join('')}</div>
 </section>`;
 
-      const chMax = Math.max(rev('channel', 'walkIn'), rev('channel', 'delivery'), rev('channel', 'pickup'));
+      const chMax = Math.max(rev('channel', 'walkIn'), rev('channel', 'delivery'), rev('channel', 'pickup'), rev('channel', 'others'));
       const split = (lbl: string, k: string, color: string) => {
         const r = rev('channel', k);
         const frac = chMax > 0 ? r / chMax : 0;
         return `<div class="sbar"><div class="sbar__row"><span class="sbar__label">${lbl}</span><span class="sbar__meta">₱${fmt(r)}  ·  ${cnt('channel', k)} orders</span></div><span class="sbar__track" style="--c:${color}"><span style="width:${frac * 100}%"></span></span></div>`;
       };
-      const channel = `<section class="rcard"><h2 class="rcard__title rcard__title--14">CHANNEL SALES SPLIT</h2><hr class="kdivider"><div class="rcard__gap20"></div>${split('Walk-In', 'walkIn', ORANGE)}${split('Pickup', 'pickup', INFO)}${split('Delivery', 'delivery', PURPLE)}</section>`;
+      const channel = `<section class="rcard"><h2 class="rcard__title rcard__title--14">CHANNEL SALES SPLIT</h2><hr class="kdivider"><div class="rcard__gap20"></div>${split('Walk-In', 'walkIn', ORANGE)}${split('Pickup', 'pickup', INFO)}${split('Delivery', 'delivery', PURPLE)}${split('Others', 'others', 'var(--pink-ink)')}</section>`;
       const entry = `<section class="rcard"><h2 class="rcard__title rcard__title--14">ORDER ENTRY</h2><hr class="kdivider"><div class="rcard__gap20"></div>${miniStat('Kiosk', `₱${fmt(rev('entryType', 'kiosk'))}`, `${cnt('entryType', 'kiosk')} orders`, INFO)}${miniStat('Staff', `₱${fmt(rev('entryType', 'staff'))}`, `${cnt('entryType', 'staff')} orders`, ORANGE)}${share('Kiosk', rev('entryType', 'kiosk'), 'Staff', rev('entryType', 'staff'))}</section>`;
       const payment = `<section class="rcard"><h2 class="rcard__title rcard__title--14">PAYMENT METHOD</h2><hr class="kdivider"><div class="rcard__gap20"></div>${miniStat('Cash', `₱${fmt(rev('paymentMethod', 'cash'))}`, `${cnt('paymentMethod', 'cash')} orders`, SUCCESS)}${miniStat('GCash', `₱${fmt(rev('paymentMethod', 'gcash'))}`, `${cnt('paymentMethod', 'gcash')} orders`, INFO)}${share('Cash', rev('paymentMethod', 'cash'), 'GCash', rev('paymentMethod', 'gcash'))}</section>`;
 

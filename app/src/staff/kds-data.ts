@@ -128,7 +128,7 @@ export function kdsTabTitle(pendingCount: number, baseTitle = 'Luna Live Operati
   return pendingCount > 0 ? `(${pendingCount}) ${baseTitle}` : baseTitle;
 }
 
-export type TypeFilter = 'ALL' | 'Delivery' | 'Pickup' | 'Walk-In';
+export type TypeFilter = 'ALL' | 'Delivery' | 'Pickup' | 'Walk-In' | 'Others';
 
 export function filterOrders(list: KdsOrder[], typeFilter: TypeFilter, query: string): KdsOrder[] {
   let res = list;
@@ -137,7 +137,8 @@ export function filterOrders(list: KdsOrder[], typeFilter: TypeFilter, query: st
       const type = (o.type ?? '').toLowerCase();
       if (typeFilter === 'Delivery') return type.includes('delivery');
       if (typeFilter === 'Pickup') return type.includes('pickup');
-      return type.includes('walk-in') || (o.entryType ?? '').toLowerCase().includes('staff');
+      if (typeFilter === 'Others') return type.includes('others');
+      return type.includes('walk-in') || (!type.includes('others') && (o.entryType ?? '').toLowerCase().includes('staff'));
     });
   }
   const q = query.trim().toLowerCase();

@@ -90,7 +90,7 @@ export function validReceipt(value: unknown): value is Receipt {
     && typeof r.customerPhone === 'string'
     && typeof r.timeStr === 'string'
     && typeof r.total === 'number' && Number.isFinite(r.total)
-    && (r.orderType === 'Pickup' || r.orderType === 'Delivery' || r.orderType === 'Walk-In')
+    && (r.orderType === 'Pickup' || r.orderType === 'Delivery' || r.orderType === 'Walk-In' || r.orderType === 'Others')
     && typeof r.isWalkIn === 'boolean'
     && typeof r.telegramSent === 'boolean'
     && Array.isArray(r.items)

@@ -32,6 +32,7 @@ test('receipt handoff rejects corrupt shapes so the page never blanks out', () =
     items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 99, quantity: 1 }],
   };
   assert.equal(validReceipt(good), true);
+  assert.equal(validReceipt({ ...good, orderType: 'Others' }), true);
   for (const bad of [
     null, {}, { ...good, items: null }, { ...good, items: [{}] },
     { ...good, total: '99' }, { ...good, orderType: 'Bogus' },
@@ -39,6 +40,9 @@ test('receipt handoff rejects corrupt shapes so the page never blanks out', () =
   ]) {
     assert.equal(validReceipt(bad), false, JSON.stringify(bad));
   }
+  const receiptSrc = readFileSync(new URL('../../app/src/pages/kiosk/receipt.astro', import.meta.url), 'utf8');
+  assert.match(receiptSrc, /others \? 'Your order has been recorded!'/);
+  assert.match(receiptSrc, /if \(delivery\) rows\.push\(\['ADDRESS'/);
 });
 
 test('geocode keeps a deadline on browsers without AbortSignal.any/timeout', () => {

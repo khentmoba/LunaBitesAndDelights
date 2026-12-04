@@ -158,6 +158,7 @@
 .kpill .icon { font-size: 13px; }
 .kpill--delivery { background: #FFF1C2; }
 .kpill--pickup { background: #E6F0FB; }
+.kpill--others { background: #F3E8FF; }
 .kpill--paid { background: #E3F3E6; border: 1px solid var(--success); letter-spacing: .5px; }
 .kpill--collect { background: #FCE4E4; border: 1px solid var(--error); letter-spacing: .5px; }
 .kcard__who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 10px; }

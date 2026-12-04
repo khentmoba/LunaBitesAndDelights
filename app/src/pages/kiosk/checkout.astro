@@ -3,7 +3,7 @@ import Kiosk from '../../layouts/Kiosk.astro';
 import { glyph, type IconName } from '../../kiosk/icons';
 
 const tile = (group: string, value: string, label: string, icon: IconName, soon = false) => ({ group, value, label, icon, soon });
-const orderTypes = [tile('type', 'Walk-In', 'Walk-In', 'point_of_sale_rounded'), tile('type', 'Pickup', 'Pickup', 'storefront_rounded'), tile('type', 'Delivery', 'Delivery', 'motorcycle_rounded')];
+const orderTypes = [tile('type', 'Walk-In', 'Walk-In', 'point_of_sale_rounded'), tile('type', 'Pickup', 'Pickup', 'storefront_rounded'), tile('type', 'Delivery', 'Delivery', 'motorcycle_rounded'), tile('type', 'Others', 'Others', 'receipt_long_rounded')];
 const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', 'GCash', 'GCash', 'phone_android_rounded', true)];
 ---
 <Kiosk title="Checkout · Luna Bites & Delights" preconnect={['https://us-central1-lunaexpress.cloudfunctions.net']}>
@@ -35,9 +35,9 @@ const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', '
       </section>
 
       <h2 class="co-label co-section">ORDER TYPE</h2>
-      <div class="co-tiles" role="radiogroup" aria-label="Order type">
+      <div class="co-tiles" data-order-types role="radiogroup" aria-label="Order type">
         {orderTypes.map((t) => (
-          <button type="button" class="co-tile" role="radio" aria-checked="false" data-group={t.group} data-value={t.value} hidden={t.value === 'Walk-In'}>
+          <button type="button" class="co-tile" role="radio" aria-checked="false" data-group={t.group} data-value={t.value} hidden={t.value === 'Walk-In' || t.value === 'Others'}>
             <span class="icon" aria-hidden="true">{glyph(t.icon)}</span>
             <span class="co-tile__label">{t.label.toUpperCase()}</span>
           </button>
@@ -162,6 +162,7 @@ body { overflow: hidden; }
 
 .co-section { margin-top: 20px; margin-bottom: 12px; }
 .co-tiles { display: flex; gap: 10px; }
+@media (max-width: 420px) { .co-tiles--4 { display: grid; grid-template-columns: repeat(2, 1fr); } }
 /* Material with a 2px shape side: the border is painted over the padding, not added to it. */
 .co-tile { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 14px 6px; border-radius: var(--radius-lg); background: var(--card); box-shadow: inset 0 0 0 2px var(--rule); color: var(--pink-ink); transition: transform .18s cubic-bezier(.215,.61,.355,1); }
 .co-tile .icon { font-size: 24px; }
@@ -372,14 +373,18 @@ function renderCart() {
 function renderStaff() {
   $('.co-title').textContent = isStaff ? 'POS CHECKOUT' : 'CHECKOUT';
   $<HTMLElement>('.co-tile[data-value="Walk-In"]').hidden = !isStaff;
+  $<HTMLElement>('.co-tile[data-value="Others"]').hidden = !isStaff;
+  $('[data-order-types]').classList.toggle('co-tiles--4', isStaff);
   $('[data-name-label]').textContent = isStaff ? 'FULL NAME (OPTIONAL FOR POS)' : 'FULL NAME';
-  nameInput.placeholder = isStaff ? 'e.g. Walk-in Customer (Default)' : 'e.g. Juan Dela Cruz';
   $('[data-phone-label]').textContent = isStaff ? 'CONTACT NUMBER (OPTIONAL FOR POS)' : 'CONTACT NUMBER';
   renderPhoneState(false);
 }
 
 function renderForm() {
   const delivery = draft.orderType === 'Delivery';
+  nameInput.placeholder = isStaff
+    ? (draft.orderType === 'Walk-In' ? 'e.g. Walk-in Customer (Default)' : 'e.g. Customer / Reference (Default)')
+    : 'e.g. Juan Dela Cruz';
   for (const tile of document.querySelectorAll<HTMLElement>('.co-tile')) {
     const on = tile.dataset.group === 'type' ? tile.dataset.value === draft.orderType : tile.dataset.value === draft.paymentMethod;
     tile.setAttribute('aria-checked', String(on));
@@ -405,7 +410,7 @@ function renderForm() {
   confirmBtn.disabled = blocked || loading;
   confirmBtn.setAttribute('aria-busy', String(loading));
   if (loading) confirmBtn.innerHTML = '<span class="spinner" aria-label="Placing your order"></span>';
-  else confirmBtn.textContent = draft.orderType === 'Walk-In' ? 'CONFIRM POS ORDER' : draft.orderType === 'Pickup' ? 'CONFIRM PICKUP ORDER' : 'PLACE DELIVERY ORDER';
+  else confirmBtn.textContent = draft.orderType === 'Walk-In' || draft.orderType === 'Others' ? 'CONFIRM POS ORDER' : draft.orderType === 'Pickup' ? 'CONFIRM PICKUP ORDER' : 'PLACE DELIVERY ORDER';
 }
 
 /** Runs on first load and when the page comes back from the map or GCash. */
@@ -416,7 +421,7 @@ function restore() {
     draft.orderType = 'Walk-In';
     draft.paymentMethod = 'Cash';
   }
-  if (!isStaff && draft.orderType === 'Walk-In') draft.orderType = 'Pickup';
+  if (!isStaff && (draft.orderType === 'Walk-In' || draft.orderType === 'Others')) draft.orderType = 'Pickup';
   if (draft.paymentMethod === 'GCash') {
     draft.paymentMethod = 'Cash';
     clearPending();
@@ -492,7 +497,7 @@ async function submit() {
     return;
   }
   const delivery = draft.orderType === 'Delivery';
-  const name = nameInput.value.trim() || (isStaff ? 'Walk-in Customer' : '');
+  const name = nameInput.value.trim() || (isStaff ? (draft.orderType === 'Walk-In' ? 'Walk-in Customer' : 'Customer') : '');
   const phone = phoneInput.value.trim() || (isStaff ? 'N/A' : '');
   const address = delivery ? addressInput.value.trim() : draft.orderType;
 

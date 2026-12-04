@@ -27,7 +27,7 @@ export function tileFrom(o: Record<string, unknown>): Tile {
     orderNumber: String(o.orderNumber ?? o.id ?? ''),
     customerName: String(o.customerName ?? 'Customer'),
     type,
-    isWalkIn: o.entryType === 'Staff' || String(o.type ?? '').toLowerCase().includes('walk-in'),
+    isWalkIn: String(o.type ?? '').toLowerCase().includes('walk-in') || (o.entryType === 'Staff' && !o.type),
     total: int(o.total),
     time: Number.isNaN(ts.getTime()) ? '' : localStamp(ts),
     status: String(o.status ?? 'Pending'),
@@ -43,8 +43,8 @@ const ACTIONS: { icon: IconName; title: string; sub: string; color: string; act:
 
 export function orderTile(o: Tile): string {
   const type = o.isWalkIn ? 'Walk-In' : o.type;
-  const ico: IconName = o.isWalkIn ? 'receipt_long_outlined' : type === 'Pickup' ? 'storefront_outlined' : 'delivery_dining_outlined';
-  const color = o.isWalkIn ? 'var(--success)' : type === 'Pickup' ? 'var(--warning)' : 'var(--info)';
+  const ico: IconName = o.isWalkIn || type === 'Others' ? 'receipt_long_outlined' : type === 'Pickup' ? 'storefront_outlined' : 'delivery_dining_outlined';
+  const color = o.isWalkIn ? 'var(--success)' : type === 'Pickup' ? 'var(--warning)' : type === 'Others' ? 'var(--pink-ink)' : 'var(--info)';
   return `<article class="otile" style="--c:${color}">
   <span class="otile__icon">${icon(ico)}</span>
   <div class="otile__main">
