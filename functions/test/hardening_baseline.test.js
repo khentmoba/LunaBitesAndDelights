@@ -411,6 +411,137 @@ test('every process.env read in functions/src is declared via defineSecret or ex
   assert.match(webhookSrc, /if \(!webhookSecret\) return false;/);
 });
 
+test('only util/security.ts reads x-forwarded-for directly and secrets are centralized and bound', () => {
+  const ts = require('typescript');
+  const srcRoot = path.resolve(__dirname, '../src');
+  function walkTs(dir, out = []) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkTs(full, out);
+      else if (entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  }
+
+  const triggerCalleeNames = new Set([
+    'onCall',
+    'onRequest',
+    'onSchedule',
+    'onDocumentWritten',
+    'onDocumentCreated',
+    'onDocumentUpdated',
+  ]);
+
+  const directForwardedReads = [];
+  const scatteredSecrets = [];
+  const unboundSecrets = [];
+
+  for (const file of walkTs(srcRoot)) {
+    const rel = path.relative(srcRoot, file).split(path.sep).join('/');
+    const text = fs.readFileSync(file, 'utf8');
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+
+    if (rel !== 'util/security.ts' && /x-forwarded-for/i.test(text)) {
+      directForwardedReads.push(rel);
+    }
+
+    const importedSecrets = new Set();
+    for (const stmt of source.statements) {
+      if (
+        ts.isImportDeclaration(stmt) &&
+        ts.isStringLiteral(stmt.moduleSpecifier) &&
+        /(?:^|\/)secrets$/.test(stmt.moduleSpecifier.text) &&
+        stmt.importClause?.namedBindings &&
+        ts.isNamedImports(stmt.importClause.namedBindings)
+      ) {
+        for (const el of stmt.importClause.namedBindings.elements) {
+          importedSecrets.add(el.name.text);
+        }
+      }
+    }
+
+    const triggers = [];
+    const visit = (node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        if (rel !== 'secrets.ts' && node.expression.text === 'defineSecret') {
+          scatteredSecrets.push(rel);
+        }
+        if (triggerCalleeNames.has(node.expression.text)) {
+          triggers.push(node);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+
+    if (importedSecrets.size > 0 && triggers.length > 0) {
+      const boundAnywhere = new Set();
+      for (const trigger of triggers) {
+        const boundHere = new Set();
+        const opts = trigger.arguments[0];
+        if (opts && ts.isObjectLiteralExpression(opts)) {
+          for (const prop of opts.properties) {
+            if (
+              ts.isPropertyAssignment(prop) &&
+              (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+              prop.name.text === 'secrets' &&
+              ts.isArrayLiteralExpression(prop.initializer)
+            ) {
+              for (const elem of prop.initializer.elements) {
+                if (ts.isIdentifier(elem)) {
+                  boundHere.add(elem.text);
+                  boundAnywhere.add(elem.text);
+                }
+              }
+            }
+          }
+        }
+        const handler = trigger.arguments.length > 1 ? trigger.arguments[1] : trigger.arguments[0];
+        if (handler && !ts.isObjectLiteralExpression(handler)) {
+          const usedHere = new Set();
+          const findRefs = (n) => {
+            if (ts.isIdentifier(n) && importedSecrets.has(n.text)) {
+              const parent = n.parent;
+              const isPropName =
+                (ts.isPropertyAccessExpression(parent) && parent.name === n) ||
+                (ts.isPropertyAssignment(parent) && parent.name === n);
+              if (!isPropName) usedHere.add(n.text);
+            }
+            ts.forEachChild(n, findRefs);
+          };
+          findRefs(handler);
+          for (const name of usedHere) {
+            if (!boundHere.has(name)) {
+              unboundSecrets.push(`${rel} (${trigger.expression.text}) -> ${name}`);
+            }
+          }
+        }
+      }
+      for (const name of importedSecrets) {
+        if (!boundAnywhere.has(name)) {
+          unboundSecrets.push(`${rel} -> ${name}`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(
+    directForwardedReads,
+    [],
+    `Use clientIpFromRequest from util/security.ts instead of reading x-forwarded-for directly:\n${directForwardedReads.join('\n')}`,
+  );
+  assert.deepEqual(
+    scatteredSecrets,
+    [],
+    `Declare all secrets with defineSecret in functions/src/secrets.ts:\n${scatteredSecrets.join('\n')}`,
+  );
+  assert.deepEqual(
+    unboundSecrets,
+    [],
+    `Bind every imported secret in the function's secrets: [...] option:\n${unboundSecrets.join('\n')}`,
+  );
+});
+
 test('firebase config TTL overrides exactly cover Firestore expireAt writes', () => {
   const root = path.resolve(__dirname, '../..');
   const firebaseJson = JSON.parse(fs.readFileSync(path.join(root, 'firebase.json'), 'utf8'));

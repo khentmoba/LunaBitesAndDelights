@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
 
 /// Guards `firebase.json` against redirect loops and CSP/asset drift.
 ///
@@ -198,19 +199,38 @@ test('built HTML external origins and inline scripts match firebase.json CSP hea
         if (/\btype\s*=\s*["']application\/ld\+json["']/i.test(attrs)) continue;
         assert.equal(body, '', `${rel}: inline executable <script> violates strict script-src CSP`);
       }
-      assert.equal(
-        /\son[a-z]+\s*=/i.test(html),
-        false,
-        `${rel}: inline DOM event handler attribute violates strict script-src CSP`,
-      );
+      const { document } = new JSDOM(html).window;
+      const urlAttrs = new Set(['href', 'src', 'action', 'formaction', 'xlink:href']);
+      for (const el of document.querySelectorAll('*')) {
+        for (const attr of el.attributes) {
+          const name = attr.name.toLowerCase();
+          assert.equal(
+            /^on[a-z]+$/.test(name),
+            false,
+            `${rel}: inline DOM event handler attribute ${name} violates strict script-src CSP`,
+          );
+          if (urlAttrs.has(name)) {
+            const normalized = attr.value.replace(/[\u0000-\u0020]+/g, '');
+            assert.equal(
+              /^javascript:/i.test(normalized),
+              false,
+              `${rel}: javascript: URL in ${name} violates strict script-src CSP`,
+            );
+          }
+        }
+      }
     }
   }
 });
 
 test('every interactive kiosk page wires watchInactivity and staff sw.js asset prefixes exist', () => {
-  const kioskPages = ['menu.astro', 'cart.astro', 'map.astro', 'checkout.astro', 'gcash.astro', 'receipt.astro'];
+  const kioskDir = join(root, 'app', 'src', 'pages', 'kiosk');
+  const kioskPages = readdirSync(kioskDir)
+    .filter((f) => f.endsWith('.astro') && f !== 'index.astro')
+    .sort();
+  assert.ok(kioskPages.length >= 6, `expected at least 6 interactive kiosk pages, found ${kioskPages.length}`);
   for (const page of kioskPages) {
-    const content = readFileSync(join(root, 'app', 'src', 'pages', 'kiosk', page), 'utf8');
+    const content = readFileSync(join(kioskDir, page), 'utf8');
     assert.ok(
       content.includes('watchInactivity'),
       `app/src/pages/kiosk/${page} must call watchInactivity()`,
@@ -219,4 +239,10 @@ test('every interactive kiosk page wires watchInactivity and staff sw.js asset p
   const sw = readFileSync(join(root, 'app', 'public', 'staff', 'sw.js'), 'utf8');
   assert.ok(sw.includes("'/kiosk/fonts/'"), 'staff sw.js should cache /kiosk/fonts/');
   assert.ok(existsSync(join(root, 'app', 'public', 'kiosk', 'fonts')), 'app/public/kiosk/fonts directory must exist');
+  for (const retireSw of ['sw.js', 'flutter_service_worker.js']) {
+    assert.ok(
+      existsSync(join(root, 'app', 'public', 'kiosk', retireSw)),
+      `app/public/kiosk/${retireSw} must stay to retire legacy Flutter service workers`,
+    );
+  }
 });
