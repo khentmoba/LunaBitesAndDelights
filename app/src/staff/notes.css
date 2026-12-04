@@ -8,10 +8,16 @@
 
 .snotes__bar {
   position: sticky;
-  top: 0;
+  top: var(--snav-h);
   z-index: 10;
   background: var(--paper);
   border-bottom: 2px solid var(--pink);
+}
+
+@media (max-width: 767px) {
+  .snotes__bar {
+    top: 0;
+  }
 }
 
 .snotes__title {

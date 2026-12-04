@@ -1,0 +1,128 @@
+import { cart } from '../kiosk/cart.ts';
+import { callFn } from '../kiosk/firebase.ts';
+import type { IconName } from '../kiosk/icons.ts';
+import { snack } from '../kiosk/snackbar.ts';
+import { fnError, isAuthCode, logout, type Staff } from './session.ts';
+import { ERROR, esc, go, icon, SUCCESS, WARNING } from './ui.ts';
+
+export type StaffSection = 'kds' | 'dashboard' | 'menu' | 'reports' | 'notes';
+
+export interface StaffNavItem {
+  id: StaffSection;
+  href: string;
+  label: string;
+  shortLabel: string;
+  icon: IconName;
+}
+
+export const STAFF_NAV_ITEMS: readonly StaffNavItem[] = [
+  { id: 'kds', href: '/staff/kds', label: 'Live Orders', shortLabel: 'Orders', icon: 'outdoor_grill_rounded' },
+  { id: 'dashboard', href: '/staff/dashboard', label: 'Overview', shortLabel: 'Home', icon: 'dashboard_rounded' },
+  { id: 'menu', href: '/staff/menu', label: 'Menu', shortLabel: 'Menu', icon: 'menu_book_rounded' },
+  { id: 'reports', href: '/staff/analytics', label: 'Reports', shortLabel: 'Reports', icon: 'bar_chart_rounded' },
+  { id: 'notes', href: '/staff/notes', label: 'Notes', shortLabel: 'Notes', icon: 'receipt_long_outlined' },
+];
+
+export function staffNav(active: StaffSection, staff?: Staff | null): string {
+  const roleLabel = staff?.isAdmin ? 'ADMIN' : 'STAFF';
+  const links = STAFF_NAV_ITEMS.map((item) => {
+    const isCurrent = item.id === active;
+    return `<a class="snav__link${isCurrent ? ' is-active' : ''}" href="${item.href}"${isCurrent ? ' aria-current="page"' : ''}>${icon(item.icon, 'snav__icon')}<span class="snav__label">${esc(item.label)}</span><span class="snav__short">${esc(item.shortLabel)}</span></a>`;
+  }).join('');
+
+  return `<nav class="snav" aria-label="Staff navigation">
+  <div class="snav__inner">
+    <a class="snav__brand" href="/staff/dashboard" aria-label="Luna Staff Overview">
+      <span class="snav__logo"><picture><source srcset="/img/luna-logo-240.avif" type="image/avif"><img src="/kiosk/images/luna_logo.webp" alt="" width="24" height="28" decoding="async"></picture></span>
+      <span class="snav__brand-text">
+        <span class="snav__brand-name">LUNA STAFF</span>
+        <span class="snav__role${staff?.isAdmin ? ' snav__role--admin' : ''}">${roleLabel}</span>
+      </span>
+    </a>
+    <div class="snav__links">${links}</div>
+    <div class="snav__utils">
+      <a class="snav__pos" href="/kiosk/menu" title="Take a walk-in order">${icon('point_of_sale_outlined')}<span>POS Walk-In</span></a>
+      <button type="button" class="snav__util" data-snav="report" title="Send Telegram Daily Summary" aria-label="Send Telegram Daily Summary">${icon('telegram_rounded')}</button>
+      <button type="button" class="snav__util snav__util--exit" data-snav="logout" title="Logout Staff Portal" aria-label="Logout Staff Portal">${icon('logout_rounded')}</button>
+    </div>
+    <span class="snav__live" role="status" aria-live="polite" data-snav-live></span>
+  </div>
+</nav>`;
+}
+
+let telegramSummaryInFlight = false;
+
+export const isTelegramSummaryInFlight = (): boolean => telegramSummaryInFlight;
+
+export function syncTelegramBusy(scope: ParentNode, busy: boolean): void {
+  for (const btn of scope.querySelectorAll<HTMLElement>('button[data-snav="report"], button[data-act="telegram"]')) {
+    if (busy) {
+      btn.setAttribute('aria-busy', 'true');
+      btn.setAttribute('aria-disabled', 'true');
+      if (btn.dataset.snav === 'report') btn.classList.add('is-busy');
+      const titleEl = btn.querySelector<HTMLElement>('.daction__title');
+      if (titleEl) titleEl.textContent = 'Sending...';
+    } else {
+      btn.removeAttribute('aria-busy');
+      btn.removeAttribute('aria-disabled');
+      btn.classList.remove('is-busy');
+      const titleEl = btn.querySelector<HTMLElement>('.daction__title');
+      if (titleEl) titleEl.textContent = 'Daily Summary';
+    }
+  }
+  const live = scope.querySelector<HTMLElement>('[data-snav-live]');
+  if (live) live.textContent = busy ? 'Sending daily summary to Telegram...' : '';
+}
+
+export async function triggerTelegramSummary(isAlive: () => boolean): Promise<boolean> {
+  if (telegramSummaryInFlight) return false;
+  telegramSummaryInFlight = true;
+  try {
+    const data = await callFn<{ success?: boolean; message?: string }>('triggerManualReport', {}, 30);
+    if (!isAlive()) return false;
+    if (data.success === true) {
+      snack('SALES REPORT SENT TO TELEGRAM!', { color: SUCCESS });
+      return true;
+    }
+    snack(`ERROR: ${data.message ?? 'No message'}`, { color: WARNING });
+    return false;
+  } catch (err) {
+    if (!isAlive()) return false;
+    const fe = fnError(err);
+    if (fe && isAuthCode(fe.code)) {
+      void logout();
+      snack(`Staff session expired (${fe.code}). Please sign in again.`, { color: ERROR });
+      return false;
+    }
+    snack(`ERROR: ${fe ? fe.message : String(err).split('\n')[0]}`, { color: ERROR });
+    return false;
+  } finally {
+    telegramSummaryInFlight = false;
+  }
+}
+
+export function bindStaffNav(root: ParentNode, getStaff: () => Staff | null): () => void {
+  let disposed = false;
+
+  const onClick = (ev: Event) => {
+    const target = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-snav]');
+    if (!target || target.disabled || target.getAttribute('aria-disabled') === 'true') return;
+    const action = target.dataset.snav;
+    if (action === 'logout') {
+      cart.clear();
+      void logout().then(() => go('/'));
+    } else if (action === 'report') {
+      if (telegramSummaryInFlight || !getStaff()) return;
+      syncTelegramBusy(root, true);
+      void triggerTelegramSummary(() => !disposed).finally(() => {
+        if (!disposed) syncTelegramBusy(root, false);
+      });
+    }
+  };
+
+  root.addEventListener('click', onClick);
+  return () => {
+    disposed = true;
+    root.removeEventListener('click', onClick);
+  };
+}

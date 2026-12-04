@@ -9,6 +9,7 @@ import {
   type MenuOverridesMap,
 } from '../kiosk/menu-overrides.ts';
 import { snack } from '../kiosk/snackbar.ts';
+import { bindStaffNav, staffNav } from './nav.ts';
 import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
 
@@ -304,7 +305,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     byId = new Map(entries.map((e) => [e.item.id, e]));
   }
 
-  root.innerHTML = `<div class="smenu">
+  root.innerHTML = `<div class="staff-shell">${staffNav('menu', getStaff())}<div class="smenu">
   <header class="appbar smenu__bar">
     <button type="button" class="icon-btn" data-act="back" aria-label="Back to dashboard">${icon('arrow_back')}</button>
     <h1 class="appbar__title smenu__title">MENU MANAGER</h1>
@@ -328,7 +329,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     <div data-menu-banner></div>
     <div data-menu-list></div>
   </main>
-</div>`;
+</div></div>`;
+  const unbindNav = bindStaffNav(root, getStaff);
 
   const editorEl = $<HTMLElement>('[data-menu-editor]', root);
   const tabsEl = $<HTMLElement>('[data-menu-tabs]', root);
@@ -865,6 +867,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   void loadOverrides();
   return () => {
     disposed = true;
+    unbindNav();
     ac.abort();
   };
 }

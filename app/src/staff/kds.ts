@@ -27,6 +27,7 @@ import {
   type TypeFilter,
 } from './kds-data.ts';
 import { fnError, isAuthCode, isAuthErrorText, logout, type Staff } from './session.ts';
+import { bindStaffNav, staffNav } from './nav.ts';
 import { ERROR, INK, INK_SOFT, PLATE, SUCCESS, cameFromApp, esc, go, icon, showDialog, staffSnack } from './ui.ts';
 
 const POLL_MS = 10_000;
@@ -92,13 +93,15 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
   let disposed = false;
 
   const back = cameFromApp();
-  root.innerHTML = `
+  root.innerHTML = `<div class="staff-shell staff-shell--locked">
+${staffNav('kds', getStaff())}
 <div class="kds">
   <header class="kbar" data-bar></header>
   <div class="kctl" data-ctl></div>
   <div data-banner></div>
   <main class="kboard" data-board></main>
-</div>`;
+</div></div>`;
+  const unbindNav = bindStaffNav(root, getStaff);
   const bar = root.querySelector<HTMLElement>('[data-bar]')!;
   const ctl = root.querySelector<HTMLElement>('[data-ctl]')!;
   const banner = root.querySelector<HTMLElement>('[data-banner]')!;
@@ -513,7 +516,6 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     <button type="button" class="kbar__ib${soundEnabled ? '' : ' is-off'}" data-act="sound" title="${soundEnabled ? 'Audio Alerts: ON (Tap to Mute)' : 'Audio Alerts: MUTED (Tap to Enable)'}" aria-label="${soundEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}" aria-pressed="${soundEnabled}">${icon(soundEnabled ? 'volume_up_rounded' : 'volume_off_rounded')}</button>
     ${sync}
     <a class="kbar__pos" href="/kiosk/menu">${icon('point_of_sale_outlined')}<span>POS WALK-IN</span></a>
-    <a class="kbar__ib" href="/staff/dashboard" title="Sales Analytics &amp; Admin" aria-label="Sales Analytics &amp; Admin">${icon('bar_chart_outlined')}</a>
     <button type="button" class="kbar__ib kbar__ib--exit" data-act="exit" title="Exit Staff Portal" aria-label="Exit Staff Portal">${icon('logout_rounded')}</button>
   </div>
   <div class="kbar__actions kbar__actions--narrow">
@@ -899,7 +901,10 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     const d = showDialog(
       `<div class="kmenu__list" role="menu" style="top:${Math.round(r.top + 4)}px;right:${Math.round(innerWidth - r.right + 4)}px">
   <button type="button" class="kmenu__item" role="menuitem" data-m="sound">${icon(soundEnabled ? 'volume_up_rounded' : 'volume_off_rounded')}<span>${soundEnabled ? 'Mute Chime' : 'Enable Chime'}</span></button>
-  <button type="button" class="kmenu__item" role="menuitem" data-m="analytics">${icon('bar_chart_outlined')}<span>Sales &amp; Admin</span></button>
+  <button type="button" class="kmenu__item" role="menuitem" data-m="dashboard">${icon('dashboard_rounded')}<span>Overview</span></button>
+  <button type="button" class="kmenu__item" role="menuitem" data-m="menu">${icon('menu_book_rounded')}<span>Menu Manager</span></button>
+  <button type="button" class="kmenu__item" role="menuitem" data-m="analytics">${icon('bar_chart_outlined')}<span>Sales Reports</span></button>
+  <button type="button" class="kmenu__item" role="menuitem" data-m="notes">${icon('receipt_long_outlined')}<span>Customer Notes</span></button>
   <button type="button" class="kmenu__item kmenu__item--exit" role="menuitem" data-m="logout">${icon('logout_rounded')}<span>Exit Staff Portal</span></button>
 </div>`,
       'kmenu',
@@ -909,7 +914,10 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
       if (!t) return;
       d.close();
       if (t.dataset.m === 'sound') toggleSound();
-      else if (t.dataset.m === 'analytics') go('/staff/dashboard');
+      else if (t.dataset.m === 'dashboard') go('/staff/dashboard');
+      else if (t.dataset.m === 'menu') go('/staff/menu');
+      else if (t.dataset.m === 'analytics') go('/staff/analytics');
+      else if (t.dataset.m === 'notes') go('/staff/notes');
       else exit();
     });
   }
@@ -1106,6 +1114,7 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
 
   return () => {
     disposed = true;
+    unbindNav();
     stopBackgroundActivity();
     root.removeEventListener('click', onRootClick);
     root.removeEventListener('keydown', onRootKeydown);

@@ -6,6 +6,7 @@ import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { localStamp, phtDateLabel } from '../kiosk/order.ts';
 import { snack } from '../kiosk/snackbar.ts';
+import { bindStaffNav, isTelegramSummaryInFlight, staffNav, syncTelegramBusy, triggerTelegramSummary } from './nav.ts';
 import { fnError, isAuthCode, isAuthErrorText, logout, staffErrorMessage, type Staff } from './session.ts';
 import { diagonals, esc, go, icon, int, showDialog } from './ui.ts';
 
@@ -34,11 +35,10 @@ export function tileFrom(o: Record<string, unknown>): Tile {
 }
 
 const ACTIONS: { icon: IconName; title: string; sub: string; color: string; act: string }[] = [
-  { icon: 'bar_chart_rounded', title: 'Sales Report', sub: 'View detailed analytics', color: 'var(--info)', act: 'analytics' },
   { icon: 'receipt_long_rounded', title: 'Order History', sub: 'Recent orders', color: 'var(--purple)', act: 'history' },
+  { icon: 'telegram_rounded', title: 'Daily Summary', sub: 'Send to Telegram', color: 'var(--info)', act: 'telegram' },
   { icon: 'menu_book_rounded', title: 'Menu Manager', sub: 'Stock & live prices', color: 'var(--success)', act: 'menu' },
-  { icon: 'tv_rounded', title: 'KDS Display', sub: 'Kitchen display system', color: 'var(--warning)', act: 'kds' },
-  { icon: 'receipt_long_outlined', title: 'Customer Notes', sub: 'Bugs, ideas & wishes', color: 'var(--pink-ink)', act: 'notes' },
+  { icon: 'leaderboard_rounded', title: 'Lifetime Sales', sub: 'History & best sellers', color: 'var(--pink-ink)', act: 'lifetime' },
 ];
 
 export function orderTile(o: Tile): string {
@@ -65,7 +65,8 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   let disposed = false;
   let fetchSeq = 0;
 
-  root.innerHTML = '<main class="dash" data-dash></main>';
+  root.innerHTML = `<div class="staff-shell">${staffNav('dashboard', getStaff())}<main class="dash" data-dash></main></div>`;
+  const unbindNav = bindStaffNav(root, getStaff);
   const el = $('[data-dash]', root);
 
   async function fetchData() {
@@ -141,6 +142,8 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const staff = getStaff();
     const auth = error !== null && isAuthErrorText(error);
     const recent = orders.slice(0, 10);
+    const sendingReport = isTelegramSummaryInFlight();
+    const activeAct = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('button[data-act]')?.dataset.act ?? null;
     el.innerHTML = `
 <header class="dhead" data-ga>
   <div class="dhead__row">
@@ -162,32 +165,32 @@ ${
 }
 ${loading ? '<div class="dprogress" role="progressbar" aria-label="Loading dashboard"><span></span></div>' : ''}
 <h2 class="dsec dsec--first">TODAY'S OVERVIEW</h2>
-<div class="dgrid">
+<div class="dgrid dgrid--kpi">
   ${stat("Today's Sales", `₱${stats.revenue}`, 'trending_up_rounded', 'var(--success)')}
   ${stat('Orders', String(stats.count), 'receipt_long_rounded', 'var(--info)')}
   ${stat('Avg order', `₱${stats.avg}`, 'analytics_rounded', 'var(--purple)')}
   ${stat('Items sold', String(stats.items), 'shopping_bag_rounded', 'var(--warning)')}
 </div>
-<a class="dkds" href="/staff/kds">
-  <span class="dkds__icon">${icon('outdoor_grill_rounded')}</span>
-  <span class="dkds__text"><span class="dkds__title">LIVE ORDERS KANBAN (KDS)</span><span class="dkds__sub">Kitchen display, audio alerts &amp; dispatch queue</span></span>
-  ${icon('arrow_forward_rounded', 'dkds__arrow')}
-</a>
-<a class="dwalk" href="/kiosk/menu">
-  <span class="dwalk__icon">${icon('storefront_rounded')}</span>
-  <span class="dwalk__title">New Walk-in Order</span>
-  ${icon('arrow_forward_rounded', 'dwalk__arrow')}
-</a>
-<h2 class="dsec">QUICK ACTIONS</h2>
-<div class="dgrid">
-  ${ACTIONS.map((a) => `<button type="button" class="wcard daction" data-act="${a.act}" style="--c:${a.color}"><span class="tint-box">${icon(a.icon)}</span><span class="daction__title">${a.title}</span><span class="daction__sub">${a.sub}</span></button>`).join('')}
+<div class="dhero">
+  <a class="dkds" href="/staff/kds">
+    <span class="dkds__icon">${icon('outdoor_grill_rounded')}</span>
+    <span class="dkds__text"><span class="dkds__title">LIVE ORDERS KANBAN (KDS)</span><span class="dkds__sub">Kitchen display, audio alerts &amp; dispatch queue</span></span>
+    ${icon('arrow_forward_rounded', 'dkds__arrow')}
+  </a>
+  <a class="dwalk" href="/kiosk/menu">
+    <span class="dwalk__icon">${icon('storefront_rounded')}</span>
+    <span class="dwalk__title">New Walk-in Order</span>
+    ${icon('arrow_forward_rounded', 'dwalk__arrow')}
+  </a>
 </div>
-<a class="dlife" data-ga href="/staff/lifetime">
-  <span class="dlife__icon">${icon('leaderboard_rounded')}</span>
-  <span class="dlife__text"><span class="dlife__title">LIFETIME SALES REPORT</span><span class="dlife__sub">Full history · Best sellers · Date filters</span></span>
-  ${icon('arrow_forward_rounded', 'dlife__arrow')}
-</a>
-<h2 class="dsec">RECENT ORDERS</h2>
+<h2 class="dsec">QUICK ACTIONS</h2>
+<div class="dgrid dgrid--actions">
+  ${ACTIONS.map((a) => `<button type="button" class="wcard daction" data-act="${a.act}" style="--c:${a.color}"${a.act === 'telegram' && sendingReport ? ' aria-busy="true" aria-disabled="true"' : ''}><span class="tint-box">${icon(a.act === 'telegram' && sendingReport ? 'hourglass_empty_rounded' : a.icon)}</span><span class="daction__title">${a.act === 'telegram' && sendingReport ? 'Sending...' : a.title}</span><span class="daction__sub">${a.sub}</span></button>`).join('')}
+</div>
+<div class="dsec-row">
+  <h2 class="dsec">RECENT ORDERS</h2>
+  ${recent.length ? '<button type="button" class="dtext" data-act="history">View all</button>' : ''}
+</div>
 ${
   recent.length
     ? recent.map(orderTile).join('')
@@ -195,6 +198,10 @@ ${
 }`;
     fitValues(el);
     diagonals(el);
+    if (sendingReport) syncTelegramBusy(root, true);
+    if (activeAct) {
+      el.querySelector<HTMLElement>(`button[data-act="${activeAct}"]`)?.focus();
+    }
   }
 
   async function showSheet() {
@@ -246,7 +253,7 @@ ${
 
   el.addEventListener('click', (ev) => {
     const t = (ev.target as HTMLElement).closest<HTMLElement>('button[data-act]');
-    if (!t || t.hasAttribute('disabled')) return;
+    if (!t || t.hasAttribute('disabled') || t.getAttribute('aria-disabled') === 'true') return;
     const act = t.dataset.act;
     if (act === 'refresh' || act === 'retry') void fetchData();
     else if (act === 'signin') void logout();
@@ -254,10 +261,18 @@ ${
       cart.clear();
       void logout().then(() => go('/'));
     } else if (act === 'analytics') go('/staff/analytics');
+    else if (act === 'lifetime') go('/staff/lifetime');
     else if (act === 'history') void showSheet();
     else if (act === 'menu') go('/staff/menu');
     else if (act === 'kds') go('/staff/kds');
     else if (act === 'notes') go('/staff/notes');
+    else if (act === 'telegram') {
+      if (isTelegramSummaryInFlight() || !getStaff()) return;
+      syncTelegramBusy(root, true);
+      void triggerTelegramSummary(() => !disposed).finally(() => {
+        if (!disposed) syncTelegramBusy(root, false);
+      });
+    }
   });
 
   let resizeRaf = 0;
@@ -275,6 +290,7 @@ ${
   void fetchData();
   return () => {
     disposed = true;
+    unbindNav();
     cancelAnimationFrame(resizeRaf);
     removeEventListener('resize', onResize);
   };
