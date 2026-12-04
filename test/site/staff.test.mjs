@@ -586,6 +586,289 @@ test('showDialog tracks open modals and closeAllDialogs removes them on teardown
   }
 });
 
+test('staffNav renders all five workspace links with active aria-current and role badge', async () => {
+  const { staffNav, STAFF_NAV_ITEMS } = await import('../../app/src/staff/nav.ts');
+  const dom = new JSDOM(`<!doctype html><div id="root">${staffNav('menu', { username: 'admin', role: 'admin', isAdmin: true })}</div>`);
+  try {
+    const doc = dom.window.document;
+    const links = [...doc.querySelectorAll('.snav__link')];
+    assert.equal(links.length, STAFF_NAV_ITEMS.length);
+    const activeLinks = links.filter((el) => el.getAttribute('aria-current') === 'page');
+    assert.equal(activeLinks.length, 1);
+    assert.equal(activeLinks[0].getAttribute('href'), '/staff/menu');
+    assert.ok(activeLinks[0].classList.contains('is-active'));
+    assert.equal(doc.querySelector('.snav__role')?.textContent?.trim(), 'ADMIN');
+    assert.equal(doc.querySelector('.snav__pos')?.getAttribute('href'), '/kiosk/menu');
+    assert.ok(doc.querySelector('button[data-snav="report"]'));
+    assert.ok(doc.querySelector('button[data-snav="logout"]'));
+
+    const staffDom = new JSDOM(`<!doctype html><div>${staffNav('kds', { username: 'cashier', role: 'staff', isAdmin: false })}</div>`);
+    try {
+      assert.equal(staffDom.window.document.querySelector('.snav__role')?.textContent?.trim(), 'STAFF');
+      assert.equal(staffDom.window.document.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/kds');
+    } finally {
+      staffDom.window.close();
+    }
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('bindStaffNav guards duplicate report sends, preserves focus, logs out, and cleans up on dispose', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+
+  let resolveReport;
+  let reportCalls = 0;
+  let logoutCalls = 0;
+  let cartCleared = 0;
+  const navigated = [];
+  const snacks = [];
+  globalThis.__navStubs = {
+    callFn: () => {
+      reportCalls++;
+      return new Promise((r) => { resolveReport = r; });
+    },
+    logout: async () => { logoutCalls++; },
+    clearCart: () => { cartCleared++; },
+    go: (p) => { navigated.push(p); },
+    snack: (msg, opts) => { snacks.push({ msg, opts }); },
+  };
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/nav.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://nav-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/cart.ts') return { url: 'stub://nav-cart', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://nav-snack', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://nav-session', shortCircuit: true };
+        if (specifier === './ui.ts') return { url: 'stub://nav-ui', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://nav-firebase') return { format: 'module', source: 'export const callFn = (...a) => globalThis.__navStubs.callFn(...a);', shortCircuit: true };
+      if (url === 'stub://nav-cart') return { format: 'module', source: 'export const cart = { clear: () => globalThis.__navStubs.clearCart() };', shortCircuit: true };
+      if (url === 'stub://nav-snack') return { format: 'module', source: 'export const snack = (...a) => globalThis.__navStubs.snack(...a);', shortCircuit: true };
+      if (url === 'stub://nav-session') return { format: 'module', source: 'export const fnError = () => null; export const isAuthCode = () => false; export const logout = () => globalThis.__navStubs.logout();', shortCircuit: true };
+      if (url === 'stub://nav-ui') return { format: 'module', source: 'export const ERROR="#B3261E", SUCCESS="#1E7A3C", WARNING="#B45309"; export const esc = (s) => String(s ?? ""); export const icon = (n) => `<span>${n}</span>`; export const go = (p) => globalThis.__navStubs.go(p);', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { staffNav, bindStaffNav } = await import(`../../app/src/staff/nav.ts?t=${Date.now()}`);
+    const root = dom.window.document.getElementById('root');
+    root.innerHTML = staffNav('menu', { username: 'admin', role: 'admin', isAdmin: true });
+    const dispose = bindStaffNav(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+
+    const reportBtn = root.querySelector('button[data-snav="report"]');
+    reportBtn.focus();
+    reportBtn.click();
+    reportBtn.click();
+    assert.equal(reportCalls, 1, 'duplicate clicks while sending are ignored');
+    assert.equal(reportBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(reportBtn.getAttribute('aria-disabled'), 'true');
+    assert.equal(dom.window.document.activeElement, reportBtn, 'button keeps focus while busy');
+    assert.match(root.querySelector('[data-snav-live]')?.textContent ?? '', /Sending daily summary/);
+
+    resolveReport({ success: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(reportBtn.getAttribute('aria-busy'), null);
+    assert.equal(reportBtn.getAttribute('aria-disabled'), null);
+    assert.equal(snacks.length, 1);
+
+    root.querySelector('button[data-snav="logout"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(cartCleared, 1);
+    assert.equal(logoutCalls, 1);
+    assert.deepEqual(navigated, ['/']);
+
+    dispose();
+    reportBtn.click();
+    assert.equal(reportCalls, 1, 'disposed listener ignores clicks');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__navStubs;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    dom.window.close();
+  }
+});
+
+test('mountAnalytics and mountLifetime render unified staff nav and active report range tab', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="a"></div><div id="b"></div></body></html>', { url: 'https://luna.test/staff/analytics' });
+  Object.defineProperty(dom.window.document, 'fonts', { value: { ready: Promise.resolve() }, configurable: true });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  const prevAdd = globalThis.addEventListener;
+  const prevRem = globalThis.removeEventListener;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/reports.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://rep-firebase', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://rep-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://rep-firebase') return { format: 'module', source: 'export const callFn = async () => ({ success: true, totalRevenue: 0, orderCount: 0, averageOrderValue: 0 });', shortCircuit: true };
+      if (url === 'stub://rep-session') return { format: 'module', source: 'export const staffErrorMessage = (_e, p) => p; export const fnError = () => null; export const isAuthCode = () => false; export const logout = async () => {};', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { mountAnalytics, mountLifetime } = await import(`../../app/src/staff/reports.ts?t=${Date.now()}`);
+    const staff = () => ({ username: 'admin', role: 'admin', isAdmin: true });
+    const a = dom.window.document.getElementById('a');
+    const b = dom.window.document.getElementById('b');
+    const disposeA = mountAnalytics(a, staff);
+    const disposeB = mountLifetime(b, staff);
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(a.querySelector('.rtabs__tab[aria-current="page"]')?.getAttribute('href'), '/staff/analytics');
+    assert.equal(b.querySelector('.rtabs__tab[aria-current="page"]')?.getAttribute('href'), '/staff/lifetime');
+    assert.equal(a.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/analytics');
+    assert.equal(b.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/analytics');
+    disposeA();
+    disposeB();
+  } finally {
+    hooks.deregister();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRem;
+    dom.window.close();
+  }
+});
+
+test('mountDashboard preserves focus and clears live Daily Summary button when fetchData resolves mid-send', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/dashboard' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  const prevAdd = globalThis.addEventListener;
+  const prevRem = globalThis.removeEventListener;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+
+  let resolveAnalytics;
+  let resolveReport;
+  let reportCalls = 0;
+  globalThis.__dashRaceStubs = {
+    callFn: (name) => {
+      if (name === 'getSalesAnalytics') return new Promise((r) => { resolveAnalytics = r; });
+      if (name === 'getActiveOrders') return Promise.resolve({ success: true, orders: [] });
+      if (name === 'triggerManualReport') {
+        reportCalls++;
+        return new Promise((r) => { resolveReport = r; });
+      }
+      return Promise.resolve({ success: true });
+    },
+    snack: () => {},
+  };
+
+  const nonce = `race=${Date.now()}-${Math.random()}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') && specifier === './nav.ts') {
+        const resolved = nextResolve(specifier, context);
+        return { ...resolved, url: `${resolved.url}?${nonce}`, shortCircuit: true };
+      }
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') || context.parentURL?.includes('app/src/staff/nav.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://dash-race-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://dash-race-snack', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://dash-race-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://dash-race-firebase') return { format: 'module', source: 'export const callFn = (...a) => globalThis.__dashRaceStubs.callFn(...a);', shortCircuit: true };
+      if (url === 'stub://dash-race-snack') return { format: 'module', source: 'export const snack = (...a) => globalThis.__dashRaceStubs.snack(...a);', shortCircuit: true };
+      if (url === 'stub://dash-race-session') return { format: 'module', source: 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {};', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { mountDashboard } = await import(`../../app/src/staff/dashboard.ts?${nonce}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountDashboard(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+
+    const firstBtn = root.querySelector('button[data-act="telegram"]');
+    firstBtn.focus();
+    firstBtn.click();
+    assert.equal(reportCalls, 1);
+
+    // Cross-control tap on the top nav Telegram button is ignored while in flight (F8).
+    root.querySelector('button[data-snav="report"]').click();
+    assert.equal(reportCalls, 1, 'shared guard blocks cross-control duplicate send');
+
+    // Dashboard fetchData resolves mid-send, replacing [data-dash] innerHTML.
+    resolveAnalytics({ success: true, totalRevenue: 500, orderCount: 2, averageOrderValue: 250, totalItemsSold: 4 });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const liveBtn = root.querySelector('button[data-act="telegram"]');
+    assert.equal(dom.window.document.activeElement, liveBtn, 'focus is restored to the live Daily Summary button after re-render');
+    assert.equal(liveBtn.getAttribute('aria-busy'), 'true');
+
+    // Now the Telegram report settles: the live button must clear and accept a new click.
+    resolveReport({ success: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(liveBtn.getAttribute('aria-busy'), null);
+    assert.equal(liveBtn.getAttribute('aria-disabled'), null);
+    assert.equal(liveBtn.querySelector('.daction__title')?.textContent, 'Daily Summary');
+
+    liveBtn.click();
+    assert.equal(reportCalls, 2, 'live Daily Summary button is clickable again after completion');
+    resolveReport({ success: true });
+    await new Promise((r) => setTimeout(r, 20));
+    dispose();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__dashRaceStubs;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRem;
+    dom.window.close();
+  }
+});
+
 test('kds post-mutation poll supersedes in-flight silent poll and gcash guards header back while verifying', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');

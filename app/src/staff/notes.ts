@@ -1,6 +1,7 @@
 import { $ } from '../kiosk/dom.ts';
 import { callFn } from '../kiosk/firebase.ts';
 import { snack } from '../kiosk/snackbar.ts';
+import { bindStaffNav, staffNav } from './nav.ts';
 import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
 
@@ -109,14 +110,15 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
   let counts: { open: number; done: number; total: number } = { open: 0, done: 0, total: 0 };
   const busyIds = new Set<string>();
 
-  root.innerHTML = `<div class="snotes">
+  root.innerHTML = `<div class="staff-shell">${staffNav('notes', getStaff())}<div class="snotes">
   <header class="appbar snotes__bar">
     <button type="button" class="icon-btn" data-act="back" aria-label="Back to dashboard">${icon('arrow_back')}</button>
     <h1 class="appbar__title snotes__title">CUSTOMER NOTES</h1>
     <button type="button" class="icon-btn snotes__refresh" data-act="refresh" aria-label="Refresh notes">${icon('refresh_rounded')}</button>
   </header>
   <main class="snotes__main" data-notes-body></main>
-</div>`;
+</div></div>`;
+  const unbindNav = bindStaffNav(root, getStaff);
 
   const bodyEl = $('[data-notes-body]', root);
 
@@ -269,6 +271,7 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
   void fetchNotes();
   return () => {
     disposed = true;
+    unbindNav();
     root.removeEventListener('click', onRootClick);
   };
 }

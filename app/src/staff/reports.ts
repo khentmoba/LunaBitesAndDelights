@@ -2,6 +2,7 @@
 // report layout.
 import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
+import { bindStaffNav, staffNav } from './nav.ts';
 import { staffErrorMessage, type Staff } from './session.ts';
 import { fmt, formatMonthAxisLabel, label, PRESETS, type Preset, phtToday, presetRange, shortFmt } from './report-data.ts';
 import { cameFromApp, esc, go, icon, int, num, showDialog } from './ui.ts';
@@ -11,6 +12,7 @@ const rec = (v: unknown): Data => (v && typeof v === 'object' && !Array.isArray(
 const list = (v: unknown): Data[] => (Array.isArray(v) ? v.map(rec) : []);
 
 interface Report {
+  tab: 'today' | 'lifetime';
   title: string;
   refreshTip: string;
   fetch: () => Promise<Data>;
@@ -28,14 +30,19 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
   let data: Data = {};
   let disposed = false;
 
-  root.innerHTML = `<div class="rep">
+  root.innerHTML = `<div class="staff-shell staff-shell--locked">${staffNav('reports', getStaff())}<div class="rep">
 <header class="rbar">
   <button type="button" class="rbar__ib rbar__back" data-act="back" aria-label="Back" title="Back">${icon('arrow_back')}</button>
   <h1 class="rbar__title"><span data-fit-title>${esc(r.title)}</span></h1>
   <button type="button" class="rbar__ib" data-act="refresh" aria-label="${esc(r.refreshTip)}" title="${esc(r.refreshTip)}">${icon('refresh_rounded')}</button>
 </header>
+<nav class="rtabs" aria-label="Report range">
+  <a class="rtabs__tab${r.tab === 'today' ? ' is-active' : ''}" href="/staff/analytics"${r.tab === 'today' ? ' aria-current="page"' : ''}>Today's Sales</a>
+  <a class="rtabs__tab${r.tab === 'lifetime' ? ' is-active' : ''}" href="/staff/lifetime"${r.tab === 'lifetime' ? ' aria-current="page"' : ''}>Lifetime Sales</a>
+</nav>
 <div class="rep__main" data-main></div>
-</div>`;
+</div></div>`;
+  const unbindNav = bindStaffNav(root, getStaff);
   const main = root.querySelector<HTMLElement>('[data-main]')!;
   const refresh = root.querySelector<HTMLButtonElement>('[data-act="refresh"]')!;
   const titleText = root.querySelector<HTMLElement>('[data-fit-title]')!;
@@ -115,6 +122,7 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
   void load();
   return () => {
     disposed = true;
+    unbindNav();
     cancelAnimationFrame(resizeRaf);
     removeEventListener('resize', onResize);
     root.removeEventListener('click', onRootClick);
@@ -135,6 +143,7 @@ const WARNING = 'var(--warning)';
 
 export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null): () => void {
   return mountReport(root, getStaff, {
+    tab: 'today',
     title: 'SALES DASHBOARD',
     refreshTip: 'Refresh Metrics',
     fetch: () => callFn<Data>('getSalesAnalytics'),
@@ -229,6 +238,7 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
   }
 
   return mountReport(root, getStaff, {
+    tab: 'lifetime',
     title: 'LIFETIME SALES REPORT',
     refreshTip: 'Refresh',
     fetch: () => callFn<Data>('getLifetimeSalesReport', presetRange(preset, custom) ?? {}),

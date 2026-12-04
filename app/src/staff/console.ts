@@ -32,6 +32,7 @@ export function openStaffConsole(onLogout: () => void): void {
   <div class="scon__row">${consoleBtn('kds', 'outdoor_grill_rounded', 'LIVE ORDERS', ORANGE)}${consoleBtn('dashboard', 'dashboard_rounded', 'DASHBOARD', PURPLE)}</div>
   ${actionItem('walkin', 'point_of_sale_rounded', 'WALK-IN ORDER', 'Take a walk-in order', SUCCESS)}
   ${actionItem('menu', 'menu_book_rounded', 'MENU MANAGER', 'Mark out of stock & edit prices', SUCCESS)}
+  ${actionItem('analytics', 'bar_chart_rounded', 'SALES REPORTS', "Today's analytics & lifetime sales", INFO)}
   ${actionItem('notes', 'receipt_long_outlined', 'CUSTOMER NOTES', 'Read bug reports and menu wishes', PINK)}
   ${
     generating
@@ -82,6 +83,7 @@ export function openStaffConsole(onLogout: () => void): void {
     if (act === 'kds') go('/staff/kds');
     else if (act === 'dashboard') go('/staff/dashboard');
     else if (act === 'menu') go('/staff/menu');
+    else if (act === 'analytics') go('/staff/analytics');
     else if (act === 'notes') go('/staff/notes');
     else if (act === 'walkin') d.close();
     else if (act === 'report') {
