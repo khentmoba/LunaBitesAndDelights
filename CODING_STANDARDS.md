@@ -10,7 +10,6 @@ Judgment calls not enforced by ESLint or `npm run ci`.
 - **Webhook HTTP statuses:** Map only `HttpsError('resource-exhausted')` to `429`; unexpected Firestore/internal webhook errors must return `500` so the caller retries.
 - **Transactions:** Return the outcome from `db.runTransaction(...)` (or reset outer accumulators at the top of the callback) and derive responses/logs from the post-transaction result.
 - **Caches:** Every module-level cache in Cloud Functions must define a bounded TTL or invalidation condition.
-- **Operational messages:** Error messages and logs must only name scripts or runbooks that exist in `package.json`, `tool/`, or `functions/scripts/`.
 
 ## Frontend (`app/src/`, `app/public/`)
 

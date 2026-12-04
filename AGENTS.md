@@ -5,7 +5,7 @@
 - [PRODUCT.md](PRODUCT.md) — Product scope, menu & pricing rules, operating context, and brand copy (Facebook source of truth: https://www.facebook.com/p/Luna-Bites-Delights-100090686762896/).
 - [DESIGN.md](DESIGN.md) — Visual tokens, typography, and "Pink Order Pad" component specs.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md) — Non-lintable backend, frontend, and test judgment calls.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Local emulator build and static screenshot commands.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Local emulator build, static screenshots, and emulator-backed E2E scripts (`npm run e2e:staff`, `npm run e2e:order`).
 - [docs/DEPLOYMENT_STATE.md](docs/DEPLOYMENT_STATE.md) — Live production secrets, IAM, App Check, and `firestore.rules` drift state.
 
 ## UI Work

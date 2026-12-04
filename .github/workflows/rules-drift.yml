@@ -31,4 +31,5 @@ jobs:
           echo "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/service-account.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/service-account.json"
           npm run check:rules-drift
+          npm run check:indexes-drift
         working-directory: functions

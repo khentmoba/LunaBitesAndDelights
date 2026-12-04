@@ -39,3 +39,36 @@ test('paths named in docs and comments exist', () => {
   assert.ok(files.length > 50, `scanned only ${files.length} files`);
   assert.deepEqual(missing, [], `dangling path references:\n${missing.join('\n')}`);
 });
+
+test('npm script names referenced in docs and code exist in package.json', () => {
+  const scriptsByPkg = {
+    root: new Set(Object.keys(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts ?? {})),
+    app: new Set(Object.keys(JSON.parse(readFileSync(join(root, 'app', 'package.json'), 'utf8')).scripts ?? {})),
+    functions: new Set(Object.keys(JSON.parse(readFileSync(join(root, 'functions', 'package.json'), 'utf8')).scripts ?? {})),
+  };
+  const allScripts = new Set([...scriptsByPkg.root, ...scriptsByPkg.app, ...scriptsByPkg.functions]);
+  const PREFIX_BEFORE = /\bnpm\s+--prefix\s+(app|functions)\s+run\s+([A-Za-z0-9:_-]+)(?![A-Za-z0-9:_-])/g;
+  const PREFIX_AFTER = /\bnpm\s+run\s+([A-Za-z0-9:_-]+)(?![A-Za-z0-9:_-])\s+--prefix\s+(app|functions)\b/g;
+  const BARE_RUN = /\bnpm\s+run\s+([A-Za-z0-9:_-]+)(?![A-Za-z0-9:_-])(?!\s+--prefix\b)/g;
+
+  const missing = [];
+  for (const f of files) {
+    const lines = readFileSync(join(root, f), 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      for (const m of line.matchAll(PREFIX_BEFORE)) {
+        const [, pkg, script] = m;
+        if (!scriptsByPkg[pkg].has(script)) missing.push(`${f}:${i + 1} -> npm --prefix ${pkg} run ${script}`);
+      }
+      for (const m of line.matchAll(PREFIX_AFTER)) {
+        const [, script, pkg] = m;
+        if (!scriptsByPkg[pkg].has(script)) missing.push(`${f}:${i + 1} -> npm run ${script} --prefix ${pkg}`);
+      }
+      for (const m of line.matchAll(BARE_RUN)) {
+        const [, script] = m;
+        if (!allScripts.has(script)) missing.push(`${f}:${i + 1} -> npm run ${script}`);
+      }
+    });
+  }
+
+  assert.deepEqual(missing, [], `dangling npm script references:\n${missing.join('\n')}`);
+});
