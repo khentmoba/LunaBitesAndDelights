@@ -98,6 +98,10 @@ export const cart = {
     write([]);
   },
 
+  replace(next: CartItem[]): void {
+    write(next.map((c) => ({ ...c, quantity: clampQty(c.quantity) })));
+  },
+
   /** Runs now and after every change. */
   subscribe(fn: () => void): void {
     window.addEventListener(EVENT, fn);

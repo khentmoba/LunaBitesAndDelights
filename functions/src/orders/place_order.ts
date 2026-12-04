@@ -5,6 +5,7 @@ import * as crypto from 'crypto';
 import { phtDateLabel } from '../util';
 import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import { validateAndPriceItems } from '../payments/create_checkout';
+import { buildOverridesByName, loadMenuOverrides, MAX_MENU_PRICE } from '../menu/overrides';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
 
@@ -91,6 +92,25 @@ function serverOrderNumber(at = new Date()): string {
   return `LU-${two(pht.getUTCFullYear() % 100)}${two(pht.getUTCMonth() + 1)}${two(pht.getUTCDate())}-${two(pht.getUTCHours())}${two(pht.getUTCMinutes())}${two(pht.getUTCSeconds())}-${suffix}`;
 }
 
+export function normalizeRequestItemsForFingerprint(
+  rawItems: unknown,
+): Array<{ name: string; variant: string; price: number; quantity: number }> | null {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) return null;
+  const out: Array<{ name: string; variant: string; price: number; quantity: number }> = [];
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') return null;
+    const r = raw as Record<string, unknown>;
+    const name = typeof r.name === 'string' ? r.name.trim() : '';
+    const variant = typeof r.variant === 'string' ? r.variant.trim() : '';
+    const price = Number(r.price);
+    const quantity = Number(r.quantity ?? 1);
+    if (!name || !Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) return null;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return null;
+    out.push({ name, variant, price, quantity });
+  }
+  return out;
+}
+
 /**
  * Server-validated order creation callable. Re-prices every item from
  * MENU_PRICES / VARIANT_PRICES and assigns totalAmount, dateLabel, timestamp,
@@ -145,8 +165,6 @@ export const placeOrder = onCall(async (request) => {
       ? d.totalDistance
       : 0;
 
-  const { items, total: totalAmount } = validateAndPriceItems(d.items);
-
   const rawOrderId = isStaff && typeof d.orderId === 'string' ? d.orderId.trim() : '';
   const orderId = rawOrderId && ORDER_ID_RE.test(rawOrderId) ? rawOrderId : serverOrderNumber();
 
@@ -161,6 +179,53 @@ export const placeOrder = onCall(async (request) => {
   const rawIdempotencyKey = parseIdempotencyKey(d.idempotencyKey);
 
   const db = getFirestore();
+  const customerAddressForHash = type === 'Delivery' ? customerAddress : type;
+  const latForHash = type === 'Delivery' ? lat : null;
+  const lngForHash = type === 'Delivery' ? lng : null;
+
+  // Check idempotency before enforcing live stock/price overrides so retries of an
+  // already-created order still deduplicate cleanly if staff edits the menu mid-retry.
+  if (rawIdempotencyKey) {
+    const candidateItems = normalizeRequestItemsForFingerprint(d.items);
+    if (candidateItems) {
+      const ref = db.collection('orders').doc(idempotentOrderDocId(rawIdempotencyKey));
+      const existingSnap = await ref.get();
+      if (existingSnap.exists) {
+        const existing = existingSnap.data()!;
+        const fpInput = {
+          entryType,
+          type,
+          paymentMethod,
+          customerName,
+          customerPhone,
+          customerAddress: customerAddressForHash,
+          lat: latForHash,
+          lng: lngForHash,
+          items: candidateItems,
+        };
+        const currentHash = orderPayloadFingerprint(fpInput);
+        const legacyHash = legacyOrderPayloadFingerprint(fpInput);
+        if (!matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
+          throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
+        }
+        logger.info(`Order ${String(existing.orderId || '')} (${ref.id}) deduplicated via idempotencyKey`);
+        return {
+          success: true,
+          docId: ref.id,
+          orderId: String(existing.orderId || ''),
+          totalAmount: Number(existing.totalAmount ?? 0),
+          items: Array.isArray(existing.items) ? existing.items : candidateItems,
+        };
+      }
+    }
+  }
+
+  const overridesByName = buildOverridesByName(await loadMenuOverrides(db));
+  const { items, total: totalAmount } = validateAndPriceItems(d.items, {
+    overridesByName,
+    rejectOutOfStock: true,
+  });
+
   const nowTs = Timestamp.now();
   const payload = {
     orderId,
@@ -183,6 +248,7 @@ export const placeOrder = onCall(async (request) => {
     status,
     checkoutSessionId: null,
     paymongoPaymentId: null,
+    priceVerified: true,
   };
   const visibleInKds = isOrderVisibleInKds(payload);
 

@@ -321,7 +321,10 @@ test('storefront note dialog keeps submit locked if reopened while a submission 
     const { document } = window;
     let resolveFetch;
     let fetchCount = 0;
-    window.fetch = () => {
+    window.fetch = (url, init) => {
+      if (!init || init.method !== 'POST') {
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+      }
       fetchCount += 1;
       return new Promise((resolve) => {
         resolveFetch = () => resolve({ ok: true, json: async () => ({ result: { ok: true } }) });

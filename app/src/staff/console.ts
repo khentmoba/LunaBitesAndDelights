@@ -31,6 +31,7 @@ export function openStaffConsole(onLogout: () => void): void {
   <h2 class="scon__head" id="scon-title" tabindex="-1" autofocus>STAFF CONTROL CONSOLE</h2>
   <div class="scon__row">${consoleBtn('kds', 'outdoor_grill_rounded', 'LIVE ORDERS', ORANGE)}${consoleBtn('dashboard', 'dashboard_rounded', 'DASHBOARD', PURPLE)}</div>
   ${actionItem('walkin', 'point_of_sale_rounded', 'WALK-IN ORDER', 'Take a walk-in order', SUCCESS)}
+  ${actionItem('menu', 'menu_book_rounded', 'MENU MANAGER', 'Mark out of stock & edit prices', SUCCESS)}
   ${actionItem('notes', 'receipt_long_outlined', 'CUSTOMER NOTES', 'Read bug reports and menu wishes', PINK)}
   ${
     generating
@@ -80,6 +81,7 @@ export function openStaffConsole(onLogout: () => void): void {
     const act = t.dataset.act;
     if (act === 'kds') go('/staff/kds');
     else if (act === 'dashboard') go('/staff/dashboard');
+    else if (act === 'menu') go('/staff/menu');
     else if (act === 'notes') go('/staff/notes');
     else if (act === 'walkin') d.close();
     else if (act === 'report') {

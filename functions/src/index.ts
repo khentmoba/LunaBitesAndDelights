@@ -20,3 +20,4 @@ export { createCheckoutSession } from './payments/create_checkout';
 export { verifyCheckoutPayment } from './payments/verify_payment';
 export { paymongoWebhook } from './payments/webhook';
 export { submitFeedback, getCustomerFeedback, updateFeedbackStatus } from './feedback/notes';
+export { updateMenuOverride } from './menu/overrides';
