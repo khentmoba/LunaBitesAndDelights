@@ -88,7 +88,7 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  const shell = req.mode === 'navigate' || url.pathname.startsWith('/kiosk/images/luna_logo');
+  const shell = req.mode === 'navigate' || url.pathname.startsWith('/kiosk/images/luna_logo') || url.pathname.startsWith('/img/luna-logo-');
   if (!shell) return;
   event.respondWith(
     fetch(req)

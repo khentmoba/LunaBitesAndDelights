@@ -6,8 +6,13 @@ interface Props {
   title: string;
   /** The Scaffold colour behind the screen and its sign-in gate. */
   ground?: 'ground' | 'blush';
+  preconnect?: string[];
 }
-const { title, ground = 'ground' } = Astro.props;
+const {
+  title,
+  ground = 'ground',
+  preconnect = ['https://us-central1-lunaexpress.cloudfunctions.net'],
+} = Astro.props;
 ---
 <!doctype html>
 <html lang="en">
@@ -21,6 +26,9 @@ const { title, ground = 'ground' } = Astro.props;
 <link rel="manifest" href="/staff/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/img/favicon-32.png">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+{preconnect.map((href) => (
+  <link rel="preconnect" href={href} crossorigin>
+))}
 <link rel="preload" href="/kiosk/fonts/Bricolage-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/kiosk/fonts/Bricolage-800.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/kiosk/fonts/material-icons.woff2" as="font" type="font/woff2" crossorigin>

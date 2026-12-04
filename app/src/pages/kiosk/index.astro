@@ -1,14 +1,22 @@
 ---
 import Kiosk from '../../layouts/Kiosk.astro';
 ---
-<Kiosk title="Order · Luna Bites & Delights">
+<Kiosk
+  title="Order · Luna Bites & Delights"
+  fonts={['/kiosk/fonts/Bricolage-800.woff2', '/kiosk/fonts/Caveat-600.woff2']}
+>
+<link slot="head" rel="preload" as="image" href="/img/luna-logo-240.avif" type="image/avif" fetchpriority="high">
+<link slot="head" rel="prefetch" href="/kiosk/menu/">
 <div class="splash">
   <div class="splash__scroll">
     <div class="splash__in">
       <div class="splash__top" aria-hidden="true"></div>
       <div class="splash__group">
         <div class="splash__float">
-          <img class="splash__logo" src="/kiosk/images/luna_logo.webp" alt="Luna Bites & Delights" width="480" height="578" decoding="async">
+          <picture>
+            <source srcset="/img/luna-logo-240.avif" type="image/avif">
+            <img class="splash__logo" src="/kiosk/images/luna_logo.webp" alt="Luna Bites & Delights" width="480" height="578" fetchpriority="high">
+          </picture>
         </div>
         <p class="splash__card">Good food, sweet drinks, moonlit vibes.</p>
         <div class="splash__dots" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -25,6 +33,9 @@ import Kiosk from '../../layouts/Kiosk.astro';
 // Old Flutter hash routes (/kiosk/#/menu, /kiosk/?pick=s1#/menu, ...) still
 // arrive from bookmarks and the storefront; send each to its page.
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
+import { registerKioskServiceWorker } from '../../kiosk/inactivity';
+
+registerKioskServiceWorker();
 
 const routes: Record<string, string> = {
   '#/menu': '/kiosk/menu', '#/cart': '/kiosk/cart', '#/checkout_process': '/kiosk/checkout',
@@ -49,16 +60,16 @@ if (to) {
 </script>
 
 <style is:global>
-body { overflow: hidden; }
+body { overflow: hidden; font-weight: 800; }
 /* Splash */
-.splash { position: fixed; inset: 0; background: var(--ground) url('/kiosk/images/pink_wash.jpg') center / cover no-repeat; }
+.splash { position: fixed; inset: 0; background: var(--ground) image-set(url('/img/pink-wash.avif') type('image/avif'), url('/img/pink-wash.webp') type('image/webp')) center / cover no-repeat; }
 .splash__scroll { height: 100%; overflow-y: auto; padding: calc(28px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left)); }
-.splash__in { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: space-between; animation: splash-fade .8s ease-out both; }
+.splash__in { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
 .splash__top { height: 8px; flex: none; }
 .splash__group { display: flex; flex-direction: column; align-items: center; width: 100%; }
 .splash__float { animation: splash-float 2s ease-in-out infinite alternate; }
-.splash__logo { width: 240px; height: 288px; object-fit: scale-down; animation: splash-in 1.2s cubic-bezier(.215,.61,.355,1) both; }
-.splash__card { max-width: 100%; margin: 24px 0 0; padding: 14px 22px 16px; border-radius: var(--radius-sm); background: var(--paper); box-shadow: var(--shadow-md); font-family: var(--hand); font-size: 28px; font-weight: 600; line-height: 1.1; text-align: center; animation: splash-in 1.2s cubic-bezier(.215,.61,.355,1) both; }
+.splash__logo { width: 240px; height: 288px; object-fit: scale-down; }
+.splash__card { max-width: 100%; margin: 24px 0 0; padding: 14px 22px 16px; border-radius: var(--radius-sm); background: var(--paper); box-shadow: var(--shadow-md); font-family: var(--hand); font-size: 28px; font-weight: 600; line-height: 1.1; text-align: center; }
 .splash__dots { display: flex; justify-content: center; margin-top: 28px; }
 .splash__dots span { width: 10px; height: 10px; margin: 0 4px; border-radius: 2px; background: var(--plate); animation: 1.5s linear infinite; }
 .splash__dots span:nth-child(1) { animation-name: splash-dot0; }

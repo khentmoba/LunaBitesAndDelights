@@ -2,7 +2,7 @@
 import Kiosk from '../../layouts/Kiosk.astro';
 import { glyph } from '../../kiosk/icons';
 ---
-<Kiosk title="GCash payment · Luna Bites & Delights">
+<Kiosk title="GCash payment · Luna Bites & Delights" preconnect={['https://us-central1-lunaexpress.cloudfunctions.net']}>
 <div class="page">
   <header class="appbar appbar--plate">
     <button type="button" class="appbar__lead" data-cancel aria-label="Back">

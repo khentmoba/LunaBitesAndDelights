@@ -7,7 +7,6 @@ import '../../staff/reports.css';
 </Staff>
 <script>
 import { gate } from '../../staff/gate.ts';
-import { mountDashboard } from '../../staff/dashboard.ts';
 
-gate(document.getElementById('app')!, mountDashboard);
+gate(document.getElementById('app')!, () => import('../../staff/dashboard.ts').then((m) => m.mountDashboard));
 </script>

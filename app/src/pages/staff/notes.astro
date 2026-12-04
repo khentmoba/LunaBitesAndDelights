@@ -7,7 +7,6 @@ import '../../staff/notes.css';
 </Staff>
 <script>
 import { gate } from '../../staff/gate.ts';
-import { mountNotes } from '../../staff/notes.ts';
 
-gate(document.getElementById('app')!, mountNotes);
+gate(document.getElementById('app')!, () => import('../../staff/notes.ts').then((m) => m.mountNotes));
 </script>

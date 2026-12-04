@@ -6,6 +6,23 @@ import { kioskSession } from './session.ts';
 
 const TIMEOUT_MS = 2 * 60 * 1000;
 const COUNTDOWN_S = 15;
+let kioskSwRegistered = false;
+
+export function registerKioskServiceWorker(): void {
+  if (kioskSwRegistered || typeof navigator === 'undefined') return;
+  const sw = navigator.serviceWorker;
+  if (!sw) return;
+  kioskSwRegistered = true;
+  const register = () => {
+    try {
+      void sw.register('/kiosk/kiosk-sw.js', { scope: '/kiosk/' }).catch(() => {});
+    } catch {
+      // Ignore synchronous registration errors so kiosk UI still works.
+    }
+  };
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
+}
 
 export function resetKiosk(): void {
   cart.clear();
@@ -21,6 +38,7 @@ export interface WatchInactivityOptions {
 }
 
 export function watchInactivity(timeoutMs = TIMEOUT_MS, options: WatchInactivityOptions = {}): void {
+  registerKioskServiceWorker();
   const { pauseWhenHidden = false } = options;
   const dialog = document.createElement('dialog');
   dialog.className = 'idle';
