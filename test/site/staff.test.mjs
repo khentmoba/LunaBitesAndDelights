@@ -54,19 +54,27 @@ const orders = [
   { id: 'a', orderNumber: 'LU-001', type: 'Delivery', customerName: 'Ana Reyes', timestamp: '2026-11-15T01:00:00.000Z', items: [{ name: 'S3 – Shawarma Rice', quantity: 2 }] },
   { id: 'b', orderNumber: 'LU-002', type: 'Pickup', customerName: 'Ben Cruz', timestamp: '2026-11-15T02:00:00.000Z', items: [{ name: 'Milo Craze', qty: 1 }] },
   { id: 'c', orderNumber: 'LU-003', type: 'Walk-In', entryType: 'Staff', customerName: 'Carla Lim', timestamp: '2026-11-15T03:00:00.000Z', items: [] },
+  { id: 'd', orderNumber: 'LU-004', type: 'Others', entryType: 'Staff', customerName: 'Dan Reyes', timestamp: '2026-11-15T04:00:00.000Z', items: [] },
 ];
 
 test('kitchen filters and search', () => {
   assert.deepEqual(kds.filterOrders(orders, 'Delivery', '').map((o) => o.id), ['a']);
   assert.deepEqual(kds.filterOrders(orders, 'Walk-In', '').map((o) => o.id), ['c']);
+  assert.deepEqual(kds.filterOrders(orders, 'Others', '').map((o) => o.id), ['d']);
   assert.deepEqual(kds.filterOrders(orders, 'ALL', 'milo').map((o) => o.id), ['b']);
   assert.deepEqual(kds.filterOrders(orders, 'ALL', ' lu-003 ').map((o) => o.id), ['c']);
 });
 
+test('kitchen ticket omits address for non-delivery Others orders', () => {
+  const kdsSrc = readFileSync(new URL('../../app/src/staff/kds.ts', import.meta.url), 'utf8');
+  assert.match(kdsSrc, /const delivery = \(o\.type \?\? ''\)\.toLowerCase\(\)\.includes\('delivery'\);/);
+  assert.match(kdsSrc, /\$\{delivery && addr \? `<p class="kslip__addr mb">Address:/);
+});
+
 test('live orders win over polled ones by default, and polledWins lets manual sync override stale cache', () => {
   const merged = kds.mergeKdsOrders([{ ...orders[0], status: 'Preparing' }], orders);
-  assert.deepEqual(merged.map((o) => o.id), ['c', 'b', 'a']);
-  assert.equal(merged[2].status, 'Preparing');
+  assert.deepEqual(merged.map((o) => o.id), ['d', 'c', 'b', 'a']);
+  assert.equal(merged[3].status, 'Preparing');
   // Manual sync after a cached snapshot must let fresh polled data win.
   const synced = kds.mergeKdsOrders([{ ...orders[0], status: 'Pending' }], [{ ...orders[0], status: 'Ready' }], true);
   assert.equal(synced[0].status, 'Ready');

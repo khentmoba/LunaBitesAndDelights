@@ -387,3 +387,47 @@ test('placeOrder and updateOrderStatus write kds_orders atomically without waiti
   const unpaidMirror = await db.doc(`kds_orders/${unpaidBody.result.docId}`).get();
   assert.strictEqual(unpaidMirror.exists, false, 'unpaid GCash order must stay out of kds_orders');
 });
+
+test('placeOrder requires staff auth for Others and records channel.others in order, kds_orders, and dailyStats', async () => {
+  const unauthRes = await fetch(`${FUNCTIONS}/placeOrder`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      data: {
+        type: 'Others',
+        paymentMethod: 'Cash',
+        customerName: 'Anon Others',
+        customerPhone: '09171234567',
+        items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+        idempotencyKey: 'anon_others_rejected_0001',
+      },
+    }),
+  });
+  assert.strictEqual(unauthRes.status, 403);
+
+  const placed = await call('placeOrder', {
+    type: 'Others',
+    paymentMethod: 'Cash',
+    customerName: 'Grab Rider',
+    customerPhone: 'N/A',
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+    idempotencyKey: 'staff_others_accepted_0001',
+  });
+  assert.strictEqual(placed.success, true);
+
+  const orderSnap = await db.doc(`orders/${placed.docId}`).get();
+  assert.strictEqual(orderSnap.get('type'), 'Others');
+  assert.strictEqual(orderSnap.get('entryType'), 'Staff');
+
+  const mirrorSnap = await db.doc(`kds_orders/${placed.docId}`).get();
+  assert.strictEqual(mirrorSnap.exists, true);
+  assert.strictEqual(mirrorSnap.get('type'), 'Others');
+
+  const dateLabel = orderSnap.get('dateLabel');
+  const statsSnap = await until('dailyStats records channel.others', async () => {
+    const snap = await db.doc(`dailyStats/${dateLabel}`).get();
+    return snap.exists && (snap.get('channel.others.count') ?? 0) >= 1 ? snap : null;
+  });
+  assert.ok((statsSnap.get('channel.others.count') ?? 0) >= 1);
+  assert.ok((statsSnap.get('channel.others.revenue') ?? 0) >= 60);
+});

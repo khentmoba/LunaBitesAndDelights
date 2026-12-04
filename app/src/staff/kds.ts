@@ -535,7 +535,7 @@ ${staffNav('kds', getStaff())}
 
   function renderControls() {
     ctl.innerHTML = `
-  <div class="kctl__chips">${chip('ALL')}${chip('Delivery', 'motorcycle_outlined')}${chip('Pickup', 'storefront_outlined')}${chip('Walk-In', 'shopping_bag_outlined')}</div>
+  <div class="kctl__chips">${chip('ALL')}${chip('Delivery', 'motorcycle_outlined')}${chip('Pickup', 'storefront_outlined')}${chip('Walk-In', 'shopping_bag_outlined')}${chip('Others', 'receipt_long_outlined')}</div>
   <label class="ksearch">${icon('search_rounded')}<span class="sr-only">Search orders</span><input type="search" data-search placeholder="Search orders..." value="${esc(query)}" autocomplete="off" enterkeyhint="search"><button type="button" class="ksearch__clear" data-act="clear" aria-label="Clear search"${query ? '' : ' hidden'}>${icon('clear_rounded')}</button></label>
   <button type="button" class="khist" data-act="history" aria-pressed="${showCompleted}">${icon(showCompleted ? 'check_box_outlined' : 'check_box_outline_blank_outlined')}<span>HISTORY</span></button>`;
   }
@@ -592,6 +592,7 @@ ${staffNav('kds', getStaff())}
     const lower = type.toLowerCase();
     const delivery = lower.includes('delivery');
     const pickup = lower.includes('pickup');
+    const others = lower.includes('others');
     const delayed = isDelayed(o, now);
     const elapsed = formatElapsed(ts, now);
     const color = delayed ? INK : elapsedColor(ts, now);
@@ -632,7 +633,7 @@ ${staffNav('kds', getStaff())}
     <span class="kcard__age${delayed ? ' is-delayed' : ''}" data-age style="color:${color}">${icon(delayed ? 'warning_amber_rounded' : 'access_time_rounded')}<span data-age-text>${esc(delayed ? `DELAYED (${elapsed})` : elapsed)}</span></span>
   </div>
   <div class="kcard__pills">
-    <span class="kpill kpill--${delivery ? 'delivery' : pickup ? 'pickup' : 'walkin'}">${icon(delivery ? 'motorcycle_outlined' : pickup ? 'storefront_outlined' : 'shopping_bag_outlined')}<span>${esc(type.toUpperCase())}</span></span>
+    <span class="kpill kpill--${delivery ? 'delivery' : pickup ? 'pickup' : others ? 'others' : 'walkin'}">${icon(delivery ? 'motorcycle_outlined' : pickup ? 'storefront_outlined' : others ? 'receipt_long_outlined' : 'shopping_bag_outlined')}<span>${esc(type.toUpperCase())}</span></span>
     <span class="kpill kpill--${paid ? 'paid' : 'collect'}">${esc(paid ? `PAID (${method})` : `COLLECT ₱${total}`)}</span>
   </div>
   <div class="kcard__who">
@@ -804,6 +805,7 @@ ${staffNav('kds', getStaff())}
     const num = o.orderNumber ?? o.id;
     const phone = (o.customerPhone ?? '').trim();
     const addr = (o.customerAddress ?? '').trim();
+    const delivery = (o.type ?? '').toLowerCase().includes('delivery');
     const rule = '<p class="kslip__rule">--------------------------------</p>';
     const items = (o.items ?? [])
       .map((i) => `<div class="kslip__item"><span class="kslip__qty">${qtyOf(i)}x </span><span><span class="kslip__name">${esc(i.name ?? '')}</span>${i.variant ? `<span class="kslip__variant">${esc(i.variant)}</span>` : ''}</span></div>`)
@@ -820,7 +822,7 @@ ${staffNav('kds', getStaff())}
   ${rule}
   <p class="kslip__cust mb">Customer: ${esc(o.customerName ?? 'Customer')}</p>
   ${phone ? `<p class="kslip__phone mb">Phone: ${esc(phone)}</p>` : ''}
-  ${addr ? `<p class="kslip__addr mb">Address: ${esc(addr)}</p>` : ''}
+  ${delivery && addr ? `<p class="kslip__addr mb">Address: ${esc(addr)}</p>` : ''}
   ${rule}
   <div class="kslip__items">${items}</div>
   ${rule}

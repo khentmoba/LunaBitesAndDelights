@@ -3,7 +3,7 @@
 // Node tests can run it without a browser.
 import type { CartItem } from './cart';
 
-export type OrderType = 'Pickup' | 'Delivery' | 'Walk-In';
+export type OrderType = 'Pickup' | 'Delivery' | 'Walk-In' | 'Others';
 export type PaymentMethod = 'Cash' | 'GCash';
 
 export const MAX_ITEMS = 50;

@@ -46,7 +46,7 @@ function legacyReport(orders, dateRange) {
   return {
     success: true, dateRange,
     summary: { totalRevenue, orderCount, averageOrderValue: orderCount > 0 ? Math.round(totalRevenue / orderCount) : 0, totalItemsSold },
-    breakdown: { channel: { walkIn: channel.walkIn, delivery: channel.delivery, pickup: channel.pickup }, entryType: { kiosk, staff }, paymentMethod: { cash, gcash } },
+    breakdown: { channel: { walkIn: channel.walkIn, delivery: channel.delivery, pickup: channel.pickup, others: channel.others }, entryType: { kiosk, staff }, paymentMethod: { cash, gcash } },
     topItems, dailySeries,
   };
 }
@@ -267,6 +267,7 @@ test('salesAnalyticsFromDay matches scanning today orders', () => {
       walkIn: channel.walkIn,
       delivery: channel.delivery,
       pickup: channel.pickup,
+      others: channel.others,
     },
     topItems,
   };
@@ -383,4 +384,25 @@ test('daily stats aggregation handles Object.prototype item names safely', () =>
   });
   assert.strictEqual(lifetime.topItems.find((i) => i.name === 'constructor')?.quantity, 2);
   assert.strictEqual(lifetime.topItems.find((i) => i.name === 'toString')?.quantity, 1);
+});
+
+test('Others order type aggregates into the others channel bucket', () => {
+  const dateLabel = '2026-11-25';
+  const day = daysFromOrders([
+    {
+      dateLabel,
+      type: 'Others',
+      entryType: 'Staff',
+      paymentMethod: 'Cash',
+      paymentStatus: 'PAID',
+      status: 'Pending',
+      totalAmount: 149,
+      items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 79, quantity: 1 }],
+    },
+  ]).get(dateLabel);
+  assert.ok(day);
+  assert.deepStrictEqual(day.channel.others, { revenue: 149, count: 1 });
+  assert.deepStrictEqual(day.channel.pickup, { revenue: 0, count: 0 });
+  const analytics = salesAnalyticsFromDay(dateLabel, day);
+  assert.deepStrictEqual(analytics.breakdown.others, { revenue: 149, count: 1 });
 });

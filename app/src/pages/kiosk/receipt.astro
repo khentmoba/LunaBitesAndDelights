@@ -166,16 +166,17 @@ if (!r) {
   watchInactivity();
   const pickup = r.orderType === 'Pickup';
   const delivery = r.orderType === 'Delivery';
+  const others = r.orderType === 'Others';
   $('[data-headline]').textContent = r.isWalkIn ? 'ORDER COMPLETE' : pickup ? 'PICKUP CONFIRMED!' : 'ORDER PLACED!';
   $('[data-sub]').textContent = r.isWalkIn
     ? 'Thank you for dining with us!'
-    : pickup ? 'Your order will be ready for pickup soon.' : 'We are preparing your delivery now!';
+    : pickup ? 'Your order will be ready for pickup soon.' : others ? 'Your order has been recorded!' : 'We are preparing your delivery now!';
   $('[data-number]').textContent = `ORDER # ${r.orderNumber}`;
 
   const rows: [string, string][] = [];
   if (!r.isWalkIn) {
     rows.push(['FULL NAME', r.customerName]);
-    if (!pickup) rows.push(['ADDRESS', r.customerAddress]);
+    if (delivery) rows.push(['ADDRESS', r.customerAddress]);
     rows.push(['PHONE', r.customerPhone]);
   }
   rows.push(['TIME', r.timeStr]);

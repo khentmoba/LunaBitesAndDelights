@@ -14,7 +14,7 @@ const NOTIF_RATE_WINDOW_MS = 10 * 60 * 1000;
 const NOTIF_RATE_MAX = 20;
 const ORDER_NOTIF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-const ORDER_TYPES = ['Walk-In', 'Pickup', 'Delivery'];
+const ORDER_TYPES = ['Walk-In', 'Pickup', 'Delivery', 'Others'];
 const MAX_ITEMS = 50;
 
 export const itemLines = (items: any[]): string =>
@@ -44,6 +44,7 @@ export interface OrderNotificationData {
 export function formatOrderNotification(data: OrderNotificationData): string {
   const isWalkIn = data.orderType === 'Walk-In';
   const isPickup = data.orderType === 'Pickup';
+  const isDelivery = data.orderType === 'Delivery';
   const lines = itemLines(data.items);
 
   return isWalkIn
@@ -66,11 +67,11 @@ export function formatOrderNotification(data: OrderNotificationData): string {
     ].join('\n')
     : [
       `🔔 *NEW ORDER — ${escapeMd(data.orderNumber)}*`,
-      `${isPickup ? '🏪' : '🛵'} *Type:* ${escapeMd(data.orderType || '')}`,
+      `${isPickup ? '🏪' : isDelivery ? '🛵' : '📋'} *Type:* ${escapeMd(data.orderType || '')}`,
       '',
       `👤 *Name:* ${escapeMd(data.customerName)}`,
-      ...(isPickup ? [] : [`📍 *Address:* ${escapeMd(data.customerAddress || '')}`]),
-      ...(!isPickup && data.lat != null && data.lng != null
+      ...(isDelivery ? [`📍 *Address:* ${escapeMd(data.customerAddress || '')}`] : []),
+      ...(isDelivery && data.lat != null && data.lng != null
         ? [`🗺 [Get Directions on Google Maps](${getGoogleMapsNavigationUrl(data.lat, data.lng)})`]
         : []),
       `📞 *Phone:* ${escapeMd(data.customerPhone || '')}`,
@@ -78,11 +79,11 @@ export function formatOrderNotification(data: OrderNotificationData): string {
       `🛒 *Items:*`,
       lines,
       '',
-      ...(isPickup ? [] : ['🚚 *Delivery Fee:* Confirmed by rider; charged separately']),
+      ...(isDelivery ? ['🚚 *Delivery Fee:* Confirmed by rider; charged separately'] : []),
       `💳 *Payment Method:* ${escapeMd(data.paymentMethod || 'Cash')}`,
       `📝 *Payment Status:* ${escapeMd(data.paymentStatus || 'NOT PAID')}${data.paymentStatus === 'AWAITING_PAYMENT' ? ' \\(GCash\\)' : ''}`,
       '',
-      `💰 *${isPickup ? 'TOTAL' : 'FOOD TOTAL'}:* ₱*${escapeMd(data.total.toString())}*`,
+      `💰 *${isDelivery ? 'FOOD TOTAL' : 'TOTAL'}:* ₱*${escapeMd(data.total.toString())}*`,
       `🕐 *Time:* ${escapeMd(data.timeStr || '')}`,
       '',
       `✅ _Please prepare this order\\!_`

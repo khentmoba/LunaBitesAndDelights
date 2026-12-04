@@ -17,7 +17,7 @@ import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
 export { idempotentOrderDocId } from './idempotency';
 export { parseIdempotencyKey } from './idempotency';
 
-const ORDER_TYPES = new Set(['Pickup', 'Delivery', 'Walk-In']);
+const ORDER_TYPES = new Set(['Pickup', 'Delivery', 'Walk-In', 'Others']);
 const PAYMENT_METHODS = new Set(['Cash', 'GCash']);
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const PH_MOBILE_RE = /^(\+?63|0)9\d{9}$/;
@@ -139,8 +139,8 @@ export const placeOrder = onCall(async (request) => {
   if (!ORDER_TYPES.has(type)) {
     throw new HttpsError('invalid-argument', 'Invalid order type');
   }
-  if (type === 'Walk-In' && !isStaff) {
-    throw new HttpsError('permission-denied', 'Staff access required for walk-in orders');
+  if ((type === 'Walk-In' || type === 'Others') && !isStaff) {
+    throw new HttpsError('permission-denied', 'Staff access required for this order type');
   }
 
   const paymentMethod = cleanStr(d.paymentMethod, 16, 'paymentMethod');

@@ -190,6 +190,22 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
           paymentStatus: 'PAID',
         },
       },
+      {
+        desc: 'Others order from POS',
+        data: {
+          orderNumber: 'LU-260928-152000',
+          customerName: 'Partner Rider',
+          customerPhone: 'N/A',
+          items: [
+            { name: 'Burger', variant: 'Solo', price: 60, quantity: 1 },
+          ],
+          total: 60,
+          timeStr: '2026-09-28  15:20',
+          orderType: 'Others',
+          paymentMethod: 'Cash',
+          paymentStatus: 'PAID',
+        },
+      },
     ];
 
     for (const tc of testCases) {

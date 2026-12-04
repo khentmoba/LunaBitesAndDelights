@@ -65,6 +65,7 @@ export const getSalesAnalytics = onCall(async (request) => {
         walkIn: channel.walkIn,
         delivery: channel.delivery,
         pickup: channel.pickup,
+        others: channel.others,
       },
       topItems
     };
