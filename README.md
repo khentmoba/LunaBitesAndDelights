@@ -11,8 +11,8 @@ Luna Bites & Delights is a food and drink ordering web application for delivery 
 
 - [PRODUCT.md](PRODUCT.md) — Product scope, menu & pricing rules, and brand commitments.
 - [DESIGN.md](DESIGN.md) — Design system ("Pink Order Pad" palette, typography, components).
-- [CODING_STANDARDS.md](CODING_STANDARDS.md) — Backend, frontend, CSP, and Firestore rules invariants.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Codebase directory map and coupled file invariants.
+- [CODING_STANDARDS.md](CODING_STANDARDS.md) — Backend, frontend, and test judgment calls.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Local emulator build and static screenshot commands.
 - [docs/DEPLOYMENT_STATE.md](docs/DEPLOYMENT_STATE.md) — Production secrets, App Check, and rules-drift state.
 - [SECURITY.md](SECURITY.md) — Security controls checklist.
 
