@@ -188,6 +188,8 @@ function groups(items: MenuItem[]) {
 .section__title { margin: 0; font-size: 26px; }
 .section__sub { margin: 4px 0 0; font-size: 14px; line-height: 1.4; color: var(--ink-soft); }
 .band { margin: 24px var(--gutter) 4px; padding: 8px 12px; background: var(--plate); color: var(--on-plate); font-size: 15px; font-weight: 700; letter-spacing: 1.2px; line-height: 1.2; }
+.card[hidden], .band[hidden], .grid[hidden] { display: none; }
+.section__empty { margin: 18px var(--gutter); padding: 20px 18px; border-radius: var(--radius); background: var(--paper); border: 1px dashed var(--rule); color: var(--ink-soft); font-size: 14px; text-align: center; }
 .grid {
   display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 16px;
   padding: 12px var(--gutter) 20px;
@@ -300,8 +302,61 @@ import { resolvePicks, promoOf, displayPrice } from '../../kiosk/preselect';
 import { glyph } from '../../kiosk/icons';
 import { resetKiosk, watchInactivity } from '../../kiosk/inactivity';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
+import { effectiveMenuItem, fetchMenuOverrides, type MenuOverridesMap } from '../../kiosk/menu-overrides';
 
-const items = new Map(menuSections.flatMap((s) => s.items.map((i) => [i.id, i] as const)));
+const baseItems = new Map(menuSections.flatMap((s) => s.items.map((i) => [i.id, i] as const)));
+const items = new Map<string, MenuItem>(baseItems);
+
+function applyOverridesToMenu(overrides: MenuOverridesMap) {
+  items.clear();
+  for (const [id, base] of baseItems) {
+    if (base.isHeader) continue;
+    const eff = effectiveMenuItem(base, overrides);
+    if (eff) items.set(id, eff);
+  }
+  for (const card of $$<HTMLElement>('[data-item]')) {
+    const id = card.dataset.item!;
+    const eff = items.get(id);
+    if (!eff) {
+      card.hidden = true;
+      continue;
+    }
+    card.hidden = false;
+    const p = displayPrice(eff);
+    const from = (eff.variants?.length ?? 0) > 0;
+    const priceEl = card.querySelector('.price');
+    if (priceEl) priceEl.textContent = peso(p);
+    card.setAttribute('aria-label', `${eff.name}, ${from ? 'from ' : ''}${peso(p)}`);
+  }
+  for (const panel of $$<HTMLElement>('[data-panel]')) {
+    let panelVisible = 0;
+    for (const grid of $$<HTMLElement>('.grid', panel)) {
+      const visibleInGrid = $$<HTMLElement>('[data-item]', grid).filter((c) => !c.hidden).length;
+      grid.hidden = visibleInGrid === 0;
+      panelVisible += visibleInGrid;
+      const prev = grid.previousElementSibling as HTMLElement | null;
+      if (prev?.classList.contains('band')) prev.hidden = visibleInGrid === 0;
+    }
+    let empty = panel.querySelector<HTMLElement>('[data-section-empty]');
+    if (panelVisible === 0) {
+      if (!empty) {
+        empty = document.createElement('p');
+        empty.className = 'section__empty';
+        empty.dataset.sectionEmpty = '';
+        empty.textContent = 'All items in this section are currently out of stock.';
+        panel.appendChild(empty);
+      }
+      empty.hidden = false;
+    } else if (empty) {
+      empty.hidden = true;
+    }
+  }
+}
+
+const overridesReady = fetchMenuOverrides().then((overrides) => {
+  if (Object.keys(overrides).length > 0) applyOverridesToMenu(overrides);
+  return overrides;
+});
 
 function showSection(id: string) {
   if (!menuSections.some((s) => s.id === id)) id = menuSections[0]!.id;
@@ -465,7 +520,12 @@ async function applyPicks() {
   if (!picks.length) return;
   params.delete('pick');
   history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
-  const result = resolvePicks(picks);
+  const overrides = await overridesReady;
+  const result = resolvePicks(picks, Date.now(), overrides);
+  if (result.skippedOutOfStock > 0 && !result.ready.length && !result.needsChoice.length) {
+    toast('That item is currently out of stock.', 4000);
+    return;
+  }
   if (!result.ready.length && !result.needsChoice.length && !result.sectionId) return;
   const before = cart.totalCount();
   for (const item of result.ready) cart.add(item);
@@ -473,8 +533,9 @@ async function applyPicks() {
   for (const item of result.needsChoice) await openSheet(item);
   const added = cart.totalCount() - before;
   const lead = added > 0 ? `Added ${added} from the menu board. ` : '';
-  toast(result.sectionPick ? `${lead}Choose your drink below, then tap View order.`
-    : added > 0 ? `${lead}Keep adding, or tap View order.` : 'Pick what you want from the menu.');
+  const skipped = result.skippedOutOfStock > 0 ? ' Some unavailable items were skipped.' : '';
+  toast(result.sectionPick ? `${lead}Choose your drink below, then tap View order.${skipped}`
+    : added > 0 ? `${lead}Keep adding, or tap View order.${skipped}` : 'Pick what you want from the menu.');
 }
 
 showSection(kioskSession.category());

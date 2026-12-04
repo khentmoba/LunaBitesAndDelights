@@ -134,6 +134,9 @@ body { overflow: hidden; }
 
 <script>
 import { cart, peso, type CartItem } from '../../kiosk/cart';
+import { menuSections } from '../../data/menu';
+import { fetchMenuOverrides, syncCartWithOverrides } from '../../kiosk/menu-overrides';
+import { snack } from '../../kiosk/snackbar';
 import { $, esc, itemThumb, itemThumbAvif } from '../../kiosk/dom';
 import { glyph } from '../../kiosk/icons';
 import { popTo, resetKiosk, watchInactivity } from '../../kiosk/inactivity';
@@ -226,5 +229,16 @@ for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('cl
 $('[data-cancel]').addEventListener('click', resetKiosk);
 
 cart.subscribe(render);
+void fetchMenuOverrides().then((overrides) => {
+  if (!Object.keys(overrides).length || !cart.items().length) return;
+  const allMenuItems = menuSections.flatMap((s) => s.items);
+  const { updated, removedNames, priceChangedCount } = syncCartWithOverrides(cart.items(), allMenuItems, overrides);
+  if (!removedNames.length && !priceChangedCount) return;
+  cart.replace(updated);
+  const parts: string[] = [];
+  if (removedNames.length) parts.push(`Removed out-of-stock: ${removedNames.join(', ')}`);
+  if (priceChangedCount) parts.push('Updated item prices to current menu');
+  snack(parts.join(' · '), { color: '#B45309', seconds: 5 });
+});
 watchInactivity();
 </script>

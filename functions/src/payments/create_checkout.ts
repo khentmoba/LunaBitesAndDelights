@@ -4,6 +4,12 @@ import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
+  buildOverridesByName,
+  loadMenuOverrides,
+  MAX_MENU_PRICE,
+  type MenuItemOverride,
+} from '../menu/overrides';
+import {
   fetchCheckoutSessionDetailed,
   firstPaymentId,
   hasPaidPayment,
@@ -111,8 +117,19 @@ export interface PricedItem {
   total: number;
 }
 
-/** Validates order line items against server MENU_PRICES and VARIANT_PRICES. */
-export function validateAndPriceItems(rawItems: unknown): { items: PricedItem[]; total: number } {
+export interface PriceValidationOptions {
+  overridesByName?: Record<string, MenuItemOverride>;
+  rejectOutOfStock?: boolean;
+  allowBasePriceFallback?: boolean;
+  /** True only for server-created orders (`placeOrder` sets `priceVerified: true`). */
+  trustServerPricedItems?: boolean;
+}
+
+/** Validates order line items against server MENU_PRICES, VARIANT_PRICES, and live overrides. */
+export function validateAndPriceItems(
+  rawItems: unknown,
+  options?: PriceValidationOptions,
+): { items: PricedItem[]; total: number } {
   if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) {
     throw new HttpsError('invalid-argument', 'Invalid items');
   }
@@ -124,24 +141,55 @@ export function validateAndPriceItems(rawItems: unknown): { items: PricedItem[];
     if (quantity < 1) {
       throw new HttpsError('invalid-argument', 'Invalid quantity');
     }
-    const allowed = Object.prototype.hasOwnProperty.call(MENU_PRICES, name)
+    const override = options?.overridesByName && Object.prototype.hasOwnProperty.call(options.overridesByName, name)
+      ? options.overridesByName[name]
+      : undefined;
+    if (options?.rejectOutOfStock && override?.outOfStock) {
+      throw new HttpsError('failed-precondition', `${name} is currently out of stock. Please remove it from your order.`);
+    }
+    const baseAllowed = Object.prototype.hasOwnProperty.call(MENU_PRICES, name)
       ? MENU_PRICES[name]
       : undefined;
-    if (!allowed) throw new HttpsError('invalid-argument', `Unknown item: ${name}`);
-    const price = Number(i?.price);
-    if (!allowed.includes(price)) {
-      throw new HttpsError('invalid-argument', `Price mismatch for ${name}`);
-    }
-    const variantMap = Object.prototype.hasOwnProperty.call(VARIANT_PRICES, name)
+    if (!baseAllowed) throw new HttpsError('invalid-argument', `Unknown item: ${name}`);
+    const baseVariantMap = Object.prototype.hasOwnProperty.call(VARIANT_PRICES, name)
       ? VARIANT_PRICES[name]
       : undefined;
-    if (variantMap) {
-      if (!variant || !Object.prototype.hasOwnProperty.call(variantMap, variant)) {
+
+    let effectiveVariantMap = baseVariantMap;
+    let allowed = baseAllowed;
+    if (baseVariantMap && override?.variantPrices) {
+      effectiveVariantMap = { ...baseVariantMap, ...override.variantPrices };
+      allowed = options?.allowBasePriceFallback
+        ? [...new Set([...Object.values(effectiveVariantMap), ...baseAllowed])]
+        : [...new Set(Object.values(effectiveVariantMap))];
+    } else if (!baseVariantMap && typeof override?.price === 'number') {
+      allowed = options?.allowBasePriceFallback
+        ? [...new Set([override.price, ...baseAllowed])]
+        : [override.price];
+    }
+
+    const price = Number(i?.price);
+    if (effectiveVariantMap) {
+      if (!variant || !Object.prototype.hasOwnProperty.call(effectiveVariantMap, variant)) {
         throw new HttpsError('invalid-argument', `Invalid variant for ${name}`);
       }
-      if (variantMap[variant] !== price) {
-        throw new HttpsError('invalid-argument', `Price mismatch for ${name} (${variant})`);
+      if (options?.trustServerPricedItems) {
+        if (!Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) {
+          throw new HttpsError('invalid-argument', `Price mismatch for ${name} (${variant})`);
+        }
+      } else {
+        const expectedVariantPrice = effectiveVariantMap[variant];
+        const fallbackVariantPrice = options?.allowBasePriceFallback ? baseVariantMap?.[variant] : undefined;
+        if (expectedVariantPrice !== price && fallbackVariantPrice !== price) {
+          throw new HttpsError('invalid-argument', `Price mismatch for ${name} (${variant})`);
+        }
       }
+    } else if (options?.trustServerPricedItems) {
+      if (!Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) {
+        throw new HttpsError('invalid-argument', `Price mismatch for ${name}`);
+      }
+    } else if (!allowed.includes(price)) {
+      throw new HttpsError('invalid-argument', `Price mismatch for ${name}`);
     }
     const lineTotal = price * quantity;
     total += lineTotal;
@@ -342,7 +390,17 @@ export const createCheckoutSession = onCall(
     assertOrderCheckoutEligible(orderData);
 
     // Price strictly from the authoritative persisted order items, never client-supplied items.
-    const { items: pricedItems, total: itemsTotal } = validateAndPriceItems(orderData.items);
+    const overridesByName = buildOverridesByName(await loadMenuOverrides());
+    const trustServerPricedItems = orderData.priceVerified === true;
+    const { items: pricedItems, total: itemsTotal } = validateAndPriceItems(orderData.items, {
+      overridesByName,
+      rejectOutOfStock: false,
+      allowBasePriceFallback: true,
+      trustServerPricedItems,
+    });
+    if (trustServerPricedItems && itemsTotal !== Number(orderData.totalAmount)) {
+      throw new HttpsError('failed-precondition', 'Persisted order total mismatch');
+    }
     const lineItems = pricedItems.map((i) => ({
       name: i.name,
       amount: i.price * 100,

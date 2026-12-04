@@ -67,3 +67,22 @@ test('the parser reads the real price list', () => {
   assert.ok(Object.keys(MENU_PRICES).length > 50);
   assert.ok(Object.keys(VARIANT_PRICES).length > 0);
 });
+
+test('MENU_ITEM_CATALOG in functions/src/menu/overrides.ts matches app/src/data/menu.ts', () => {
+  const overridesSource = readFileSync(join(root, 'functions', 'src', 'menu', 'overrides.ts'), 'utf8');
+  const match = overridesSource.match(/export const MENU_ITEM_CATALOG: [^=]+= (\{[\s\S]*?\n\});/);
+  assert.ok(match, 'MENU_ITEM_CATALOG not found in functions/src/menu/overrides.ts');
+  const catalog = new Function(`return ${match[1]}`)();
+  assert.equal(Object.keys(catalog).length, menuItems.length, 'MENU_ITEM_CATALOG item count drifted from menu.ts');
+  for (const item of menuItems) {
+    const entry = catalog[item.id];
+    assert.ok(entry, `Missing "${item.id}" (${item.name}) in MENU_ITEM_CATALOG`);
+    assert.equal(entry.name, item.name, `Name mismatch for ${item.id}`);
+    if (item.variants?.length && !item.allowMultiSelect) {
+      const expected = Object.fromEntries(item.variants.map((v) => [v.label, v.price]));
+      assert.deepEqual(entry.variantPrices, expected, `Variant prices mismatch for ${item.id}`);
+    } else {
+      assert.equal(entry.price, item.price, `Base price mismatch for ${item.id}`);
+    }
+  }
+});

@@ -36,7 +36,7 @@ export function tileFrom(o: Record<string, unknown>): Tile {
 const ACTIONS: { icon: IconName; title: string; sub: string; color: string; act: string }[] = [
   { icon: 'bar_chart_rounded', title: 'Sales Report', sub: 'View detailed analytics', color: 'var(--info)', act: 'analytics' },
   { icon: 'receipt_long_rounded', title: 'Order History', sub: 'Recent orders', color: 'var(--purple)', act: 'history' },
-  { icon: 'menu_book_rounded', title: 'Menu Manager', sub: 'View menu items', color: 'var(--success)', act: 'walkin' },
+  { icon: 'menu_book_rounded', title: 'Menu Manager', sub: 'Stock & live prices', color: 'var(--success)', act: 'menu' },
   { icon: 'tv_rounded', title: 'KDS Display', sub: 'Kitchen display system', color: 'var(--warning)', act: 'kds' },
   { icon: 'receipt_long_outlined', title: 'Customer Notes', sub: 'Bugs, ideas & wishes', color: 'var(--pink-ink)', act: 'notes' },
 ];
@@ -255,7 +255,7 @@ ${
       void logout().then(() => go('/'));
     } else if (act === 'analytics') go('/staff/analytics');
     else if (act === 'history') void showSheet();
-    else if (act === 'walkin') go('/kiosk/menu');
+    else if (act === 'menu') go('/staff/menu');
     else if (act === 'kds') go('/staff/kds');
     else if (act === 'notes') go('/staff/notes');
   });

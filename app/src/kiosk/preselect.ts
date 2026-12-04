@@ -2,21 +2,28 @@
 // items that still need a choice.
 import { menuSections, type MenuItem } from '../data/menu.ts';
 import type { CartItem } from './cart';
+import { effectiveMenuItem, type MenuOverridesMap } from './menu-overrides.ts';
 
 export interface Preselection {
   ready: CartItem[];
   needsChoice: MenuItem[];
   sectionId: string | null;
   sectionPick: boolean;
+  skippedOutOfStock: number;
 }
 
-export function resolvePicks(picks: Iterable<string>, now = Date.now()): Preselection {
+export function resolvePicks(
+  picks: Iterable<string>,
+  now = Date.now(),
+  overrides: MenuOverridesMap = {},
+): Preselection {
   const ready: CartItem[] = [];
   const needsChoice: MenuItem[] = [];
   let sectionId: string | null = null;
   let pickedSection: string | null = null;
   let n = 0;
   let taken = 0;
+  let skippedOutOfStock = 0;
 
   for (const pick of picks) {
     if (taken++ >= 80) break;
@@ -40,6 +47,12 @@ export function resolvePicks(picks: Iterable<string>, now = Date.now()): Presele
       }
     }
     if (!item) continue;
+    const eff = effectiveMenuItem(item, overrides);
+    if (!eff) {
+      skippedOutOfStock++;
+      continue;
+    }
+    item = eff;
     sectionId ??= itemSection ?? null;
 
     const variants = item.variants ?? [];
@@ -58,7 +71,7 @@ export function resolvePicks(picks: Iterable<string>, now = Date.now()): Presele
       quantity: 1,
     });
   }
-  return { ready, needsChoice, sectionId: pickedSection ?? sectionId, sectionPick: pickedSection !== null };
+  return { ready, needsChoice, sectionId: pickedSection ?? sectionId, sectionPick: pickedSection !== null, skippedOutOfStock };
 }
 
 /** MenuItem.displayPrice: the cheapest positive variant, else the item price. */
