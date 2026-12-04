@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { pagePairs, kernPairsFile } from '../../tool/kern_pairs.mjs';
@@ -479,4 +479,57 @@ test('checkout disables GCash as coming soon and keeps Cash active', () => {
   assert.equal(gcash.hasAttribute('disabled'), true);
   assert.equal(gcash.getAttribute('aria-disabled'), 'true');
   assert.match(gcash.textContent ?? '', /COMING SOON/);
+});
+
+function walkHtmlFiles(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkHtmlFiles(full));
+    else if (entry.isFile() && entry.name.endsWith('.html')) out.push(full);
+  }
+  return out;
+}
+
+test('every local asset URL in built HTML resolves to a file in build/app', () => {
+  const buildDir = join(root, 'build', 'app');
+  const htmlFiles = walkHtmlFiles(buildDir);
+  assert.ok(htmlFiles.length > 0, 'no built HTML files found under build/app');
+  const missing = [];
+
+  const checkUrl = (htmlFile, rawUrl) => {
+    if (!rawUrl) return;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /^(?:https?:|data:|mailto:|tel:|\/\/|#)/i.test(trimmed)) return;
+    const clean = trimmed.split(/[?#]/)[0];
+    if (!clean) return;
+    const target = clean.startsWith('/')
+      ? resolve(buildDir, `.${clean}`)
+      : resolve(dirname(htmlFile), clean);
+    if (!existsSync(target)) {
+      missing.push(`${relative(buildDir, htmlFile).replace(/\\/g, '/')} -> ${trimmed}`);
+    }
+  };
+
+  for (const htmlFile of htmlFiles) {
+    const doc = new JSDOM(readFileSync(htmlFile, 'utf8')).window.document;
+    for (const el of doc.querySelectorAll('img[src], script[src]')) {
+      checkUrl(htmlFile, el.getAttribute('src'));
+    }
+    for (const el of doc.querySelectorAll('source[srcset], img[srcset]')) {
+      const srcset = el.getAttribute('srcset') ?? '';
+      for (const part of srcset.split(',')) {
+        const url = part.trim().split(/\s+/)[0];
+        checkUrl(htmlFile, url);
+      }
+    }
+    for (const el of doc.querySelectorAll('link[href]')) {
+      const rel = (el.getAttribute('rel') ?? '').toLowerCase().split(/\s+/);
+      if (rel.some((r) => ['preload', 'modulepreload', 'stylesheet', 'icon', 'manifest'].includes(r))) {
+        checkUrl(htmlFile, el.getAttribute('href'));
+      }
+    }
+  }
+
+  assert.deepEqual(missing, [], `broken local asset URLs in built HTML:\n${missing.join('\n')}`);
 });

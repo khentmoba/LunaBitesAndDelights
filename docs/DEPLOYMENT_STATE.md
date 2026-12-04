@@ -24,7 +24,7 @@ Read-only reference for production state that cannot be inspected from a local c
 
 ## 4. Firestore Rules & Indexes (`firestore.rules`, `firestore.indexes.json`)
 
-- **Rules drift gate:** `.github/workflows/rules-drift.yml` runs on every push to `main` and daily at `03:17 UTC`, comparing `firestore.rules` in git against live production (`cloud.firestore` release on `lunaexpress`).
+- **Rules & index drift gate:** `.github/workflows/rules-drift.yml` runs on every push to `main` and daily at `03:17 UTC`, comparing `firestore.rules` (`check:rules-drift`) and `firestore.indexes.json` (`check:indexes-drift`) in git against live production (`lunaexpress`).
 - **Deploy policy:** `.github/workflows/firebase-hosting-merge.yml` deploys Hosting and Cloud Functions automatically on merge to `main`, but does **not** auto-deploy `firestore.rules` or `firestore.indexes.json`.
 - **Consequence for PRs:**
   - Any edit to `firestore.rules` merged to `main` without a coordinated `firebase deploy --only firestore:rules` will cause `.github/workflows/rules-drift.yml` to fail.
@@ -42,9 +42,9 @@ Read-only reference for production state that cannot be inspected from a local c
 - **Browser API key (`88a98efc-77e7-43f4-8202-39ba6381af35`, `AIzaSyBAtF167ua5zEH-xhP2U9dObFWlQz3lF-Y`):** `restrictions.browserKeyRestrictions.allowedReferrers` must include `lunabitesanddelights.web.app/*` and `lunabitesanddelights.firebaseapp.com/*` (added `2026-12-02` alongside the legacy `lunaexpress.*`, `localhost/*`, and `127.0.0.1/*` entries). Without them, client calls to `identitytoolkit.googleapis.com` (such as `signInWithCustomToken` on `/staff/`) fail with `403 API_KEY_HTTP_REFERRER_BLOCKED`.
 - **Firebase Auth project config (`projects/379163254734/config`):** Initialized via `identityPlatform:initializeAuth` on `2026-12-02`. Without an initialized Identity Platform config, `signInWithCustomToken` returns `400 CONFIGURATION_NOT_FOUND`.
 
-## 7. Local Read-Only Inspection (`check:prod-config` & `check:rules-drift`)
+## 7. Local Read-Only Inspection (`check:prod-config`, `check:rules-drift`, `check:indexes-drift`)
 
-- Both `npm --prefix functions run check:prod-config` and `npm --prefix functions run check:rules-drift` automatically resolve an OAuth token from:
+- `npm --prefix functions run check:prod-config`, `npm --prefix functions run check:rules-drift`, and `npm --prefix functions run check:indexes-drift` automatically resolve an OAuth token from:
   1. `FIREBASE_RULES_ACCESS_TOKEN`
   2. The local Firebase CLI session (`~/.config/configstore/firebase-tools.json` via `firebase-tools/lib/auth`)
   3. `gcloud auth print-access-token`
