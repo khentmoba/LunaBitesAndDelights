@@ -1,12 +1,14 @@
 /* The pink order pad: fonts, colors and shared controls for the kiosk and staff pages. */
 
-@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-400.woff2') format('woff2'); font-weight: 400; font-display: block; }
-@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-500.woff2') format('woff2'); font-weight: 500; font-display: block; }
-@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-600.woff2') format('woff2'); font-weight: 600; font-display: block; }
-@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-700.woff2') format('woff2'); font-weight: 700; font-display: block; }
-@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-800.woff2') format('woff2'); font-weight: 800; font-display: block; }
-@font-face { font-family: Caveat; src: url('/kiosk/fonts/Caveat-600.woff2') format('woff2'); font-weight: 600; font-display: block; }
-@font-face { font-family: Caveat; src: url('/kiosk/fonts/Caveat-700.woff2') format('woff2'); font-weight: 700; font-display: block; }
+@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-400.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-500.woff2') format('woff2'); font-weight: 500; font-display: swap; }
+@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-600.woff2') format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-700.woff2') format('woff2'); font-weight: 700; font-display: swap; }
+@font-face { font-family: Bricolage; src: url('/kiosk/fonts/Bricolage-800.woff2') format('woff2'); font-weight: 800; font-display: swap; }
+@font-face { font-family: 'Bricolage Fallback'; src: local('Arial'), local('Helvetica Neue'), local('Liberation Sans'), local('Roboto'); font-weight: 400 800; size-adjust: 107%; ascent-override: 87%; descent-override: 25%; line-gap-override: 0%; }
+@font-face { font-family: Caveat; src: url('/kiosk/fonts/Caveat-600.woff2') format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: Caveat; src: url('/kiosk/fonts/Caveat-700.woff2') format('woff2'); font-weight: 700; font-display: swap; }
+@font-face { font-family: 'Caveat Fallback'; src: local('Arial'), local('Helvetica Neue'), local('Liberation Sans'), local('Roboto'); font-weight: 600 700; size-adjust: 71.4%; ascent-override: 135%; descent-override: 40%; line-gap-override: 0%; }
 /* Material Icons, a subset; icons.ts maps names to codepoints. */
 @font-face { font-family: 'Material Icons'; src: url('/kiosk/fonts/material-icons.woff2') format('woff2'); font-display: block; }
 
@@ -43,8 +45,8 @@
   --shadow-primary: 0 10px 18px -8px rgb(179 14 82 / .32);
   --shadow-card: 0 10px 18px -6px rgb(179 14 82 / .18);
 
-  --print: Bricolage, system-ui, sans-serif;
-  --hand: Caveat, cursive;
+  --print: Bricolage, 'Bricolage Fallback', system-ui, sans-serif;
+  --hand: Caveat, 'Caveat Fallback', cursive;
 }
 
 *, *::before, *::after { box-sizing: border-box; }

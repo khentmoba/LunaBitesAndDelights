@@ -499,7 +499,7 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
     const html = `
   ${back ? `<button type="button" class="kbar__back" data-act="back" aria-label="Back" title="Back">${icon('arrow_back')}</button>` : ''}
   <div class="kbar__title${back ? '' : ' kbar__title--solo'}">
-    <span class="kbar__logo"><img src="/kiosk/images/luna_logo.webp" alt="" width="24" height="28" decoding="async"></span>
+    <span class="kbar__logo"><picture><source srcset="/img/luna-logo-240.avif" type="image/avif"><img src="/kiosk/images/luna_logo.webp" alt="" width="24" height="28" decoding="async"></picture></span>
     <div class="kbar__text">
       <h1 class="kbar__name"><span class="kbar__long">LUNA LIVE OPERATIONS</span><span class="kbar__short">LIVE KDS</span></h1>
       <div class="kbar__status">

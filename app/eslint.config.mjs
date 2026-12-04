@@ -24,7 +24,7 @@ export default [
     },
   },
   {
-    files: ['public/**/sw.js'],
+    files: ['public/**/*sw.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',

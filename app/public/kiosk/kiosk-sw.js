@@ -1,0 +1,101 @@
+// Kiosk service worker: serves immutable bundles, fonts, and menu images
+// cache-first and kiosk HTML stale-while-revalidate for near-instant repeat
+// loads on slow mobile networks. Leaves luna-staff-* caches untouched.
+const CACHE = 'luna-kiosk-v1';
+const MAX_ASSET_ENTRIES = 160;
+const MAX_NAV_ENTRIES = 12;
+
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith('luna-kiosk-') && k !== CACHE)
+            .map((k) => caches.delete(k)),
+        ),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+function isKioskNav(pathname) {
+  if (pathname === '/kiosk/sw.js' || pathname === '/kiosk/kiosk-sw.js' || pathname === '/kiosk/manifest.json') {
+    return false;
+  }
+  return pathname === '/kiosk' || pathname.startsWith('/kiosk/');
+}
+
+function isStaticAsset(pathname) {
+  return (
+    pathname.startsWith('/_astro/') ||
+    pathname.startsWith('/kiosk/fonts/') ||
+    pathname.startsWith('/kiosk/images/') ||
+    pathname.startsWith('/img/')
+  );
+}
+
+function isCacheableResponse(res) {
+  return res.type === 'basic' && res.status === 200 && !res.redirected;
+}
+
+async function cacheAndPrune(req, res, isNav) {
+  const cache = await caches.open(CACHE);
+  await cache.put(req, res);
+  const keys = await cache.keys();
+  if (isNav) {
+    const navKeys = keys.filter((k) => isKioskNav(new URL(k.url).pathname));
+    if (navKeys.length > MAX_NAV_ENTRIES) {
+      await Promise.all(navKeys.slice(0, navKeys.length - MAX_NAV_ENTRIES).map((k) => cache.delete(k)));
+    }
+  } else {
+    const assetKeys = keys.filter((k) => isStaticAsset(new URL(k.url).pathname));
+    if (assetKeys.length > MAX_ASSET_ENTRIES) {
+      await Promise.all(assetKeys.slice(0, assetKeys.length - MAX_ASSET_ENTRIES).map((k) => cache.delete(k)));
+    }
+  }
+}
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== location.origin) return;
+
+  if (isStaticAsset(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE).then((cache) =>
+        cache.match(req).then((hit) => {
+          if (hit) return hit;
+          return fetch(req).then((res) => {
+            if (isCacheableResponse(res)) {
+              event.waitUntil(cacheAndPrune(req, res.clone(), false).catch(() => {}));
+            }
+            return res;
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
+  if (req.mode === 'navigate' && isKioskNav(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE).then((cache) =>
+        cache.match(req).then((hit) => {
+          const net = fetch(req).then((res) => {
+            if (isCacheableResponse(res)) {
+              event.waitUntil(cacheAndPrune(req, res.clone(), true).catch(() => {}));
+            }
+            return res;
+          });
+          if (hit) {
+            event.waitUntil(net.catch(() => {}));
+            return hit;
+          }
+          return net.catch(() => cache.match(req, { ignoreSearch: true }).then((fallback) => fallback ?? Response.error()));
+        }),
+      ),
+    );
+  }
+});

@@ -144,7 +144,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     el.innerHTML = `
 <header class="dhead" data-ga>
   <div class="dhead__row">
-    <span class="dhead__logo"><img src="/kiosk/images/luna_logo.webp" alt="" width="30" height="36" decoding="async"></span>
+    <span class="dhead__logo"><picture><source srcset="/img/luna-logo-240.avif" type="image/avif"><img src="/kiosk/images/luna_logo.webp" alt="" width="30" height="36" decoding="async"></picture></span>
     <div class="dhead__text">
       <h1 class="dhead__name">Luna Bites &amp; Delights</h1>
       <p class="dhead__hi">Welcome, ${esc(staff?.username ?? '')}!</p>

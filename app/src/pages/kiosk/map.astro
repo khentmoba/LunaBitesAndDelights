@@ -2,7 +2,7 @@
 import Kiosk from '../../layouts/Kiosk.astro';
 import { glyph } from '../../kiosk/icons';
 ---
-<Kiosk title="Pin your location · Luna Bites & Delights">
+<Kiosk title="Pin your location · Luna Bites & Delights" preconnect={['https://maps.googleapis.com', 'https://maps.gstatic.com']}>
 <div class="page">
   <header class="appbar appbar--plate">
     <button type="button" class="appbar__lead" data-back aria-label="Back">

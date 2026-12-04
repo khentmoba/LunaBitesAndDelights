@@ -1,9 +1,11 @@
 // Every staff screen sits behind the sign-in gate until the session is staff.
+import { hasStoredStaffUser } from '../kiosk/staff-hint.ts';
 import { mountLogin } from './login.ts';
 import { currentStaff, watchStaff, type Staff } from './session.ts';
 import { closeAllDialogs } from './ui.ts';
 
 type Mount = (root: HTMLElement, staff: () => Staff | null) => (() => void) | void;
+type MountLoader = Mount | (() => Promise<Mount>);
 
 let swRegistered = false;
 
@@ -28,21 +30,68 @@ export function registerStaffServiceWorker(
   return true;
 }
 
-export function gate(root: HTMLElement, mount: Mount): void {
+export function gate(root: HTMLElement, mount: MountLoader): void {
   if (!swRegistered) {
     swRegistered = registerStaffServiceWorker();
   }
   let shown: 'login' | 'screen' | null = null;
   let dispose: (() => void) | void;
-  watchStaff((staff) => {
-    const want = staff ? 'screen' : 'login';
+  let mountSeq = 0;
+  let resolvedMount: Mount | null = null;
+  let loaderPromise: Promise<Mount> | null = null;
+
+  const loadMount = (): Promise<Mount> => {
+    if (resolvedMount) return Promise.resolve(resolvedMount);
+    if (mount.length >= 1) {
+      resolvedMount = mount as Mount;
+      return Promise.resolve(resolvedMount);
+    }
+    loaderPromise ??= (mount as () => Promise<Mount>)().then(
+      (fn) => {
+        resolvedMount = fn;
+        return fn;
+      },
+      (err) => {
+        loaderPromise = null;
+        throw err;
+      },
+    );
+    return loaderPromise;
+  };
+
+  const show = (want: 'login' | 'screen') => {
     if (want === shown) return;
+    const seq = ++mountSeq;
     closeAllDialogs();
     dispose?.();
     dispose = undefined;
     shown = want;
-    document.body.classList.toggle('is-gated', !staff);
-    if (staff) dispose = mount(root, currentStaff);
-    else dispose = mountLogin(root);
+    document.body.classList.toggle('is-gated', want === 'login');
+    if (want === 'screen') {
+      void loadMount().then(
+        (fn) => {
+          if (seq !== mountSeq || shown !== 'screen') return;
+          dispose = fn(root, currentStaff);
+        },
+        () => {
+          if (seq !== mountSeq || shown !== 'screen') return;
+          show('login');
+        },
+      );
+    } else dispose = mountLogin(root);
+  };
+
+  void hasStoredStaffUser()
+    .then((hasStaff) => {
+      if (hasStaff) {
+        void loadMount().catch(() => {});
+      } else if (shown === null) {
+        show('login');
+      }
+    })
+    .catch(() => {});
+
+  watchStaff((staff) => {
+    show(staff ? 'screen' : 'login');
   });
 }

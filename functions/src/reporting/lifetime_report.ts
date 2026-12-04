@@ -53,17 +53,19 @@ export const getLifetimeSalesReport = onCall(async (request) => {
     const dateRange = resolveReportDateRange(params, phtDateLabel());
     const { start: effectiveStart, end: effectiveEnd, isAllTime } = dateRange;
 
-    const backfilled = await isDailyStatsBackfilled(db);
+    const statsRef = db.collection('dailyStats');
+    const statsQuery = isAllTime
+      ? statsRef
+      : statsRef.where('date', '>=', effectiveStart).where('date', '<=', effectiveEnd);
+    const [backfilled, statsSnap] = await Promise.all([
+      isDailyStatsBackfilled(db),
+      statsQuery.get(),
+    ]);
     let days: Iterable<DayStats>;
     if (backfilled) {
       // One small doc per trading day instead of every order.
-      const statsRef = db.collection('dailyStats');
-      const snap = await (isAllTime
-        ? statsRef
-        : statsRef.where('date', '>=', effectiveStart).where('date', '<=', effectiveEnd)
-      ).get();
-      days = snap.docs.map((d) => dayFromDoc(d.id, d.data()));
-      logger.info(`Lifetime report ${effectiveStart}..${effectiveEnd} from ${snap.size} dailyStats docs`);
+      days = statsSnap.docs.map((d) => dayFromDoc(d.id, d.data()));
+      logger.info(`Lifetime report ${effectiveStart}..${effectiveEnd} from ${statsSnap.size} dailyStats docs`);
     } else {
       // Not backfilled yet: paginate orders in bounded batches to avoid loading the whole collection at once.
       const ordersRef = db.collection('orders');

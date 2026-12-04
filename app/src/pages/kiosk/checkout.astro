@@ -6,7 +6,7 @@ const tile = (group: string, value: string, label: string, icon: IconName, soon 
 const orderTypes = [tile('type', 'Walk-In', 'Walk-In', 'point_of_sale_rounded'), tile('type', 'Pickup', 'Pickup', 'storefront_rounded'), tile('type', 'Delivery', 'Delivery', 'motorcycle_rounded')];
 const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', 'GCash', 'GCash', 'phone_android_rounded', true)];
 ---
-<Kiosk title="Checkout · Luna Bites & Delights">
+<Kiosk title="Checkout · Luna Bites & Delights" preconnect={['https://us-central1-lunaexpress.cloudfunctions.net']}>
 <div class="page">
   <header class="appbar appbar--plate">
     <button type="button" class="appbar__lead" data-back aria-label="Back">

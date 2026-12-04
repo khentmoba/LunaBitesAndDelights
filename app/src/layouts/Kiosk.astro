@@ -3,8 +3,18 @@ import '../kiosk/tokens.css';
 
 interface Props {
   title?: string;
+  fonts?: string[];
+  preconnect?: string[];
 }
-const { title = 'Order · Luna Bites & Delights' } = Astro.props;
+const {
+  title = 'Order · Luna Bites & Delights',
+  fonts = [
+    '/kiosk/fonts/Bricolage-700.woff2',
+    '/kiosk/fonts/Bricolage-800.woff2',
+    '/kiosk/fonts/material-icons.woff2',
+  ],
+  preconnect = [],
+} = Astro.props;
 ---
 <!doctype html>
 <html lang="en">
@@ -23,9 +33,13 @@ const { title = 'Order · Luna Bites & Delights' } = Astro.props;
 <link rel="apple-touch-icon" href="/kiosk/icons/Icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Luna Bites">
-<link rel="preload" href="/kiosk/fonts/Bricolage-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/kiosk/fonts/Bricolage-800.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/kiosk/fonts/material-icons.woff2" as="font" type="font/woff2" crossorigin>
+{preconnect.map((href) => (
+  <link rel="preconnect" href={href} crossorigin>
+))}
+{fonts.map((href) => (
+  <link rel="preload" href={href} as="font" type="font/woff2" crossorigin>
+))}
+<slot name="head" />
 <title>{title}</title>
 </head>
 <body>

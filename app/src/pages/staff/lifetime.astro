@@ -7,7 +7,6 @@ import '../../staff/reports.css';
 </Staff>
 <script>
 import { gate } from '../../staff/gate.ts';
-import { mountLifetime } from '../../staff/reports.ts';
 
-gate(document.getElementById('app')!, mountLifetime);
+gate(document.getElementById('app')!, () => import('../../staff/reports.ts').then((m) => m.mountLifetime));
 </script>

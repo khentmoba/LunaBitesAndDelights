@@ -74,7 +74,7 @@ export function mountLogin(root: HTMLElement): () => void {
   </form>`;
 
     body.innerHTML = `
-  <div class="login__logo"><img src="/kiosk/images/luna_logo.webp" alt="" width="42" height="50" decoding="async"></div>
+  <div class="login__logo"><picture><source srcset="/img/luna-logo-240.avif" type="image/avif"><img src="/kiosk/images/luna_logo.webp" alt="" width="42" height="50" decoding="async"></picture></div>
   <h1 class="login__title" id="login-title">STAFF OPERATIONS</h1>
   <p class="login__sub">Kitchen Display System &amp; Dispatch Board</p>
   <div class="login__tabs">${tab('pin', 'pin_rounded', 'QUICK PIN')}${tab('password', 'badge_rounded', 'PASSWORD')}</div>
