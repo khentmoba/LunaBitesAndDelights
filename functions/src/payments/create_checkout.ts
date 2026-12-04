@@ -4,9 +4,12 @@ import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
+  buildCustomItemsByName,
   buildOverridesByName,
-  loadMenuOverrides,
+  loadMenuConfig,
   MAX_MENU_PRICE,
+  type CustomMenuItem,
+  type CustomMenuItemsMap,
   type MenuItemOverride,
 } from '../menu/overrides';
 import {
@@ -119,6 +122,8 @@ export interface PricedItem {
 
 export interface PriceValidationOptions {
   overridesByName?: Record<string, MenuItemOverride>;
+  customItemsByName?: Record<string, CustomMenuItem>;
+  customItemsById?: CustomMenuItemsMap;
   rejectOutOfStock?: boolean;
   allowBasePriceFallback?: boolean;
   /** True only for server-created orders (`placeOrder` sets `priceVerified: true`). */
@@ -150,7 +155,42 @@ export function validateAndPriceItems(
     const baseAllowed = Object.prototype.hasOwnProperty.call(MENU_PRICES, name)
       ? MENU_PRICES[name]
       : undefined;
-    if (!baseAllowed) throw new HttpsError('invalid-argument', `Unknown item: ${name}`);
+    const rawMenuItemId = optStr(i?.menuItemId, 64);
+    const customById = !baseAllowed && rawMenuItemId && options?.customItemsById && Object.prototype.hasOwnProperty.call(options.customItemsById, rawMenuItemId)
+      ? options.customItemsById[rawMenuItemId]
+      : undefined;
+    const customByName = !baseAllowed && !customById && options?.customItemsByName && Object.prototype.hasOwnProperty.call(options.customItemsByName, name)
+      ? options.customItemsByName[name]
+      : undefined;
+    const customItem = customById ?? customByName;
+    if (customItem) {
+      if (options?.rejectOutOfStock && customItem.outOfStock) {
+        throw new HttpsError('failed-precondition', `${customItem.name} is currently out of stock. Please remove it from your order.`);
+      }
+      const price = Number(i?.price);
+      if (options?.trustServerPricedItems) {
+        if (!Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) {
+          throw new HttpsError('invalid-argument', `Price mismatch for ${customItem.name}`);
+        }
+      } else if (price !== customItem.price) {
+        throw new HttpsError('invalid-argument', `Price mismatch for ${customItem.name}`);
+      }
+      const lineTotal = price * quantity;
+      total += lineTotal;
+      return { name: customItem.name, variant, price, quantity, total: lineTotal };
+    }
+    if (!baseAllowed) {
+      if (options?.trustServerPricedItems) {
+        const price = Number(i?.price);
+        if (!Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) {
+          throw new HttpsError('invalid-argument', `Price mismatch for ${name}`);
+        }
+        const lineTotal = price * quantity;
+        total += lineTotal;
+        return { name, variant, price, quantity, total: lineTotal };
+      }
+      throw new HttpsError('invalid-argument', `Unknown item: ${name}`);
+    }
     const baseVariantMap = Object.prototype.hasOwnProperty.call(VARIANT_PRICES, name)
       ? VARIANT_PRICES[name]
       : undefined;
@@ -390,10 +430,14 @@ export const createCheckoutSession = onCall(
     assertOrderCheckoutEligible(orderData);
 
     // Price strictly from the authoritative persisted order items, never client-supplied items.
-    const overridesByName = buildOverridesByName(await loadMenuOverrides());
+    const menuConfig = await loadMenuConfig();
+    const overridesByName = buildOverridesByName(menuConfig.items);
+    const customItemsByName = buildCustomItemsByName(menuConfig.customItems);
     const trustServerPricedItems = orderData.priceVerified === true;
     const { items: pricedItems, total: itemsTotal } = validateAndPriceItems(orderData.items, {
       overridesByName,
+      customItemsByName,
+      customItemsById: menuConfig.customItems,
       rejectOutOfStock: false,
       allowBasePriceFallback: true,
       trustServerPricedItems,

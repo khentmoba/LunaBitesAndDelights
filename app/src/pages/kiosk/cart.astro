@@ -135,7 +135,7 @@ body { overflow: hidden; }
 <script>
 import { cart, peso, type CartItem } from '../../kiosk/cart';
 import { menuSections } from '../../data/menu';
-import { fetchMenuOverrides, syncCartWithOverrides } from '../../kiosk/menu-overrides';
+import { fetchMenuConfig, syncCartWithOverrides } from '../../kiosk/menu-overrides';
 import { snack } from '../../kiosk/snackbar';
 import { $, esc, itemThumb, itemThumbAvif } from '../../kiosk/dom';
 import { glyph } from '../../kiosk/icons';
@@ -143,10 +143,11 @@ import { popTo, resetKiosk, watchInactivity } from '../../kiosk/inactivity';
 
 function row(item: CartItem): string {
   const name = esc(item.name);
+  const avif = itemThumbAvif(item.imageUrl);
   return `<li class="row" data-id="${esc(item.id)}">
   <div class="row__bg" aria-hidden="true"><span class="icon">${glyph('delete_outline_rounded')}</span></div>
   <div class="row__fg">
-    <div class="row__thumb"><picture><source srcset="${esc(itemThumbAvif(item.imageUrl))}" type="image/avif"><img src="${esc(itemThumb(item.imageUrl))}" alt="" data-fallback="/kiosk/images/luna_logo.webp" decoding="async"></picture></div>
+    <div class="row__thumb"><picture>${avif ? `<source srcset="${esc(avif)}" type="image/avif">` : ''}<img src="${esc(itemThumb(item.imageUrl))}" alt="" data-fallback="/kiosk/images/luna_logo.webp" decoding="async"></picture></div>
     <div class="row__text">
       <p class="row__name">${name}</p>
       ${item.variant ? `<p class="row__variant">${esc(item.variant)}</p>` : ''}
@@ -229,16 +230,21 @@ for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('cl
 $('[data-cancel]').addEventListener('click', resetKiosk);
 
 cart.subscribe(render);
-void fetchMenuOverrides().then((overrides) => {
-  if (!Object.keys(overrides).length || !cart.items().length) return;
+void fetchMenuConfig().then((config) => {
+  if ((!Object.keys(config.items).length && !Object.keys(config.customItems).length) || !cart.items().length) return;
   const allMenuItems = menuSections.flatMap((s) => s.items);
-  const { updated, removedNames, priceChangedCount } = syncCartWithOverrides(cart.items(), allMenuItems, overrides);
-  if (!removedNames.length && !priceChangedCount) return;
+  const { updated, removedNames, priceChangedCount, renamedCount } = syncCartWithOverrides(
+    cart.items(),
+    allMenuItems,
+    config.items,
+    config.customItems,
+  );
+  if (!removedNames.length && !priceChangedCount && !renamedCount) return;
   cart.replace(updated);
   const parts: string[] = [];
   if (removedNames.length) parts.push(`Removed out-of-stock: ${removedNames.join(', ')}`);
   if (priceChangedCount) parts.push('Updated item prices to current menu');
-  snack(parts.join(' · '), { color: '#B45309', seconds: 5 });
+  if (parts.length) snack(parts.join(' · '), { color: '#B45309', seconds: 5 });
 });
 watchInactivity();
 </script>

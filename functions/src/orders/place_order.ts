@@ -5,7 +5,12 @@ import * as crypto from 'crypto';
 import { phtDateLabel } from '../util';
 import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import { validateAndPriceItems } from '../payments/create_checkout';
-import { buildOverridesByName, loadMenuOverrides, MAX_MENU_PRICE } from '../menu/overrides';
+import {
+  buildCustomItemsByName,
+  buildOverridesByName,
+  loadMenuConfig,
+  MAX_MENU_PRICE,
+} from '../menu/overrides';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
 
@@ -220,9 +225,13 @@ export const placeOrder = onCall(async (request) => {
     }
   }
 
-  const overridesByName = buildOverridesByName(await loadMenuOverrides(db));
+  const menuConfig = await loadMenuConfig(db);
+  const overridesByName = buildOverridesByName(menuConfig.items);
+  const customItemsByName = buildCustomItemsByName(menuConfig.customItems);
   const { items, total: totalAmount } = validateAndPriceItems(d.items, {
     overridesByName,
+    customItemsByName,
+    customItemsById: menuConfig.customItems,
     rejectOutOfStock: true,
   });
 

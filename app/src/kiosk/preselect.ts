@@ -2,7 +2,12 @@
 // items that still need a choice.
 import { menuSections, type MenuItem } from '../data/menu.ts';
 import type { CartItem } from './cart';
-import { effectiveMenuItem, type MenuOverridesMap } from './menu-overrides.ts';
+import {
+  customItemToMenuItem,
+  effectiveMenuItem,
+  type CustomMenuItemsMap,
+  type MenuOverridesMap,
+} from './menu-overrides.ts';
 
 export interface Preselection {
   ready: CartItem[];
@@ -16,6 +21,7 @@ export function resolvePicks(
   picks: Iterable<string>,
   now = Date.now(),
   overrides: MenuOverridesMap = {},
+  customItems: CustomMenuItemsMap = {},
 ): Preselection {
   const ready: CartItem[] = [];
   const needsChoice: MenuItem[] = [];
@@ -46,13 +52,24 @@ export function resolvePicks(
         }
       }
     }
-    if (!item) continue;
-    const eff = effectiveMenuItem(item, overrides);
-    if (!eff) {
-      skippedOutOfStock++;
+    if (item) {
+      const eff = effectiveMenuItem(item, overrides);
+      if (!eff) {
+        skippedOutOfStock++;
+        continue;
+      }
+      item = eff;
+    } else if (Object.prototype.hasOwnProperty.call(customItems, id)) {
+      const custom = customItems[id]!;
+      if (custom.outOfStock) {
+        skippedOutOfStock++;
+        continue;
+      }
+      item = customItemToMenuItem(custom);
+      itemSection = custom.sectionId;
+    } else {
       continue;
     }
-    item = eff;
     sectionId ??= itemSection ?? null;
 
     const variants = item.variants ?? [];
@@ -63,6 +80,7 @@ export function resolvePicks(
     }
     ready.push({
       id: `${now}-${n++}`,
+      menuItemId: item.id,
       name: item.name,
       emoji: item.emoji,
       imageUrl: item.imageUrl ?? '',

@@ -10,6 +10,7 @@ export interface StorefrontRow {
 
 export interface StorefrontGroup {
   title: string;
+  sections: string[];
   stamp?: string;
   note?: string;
   rows: StorefrontRow[];
@@ -32,6 +33,7 @@ export const storefrontMenuColumns: StorefrontGroup[][] = [
   [
     {
       title: 'Shawarma favorites',
+      sections: ['shawarma'],
       rows: [
         row('s1#Solo', 'images/poster_shawarma_wrap.webp', 'Shawarma Wrap'),
         row('s2', 'images/shawarma_all_meat.webp', 'Shawarma All Meat'),
@@ -43,6 +45,7 @@ export const storefrontMenuColumns: StorefrontGroup[][] = [
     },
     {
       title: 'Combo meals',
+      sections: ['combos'],
       rows: [
         row('c1', 'images/owner_combo_1.webp', 'Combo 1 · burger + fries'),
         row('c2', 'images/owner_combo_2.webp', 'Combo 2 · shawarma wrap + fries'),
@@ -59,6 +62,7 @@ export const storefrontMenuColumns: StorefrontGroup[][] = [
   [
     {
       title: 'French fries',
+      sections: ['fries'],
       rows: [
         row('fd1', 'images/owner_d1.webp', 'D1 · fries + drink'),
         row('fd2', 'images/owner_d2.webp', 'D2 · fries + hotdog + drink'),
@@ -76,6 +80,7 @@ export const storefrontMenuColumns: StorefrontGroup[][] = [
   [
     {
       title: 'Burger favorites',
+      sections: ['burger_hotdog_combined'],
       stamp: 'B1T1',
       note: 'All burgers below are buy 1 take 1.',
       rows: [
@@ -89,6 +94,7 @@ export const storefrontMenuColumns: StorefrontGroup[][] = [
     },
     {
       title: 'Sweet · cold',
+      sections: ['drinks', 'extras'],
       rows: [
         row('c_3for100', 'images/coolers_3_for_100.webp', 'Coolers, any three'),
         row('@drinks', 'images/three_large_coolers.webp', 'Coolers, solo · 8 flavors', 'c_taro'),

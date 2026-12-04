@@ -8,16 +8,18 @@ import { DEFAULT_CATEGORY } from '../../kiosk/session';
 
 /** Splits a section's items into header labels and runs of cards. */
 function groups(items: MenuItem[]) {
-  const out: ({ header: string } | { cards: MenuItem[] })[] = [];
+  const out: ({ header: string } | { cards: MenuItem[]; subGroupId?: string | undefined })[] = [];
   let run: MenuItem[] = [];
+  let currentSubGroupId: string | undefined;
   for (const item of items) {
     if (item.isHeader) {
-      if (run.length) out.push({ cards: run });
+      if (run.length) out.push({ cards: run, subGroupId: currentSubGroupId });
       run = [];
+      currentSubGroupId = item.id;
       out.push({ header: item.name.toUpperCase() });
     } else run.push(item);
   }
-  if (run.length) out.push({ cards: run });
+  if (run.length) out.push({ cards: run, subGroupId: currentSubGroupId });
   return out;
 }
 ---
@@ -82,7 +84,7 @@ function groups(items: MenuItem[]) {
             'header' in g ? (
               <h3 class="band">{g.header}</h3>
             ) : (
-              <div class="grid">
+              <div class="grid" data-subgroup={g.subGroupId}>
                 {g.cards.map((item) => {
                   const promo = promoOf(item);
                   const from = (item.variants?.length ?? 0) > 0;
@@ -302,18 +304,41 @@ import { resolvePicks, promoOf, displayPrice } from '../../kiosk/preselect';
 import { glyph } from '../../kiosk/icons';
 import { resetKiosk, watchInactivity } from '../../kiosk/inactivity';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
-import { effectiveMenuItem, fetchMenuOverrides, type MenuOverridesMap } from '../../kiosk/menu-overrides';
+import {
+  customItemToMenuItem,
+  effectiveMenuItem,
+  fetchMenuConfig,
+  type MenuConfigData,
+} from '../../kiosk/menu-overrides';
 
 const baseItems = new Map(menuSections.flatMap((s) => s.items.map((i) => [i.id, i] as const)));
 const items = new Map<string, MenuItem>(baseItems);
 
-function applyOverridesToMenu(overrides: MenuOverridesMap) {
+function buildCustomCard(item: MenuItem): HTMLButtonElement {
+  const p = displayPrice(item);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'card';
+  btn.dataset.item = item.id;
+  btn.dataset.customCard = '';
+  btn.setAttribute('aria-label', `${item.name}, ${peso(p)}`);
+  const avif = itemThumbAvif(item.imageUrl);
+  btn.innerHTML = `<span class="card__photo"><picture>${
+    avif ? `<source srcset="${esc(avif)}" type="image/avif">` : ''
+  }<img src="${esc(itemThumb(item.imageUrl))}" alt="" width="320" height="320" loading="lazy" decoding="async"></picture></span><span class="card__body"><span class="card__name">${esc(item.name)}</span><span class="card__rule"></span><span class="card__row"><span class="card__price"><span class="price">${peso(p)}</span></span><span class="card__add"><span class="icon" aria-hidden="true">${glyph('add')}</span></span></span></span>`;
+  return btn;
+}
+
+function applyOverridesToMenu(config: MenuConfigData) {
+  const { items: overrides, customItems } = config;
   items.clear();
   for (const [id, base] of baseItems) {
     if (base.isHeader) continue;
     const eff = effectiveMenuItem(base, overrides);
     if (eff) items.set(id, eff);
   }
+  for (const el of $$<HTMLElement>('[data-custom-card]')) el.remove();
+
   for (const card of $$<HTMLElement>('[data-item]')) {
     const id = card.dataset.item!;
     const eff = items.get(id);
@@ -328,6 +353,24 @@ function applyOverridesToMenu(overrides: MenuOverridesMap) {
     if (priceEl) priceEl.textContent = peso(p);
     card.setAttribute('aria-label', `${eff.name}, ${from ? 'from ' : ''}${peso(p)}`);
   }
+
+  const sortedCustom = Object.values(customItems).sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '') || a.name.localeCompare(b.name),
+  );
+  for (const custom of sortedCustom) {
+    if (custom.outOfStock) continue;
+    const menuItem = customItemToMenuItem(custom);
+    items.set(custom.id, menuItem);
+    const panel = document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(custom.sectionId)}"]`);
+    if (!panel) continue;
+    let targetGrid: HTMLElement | null = null;
+    if (custom.sectionId === 'drinks' && custom.subGroupId) {
+      targetGrid = panel.querySelector<HTMLElement>(`.grid[data-subgroup="${CSS.escape(custom.subGroupId)}"]`);
+    }
+    if (!targetGrid) targetGrid = panel.querySelector<HTMLElement>('.grid');
+    if (targetGrid) targetGrid.appendChild(buildCustomCard(menuItem));
+  }
+
   for (const panel of $$<HTMLElement>('[data-panel]')) {
     let panelVisible = 0;
     for (const grid of $$<HTMLElement>('.grid', panel)) {
@@ -353,9 +396,11 @@ function applyOverridesToMenu(overrides: MenuOverridesMap) {
   }
 }
 
-const overridesReady = fetchMenuOverrides().then((overrides) => {
-  if (Object.keys(overrides).length > 0) applyOverridesToMenu(overrides);
-  return overrides;
+const overridesReady = fetchMenuConfig().then((config) => {
+  if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
+    applyOverridesToMenu(config);
+  }
+  return config;
 });
 
 function showSection(id: string) {
@@ -440,7 +485,7 @@ function openSheet(item: MenuItem): Promise<void> {
       <button type="button" class="iconbtn" data-close aria-label="Close item details"><span class="icon" aria-hidden="true">${glyph('close')}</span></button></div>
     <div class="sheet__rule"></div>
     <div class="sheet__scroll"><div class="sheet__body">
-      <div class="sheet__photo"><picture><source srcset="${esc(itemThumbAvif(item.imageUrl))}" type="image/avif"><img src="${esc(itemThumb(item.imageUrl))}" alt="" decoding="async"></picture></div>
+      <div class="sheet__photo"><picture>${itemThumbAvif(item.imageUrl) ? `<source srcset="${esc(itemThumbAvif(item.imageUrl))}" type="image/avif">` : ''}<img src="${esc(itemThumb(item.imageUrl))}" alt="" decoding="async"></picture></div>
       <div class="sheet__details">
         <h2 class="heading sheet__name">${esc(item.name)}</h2>
         ${promo ? `<div class="sheet__tape">${esc(promo)}</div>` : ''}
@@ -499,7 +544,7 @@ function openSheet(item: MenuItem): Promise<void> {
     const lineId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    cart.add({ id: lineId, name: item.name, emoji: item.emoji, imageUrl: item.imageUrl ?? '', variant: label(), price: price(), quantity: qty });
+    cart.add({ id: lineId, menuItemId: item.id, name: item.name, emoji: item.emoji, imageUrl: item.imageUrl ?? '', variant: label(), price: price(), quantity: qty });
     sheet.close();
   });
   render();
@@ -508,7 +553,9 @@ function openSheet(item: MenuItem): Promise<void> {
 }
 
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
-for (const card of $$<HTMLElement>('[data-item]')) card.addEventListener('click', () => {
+$<HTMLElement>('[data-scroll]').addEventListener('click', (e) => {
+  const card = (e.target as Element).closest<HTMLElement>('[data-item]');
+  if (!card) return;
   const item = items.get(card.dataset.item!);
   if (item) void openSheet(item);
 });
@@ -520,8 +567,8 @@ async function applyPicks() {
   if (!picks.length) return;
   params.delete('pick');
   history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
-  const overrides = await overridesReady;
-  const result = resolvePicks(picks, Date.now(), overrides);
+  const config = await overridesReady;
+  const result = resolvePicks(picks, Date.now(), config.items, config.customItems);
   if (result.skippedOutOfStock > 0 && !result.ready.length && !result.needsChoice.length) {
     toast('That item is currently out of stock.', 4000);
     return;

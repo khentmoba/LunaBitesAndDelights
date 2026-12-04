@@ -6,12 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { menuSections } from '../../app/src/data/menu.ts';
 import {
+  customItemToMenuItem,
   effectiveMenuItem,
+  parseFirestoreMenuConfig,
   parseFirestoreOverridesDoc,
   syncCartWithOverrides,
 } from '../../app/src/kiosk/menu-overrides.ts';
 import { resolvePicks } from '../../app/src/kiosk/preselect.ts';
 import {
+  buildCatalogEntries,
   countOverrideStats,
   filterMenuCatalog,
   parsePesoInput,
@@ -110,6 +113,7 @@ test('staff menu-manager helpers validate peso inputs, count stats, and filter i
   };
   assert.deepEqual(countOverrideStats(entries, overrides), {
     total: entries.length,
+    added: 0,
     outOfStock: 2,
     customPrice: 1,
   });
@@ -152,5 +156,111 @@ test('built storefront and full menu pages hide out-of-stock rows and update pri
       '₱198',
       `${rel}: c3 price must update to ₱198`,
     );
+  }
+});
+
+test('parseFirestoreMenuConfig, resolvePicks, syncCartWithOverrides, and catalog helpers handle custom items', () => {
+  const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const config = parseFirestoreMenuConfig({
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: {
+              mapValue: {
+                fields: {
+                  name: { stringValue: 'Iced Matcha Cooler' },
+                  description: { stringValue: 'Sweet matcha' },
+                  price: { integerValue: '59' },
+                  sectionId: { stringValue: 'drinks' },
+                  subGroupId: { stringValue: 'header_coolers' },
+                  imageDataUrl: { stringValue: validImg },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(config.customItems.custom_matcha1.name, 'Iced Matcha Cooler');
+  assert.equal(config.customItems.custom_matcha1.price, 59);
+  assert.equal(config.customItems.custom_matcha1.subGroupId, 'header_coolers');
+  assert.equal(customItemToMenuItem(config.customItems.custom_matcha1).imageUrl, validImg);
+
+  const picks = resolvePicks(['custom_matcha1'], 2000, {}, config.customItems);
+  assert.equal(picks.ready.length, 1);
+  assert.equal(picks.ready[0].name, 'Iced Matcha Cooler');
+  assert.equal(picks.ready[0].price, 59);
+  assert.equal(picks.sectionId, 'drinks');
+
+  const synced = syncCartWithOverrides(
+    [{ id: '1', menuItemId: 'custom_matcha1', name: 'Old Matcha Name', emoji: '', imageUrl: validImg, variant: '', price: 49, quantity: 1 }],
+    allItems,
+    {},
+    config.customItems,
+  );
+  assert.equal(synced.priceChangedCount, 1);
+  assert.equal(synced.renamedCount, 1);
+  assert.equal(synced.removedNames.length, 0);
+  assert.equal(synced.updated[0].name, 'Iced Matcha Cooler');
+  assert.equal(synced.updated[0].price, 59);
+
+  const entries = buildCatalogEntries(config.customItems);
+  const stats = countOverrideStats(entries, {}, config.customItems);
+  assert.equal(stats.added, 1);
+  assert.equal(filterMenuCatalog(entries, {}, 'added', 'all', '', config.customItems).length, 1);
+});
+
+test('built storefront and full menu pages inject custom items into matching sections with working tally', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const docPayload = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: {
+              mapValue: {
+                fields: {
+                  name: { stringValue: 'Iced Matcha Cooler' },
+                  price: { integerValue: '59' },
+                  sectionId: { stringValue: 'drinks' },
+                  subGroupId: { stringValue: 'header_coolers' },
+                  imageDataUrl: { stringValue: validImg },
+                  createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  for (const rel of ['build/app/index.html', 'build/app/menu/index.html']) {
+    const file = join(root, rel);
+    assert.ok(existsSync(file), `${rel} must exist after build`);
+    const html = readFileSync(file, 'utf8');
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+    const { window } = dom;
+    window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+    window.fetch = async () => ({ ok: true, json: async () => docPayload });
+    window.eval(scripts[scripts.length - 1][1]);
+    await new Promise((r) => setTimeout(r, 20));
+    const { document } = window;
+    const row = document.querySelector('.row[data-pick="custom_matcha1"]');
+    assert.ok(row, `${rel}: custom_matcha1 row must be injected`);
+    assert.equal(row.querySelector('.row__name').textContent, 'Iced Matcha Cooler');
+    assert.equal(row.querySelector('.row__price').textContent, '₱59');
+    if (rel === 'build/app/index.html') {
+      const cb = row.querySelector('input[type="checkbox"]');
+      cb.checked = true;
+      cb.dispatchEvent(new window.Event('change', { bubbles: true }));
+      assert.equal(document.querySelector('#tally .tally__count').textContent, '1');
+      assert.equal(document.querySelector('#tally .tally__total').textContent, '₱59');
+    }
   }
 });

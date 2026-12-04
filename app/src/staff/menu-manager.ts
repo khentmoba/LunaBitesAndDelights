@@ -1,20 +1,41 @@
 import { menuSections, type MenuItem } from '../data/menu.ts';
 import { $, itemThumb, itemThumbAvif } from '../kiosk/dom.ts';
 import { callFn } from '../kiosk/firebase.ts';
-import { fetchMenuOverrides, type MenuOverridesMap } from '../kiosk/menu-overrides.ts';
+import {
+  customItemToMenuItem,
+  fetchMenuConfig,
+  type CustomMenuItem,
+  type CustomMenuItemsMap,
+  type MenuOverridesMap,
+} from '../kiosk/menu-overrides.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
 
-export type MenuFilterMode = 'all' | 'oos' | 'custom';
+export type MenuFilterMode = 'all' | 'added' | 'oos' | 'custom';
 
 export interface CatalogEntry {
   sectionId: string;
   sectionTitle: string;
   item: MenuItem;
+  isCustom?: boolean;
+  subGroupId?: string;
 }
 
 export const MAX_PESO = 50_000;
+export const MAX_IMAGE_DATA_URL_CHARS = 42_000;
+
+export const DRINK_SUBGROUP_OPTIONS: readonly { id: string; label: string }[] = [
+  { id: 'header_coolers', label: 'Coolers' },
+  { id: 'header_lemon', label: 'Lemon Series' },
+  { id: 'header_oreo', label: 'Oreo Craze' },
+  { id: 'header_milo', label: 'Milo Craze' },
+  { id: 'header_cream_float', label: 'Cream Float Craze' },
+  { id: 'header_coffee_foam', label: 'Coffee Foam' },
+];
+
+const DRINK_SUBGROUP_LABELS = new Map(DRINK_SUBGROUP_OPTIONS.map((o) => [o.id, o.label]));
+const SECTION_TITLES = new Map(menuSections.map((s) => [s.id, s.title]));
 
 /** Parses a peso text field into a validated whole-number price, or null if invalid. */
 export function parsePesoInput(raw: string): number | null {
@@ -36,14 +57,21 @@ export function hasPriceOverride(item: MenuItem, overrides: MenuOverridesMap): b
 export function countOverrideStats(
   entries: readonly CatalogEntry[],
   overrides: MenuOverridesMap,
-): { total: number; outOfStock: number; customPrice: number } {
+  customItems: CustomMenuItemsMap = {},
+): { total: number; added: number; outOfStock: number; customPrice: number } {
+  let added = 0;
   let outOfStock = 0;
   let customPrice = 0;
-  for (const { item } of entries) {
-    if (overrides[item.id]?.outOfStock) outOfStock++;
-    if (hasPriceOverride(item, overrides)) customPrice++;
+  for (const { item, isCustom } of entries) {
+    if (isCustom) {
+      added++;
+      if (customItems[item.id]?.outOfStock) outOfStock++;
+    } else {
+      if (overrides[item.id]?.outOfStock) outOfStock++;
+      if (hasPriceOverride(item, overrides)) customPrice++;
+    }
   }
-  return { total: entries.length, outOfStock, customPrice };
+  return { total: entries.length, added, outOfStock, customPrice };
 }
 
 export function filterMenuCatalog(
@@ -52,25 +80,49 @@ export function filterMenuCatalog(
   mode: MenuFilterMode,
   sectionId: string,
   query: string,
+  customItems: CustomMenuItemsMap = {},
 ): CatalogEntry[] {
   const q = query.trim().toLowerCase();
-  return entries.filter(({ sectionId: sid, sectionTitle, item }) => {
+  return entries.filter(({ sectionId: sid, sectionTitle, item, isCustom, subGroupId }) => {
     if (sectionId !== 'all' && sid !== sectionId) return false;
-    if (mode === 'oos' && !overrides[item.id]?.outOfStock) return false;
-    if (mode === 'custom' && !hasPriceOverride(item, overrides)) return false;
+    if (mode === 'added' && !isCustom) return false;
+    if (mode === 'oos') {
+      const isOos = isCustom ? Boolean(customItems[item.id]?.outOfStock) : Boolean(overrides[item.id]?.outOfStock);
+      if (!isOos) return false;
+    }
+    if (mode === 'custom' && (isCustom || !hasPriceOverride(item, overrides))) return false;
     if (q) {
-      const hay = `${item.name} ${item.description} ${sectionTitle}`.toLowerCase();
+      const subLabel = subGroupId ? (DRINK_SUBGROUP_LABELS.get(subGroupId) ?? '') : '';
+      const hay = `${item.name} ${item.description} ${sectionTitle} ${subLabel}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 }
 
-function allCatalogEntries(): CatalogEntry[] {
+export function buildCatalogEntries(customItems: CustomMenuItemsMap = {}): CatalogEntry[] {
   const out: CatalogEntry[] = [];
+  const customBySection = new Map<string, CustomMenuItem[]>();
+  const sortedCustom = Object.values(customItems).sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '') || a.name.localeCompare(b.name),
+  );
+  for (const c of sortedCustom) {
+    const list = customBySection.get(c.sectionId) ?? [];
+    list.push(c);
+    customBySection.set(c.sectionId, list);
+  }
   for (const sec of menuSections) {
     for (const item of sec.items) {
       if (!item.isHeader) out.push({ sectionId: sec.id, sectionTitle: sec.title, item });
+    }
+    for (const c of customBySection.get(sec.id) ?? []) {
+      out.push({
+        sectionId: sec.id,
+        sectionTitle: SECTION_TITLES.get(sec.id) ?? sec.title,
+        item: customItemToMenuItem(c),
+        isCustom: true,
+        ...(c.subGroupId ? { subGroupId: c.subGroupId } : {}),
+      });
     }
   }
   return out;
@@ -80,11 +132,77 @@ function isPricedVariantItem(item: MenuItem): boolean {
   return Boolean(item.variants?.length && !item.allowMultiSelect);
 }
 
-function renderItemCard(item: MenuItem, overrides: MenuOverridesMap, busy: boolean): string {
-  const ov = overrides[item.id];
-  const isOos = Boolean(ov?.outOfStock);
-  const priceEdited = hasPriceOverride(item, overrides);
+/** Center-crops and compresses an uploaded image file to a square WebP/JPEG data URL under 42 KB. */
+async function compressItemImage(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a JPG, PNG, or WebP photo.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read that image file.'));
+      el.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) throw new Error('Image dimensions could not be read.');
+    const side = Math.min(srcW, srcH);
+    const sx = Math.floor((srcW - side) / 2);
+    const sy = Math.floor((srcH - side) / 2);
+
+    const attempts: Array<{ size: number; mime: string; quality: number }> = [
+      { size: 360, mime: 'image/webp', quality: 0.78 },
+      { size: 360, mime: 'image/webp', quality: 0.64 },
+      { size: 320, mime: 'image/webp', quality: 0.52 },
+      { size: 280, mime: 'image/webp', quality: 0.44 },
+      { size: 320, mime: 'image/jpeg', quality: 0.72 },
+      { size: 280, mime: 'image/jpeg', quality: 0.58 },
+      { size: 240, mime: 'image/jpeg', quality: 0.48 },
+    ];
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image compression is not available in this browser.');
+
+    for (const { size, mime, quality } of attempts) {
+      canvas.width = size;
+      canvas.height = size;
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      const dataUrl = canvas.toDataURL(mime, quality);
+      if (
+        /^data:image\/(webp|jpeg|png);base64,/.test(dataUrl) &&
+        dataUrl.length <= MAX_IMAGE_DATA_URL_CHARS
+      ) {
+        return dataUrl;
+      }
+    }
+    throw new Error('That photo is too detailed to compress cleanly. Try a simpler photo.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function renderItemCard(
+  entry: CatalogEntry,
+  overrides: MenuOverridesMap,
+  customItems: CustomMenuItemsMap,
+  busy: boolean,
+  confirmingDelete: boolean,
+): string {
+  const { item, isCustom, subGroupId } = entry;
+  const ov = isCustom ? undefined : overrides[item.id];
+  const customObj = isCustom ? customItems[item.id] : undefined;
+  const isOos = isCustom ? Boolean(customObj?.outOfStock) : Boolean(ov?.outOfStock);
+  const priceEdited = !isCustom && hasPriceOverride(item, overrides);
   const tags: string[] = [];
+  if (isCustom) tags.push('<span class="smenu-pill smenu-pill--added">Custom</span>');
+  if (isCustom && subGroupId) {
+    const subLabel = DRINK_SUBGROUP_LABELS.get(subGroupId);
+    if (subLabel) tags.push(`<span class="smenu-pill smenu-pill--sub">${esc(subLabel)}</span>`);
+  }
   if (isOos) tags.push('<span class="smenu-pill smenu-pill--oos">Out of stock</span>');
   if (priceEdited) tags.push('<span class="smenu-pill smenu-pill--price">Custom price</span>');
 
@@ -120,16 +238,28 @@ function renderItemCard(item: MenuItem, overrides: MenuOverridesMap, busy: boole
     </div>`;
   }
 
+  const avif = itemThumbAvif(item.imageUrl);
+  const customActionsHtml = isCustom
+    ? `<div class="smenu-item__custom-actions">
+        <button type="button" class="smenu-btn smenu-btn--ghost" data-edit-custom="${esc(item.id)}" ${busy ? 'disabled' : ''}>Edit details</button>
+        <button type="button" class="smenu-btn smenu-btn--danger${confirmingDelete ? ' is-confirm' : ''}" data-delete-custom="${esc(item.id)}" ${busy ? 'disabled' : ''}>
+          ${icon('delete_outline_rounded')}
+          <span>${confirmingDelete ? 'Confirm delete' : 'Delete'}</span>
+        </button>
+      </div>`
+    : '';
+
   return `<article class="smenu-item${isOos ? ' is-oos' : ''}" data-menu-item="${esc(item.id)}">
     <div class="smenu-item__top">
       <div class="smenu-item__thumb">
         <picture>
-          <source srcset="${esc(itemThumbAvif(item.imageUrl))}" type="image/avif">
+          ${avif ? `<source srcset="${esc(avif)}" type="image/avif">` : ''}
           <img src="${esc(itemThumb(item.imageUrl))}" alt="" width="48" height="48" loading="lazy" decoding="async">
         </picture>
       </div>
       <div class="smenu-item__info">
         <h3 class="smenu-item__name">${esc(item.name)}</h3>
+        ${isCustom && item.description ? `<p class="smenu-item__desc">${esc(item.description)}</p>` : ''}
         ${tags.length ? `<div class="smenu-item__tags">${tags.join('')}</div>` : ''}
       </div>
       <button type="button" class="smenu-toggle" role="switch" aria-checked="${isOos ? 'false' : 'true'}" data-toggle-stock="${esc(item.id)}" ${busy ? 'disabled' : ''}>
@@ -138,12 +268,11 @@ function renderItemCard(item: MenuItem, overrides: MenuOverridesMap, busy: boole
       </button>
     </div>
     <div class="smenu-prices">${priceRowsHtml}</div>
+    ${customActionsHtml}
   </article>`;
 }
 
 export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null): () => void {
-  const entries = allCatalogEntries();
-  const byId = new Map(entries.map((e) => [e.item.id, e.item]));
   let disposed = false;
   let fetchSeq = 0;
   let loading = false;
@@ -152,7 +281,28 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let sectionFilter = 'all';
   let searchQuery = '';
   let overrides: MenuOverridesMap = {};
+  let customItems: CustomMenuItemsMap = {};
+  let entries: CatalogEntry[] = buildCatalogEntries();
+  let byId = new Map(entries.map((e) => [e.item.id, e]));
   const busyIds = new Set<string>();
+  let confirmDeleteId: string | null = null;
+
+  // Add / Edit item form state.
+  let formOpen = false;
+  let formSaving = false;
+  let formError: string | null = null;
+  let editingId: string | null = null;
+  let formName = '';
+  let formPrice = '';
+  let formSectionId = 'drinks';
+  let formSubGroupId = 'header_coolers';
+  let formDescription = '';
+  let formImageDataUrl = '';
+
+  function rebuildCatalog() {
+    entries = buildCatalogEntries(customItems);
+    byId = new Map(entries.map((e) => [e.item.id, e]));
+  }
 
   root.innerHTML = `<div class="smenu">
   <header class="appbar smenu__bar">
@@ -161,7 +311,11 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     <button type="button" class="icon-btn smenu__refresh" data-act="refresh" aria-label="Refresh menu overrides">${icon('refresh_rounded')}</button>
   </header>
   <main class="smenu__main">
-    <p class="smenu__intro">Mark items out of stock to hide them from the landing page and kiosk ordering, or adjust any price live.</p>
+    <div class="smenu__head-row">
+      <p class="smenu__intro">Add new dishes or drinks, mark items out of stock, or adjust prices live across the landing page and kiosk.</p>
+      <button type="button" class="smenu__add-btn" data-act="open-add">${icon('add_rounded')}<span>Add item</span></button>
+    </div>
+    <div data-menu-editor></div>
     <div class="smenu__controls">
       <div class="smenu__tabs" role="tablist" aria-label="Filter menu items" data-menu-tabs></div>
       <div class="smenu__search">
@@ -176,6 +330,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   </main>
 </div>`;
 
+  const editorEl = $<HTMLElement>('[data-menu-editor]', root);
   const tabsEl = $<HTMLElement>('[data-menu-tabs]', root);
   const catsEl = $<HTMLElement>('[data-menu-cats]', root);
   const bannerEl = $<HTMLElement>('[data-menu-banner]', root);
@@ -184,10 +339,109 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   const clearBtn = $<HTMLButtonElement>('[data-search-clear]', root);
   const refreshBtn = $<HTMLButtonElement>('[data-act="refresh"]', root);
 
+  function openAddForm() {
+    editingId = null;
+    formName = '';
+    formPrice = '';
+    formSectionId = sectionFilter !== 'all' ? sectionFilter : 'drinks';
+    formSubGroupId = 'header_coolers';
+    formDescription = '';
+    formImageDataUrl = '';
+    formError = null;
+    formOpen = true;
+    renderEditor();
+    editorEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    editorEl.querySelector<HTMLInputElement>('[data-field="name"]')?.focus();
+  }
+
+  function openEditForm(item: CustomMenuItem) {
+    editingId = item.id;
+    formName = item.name;
+    formPrice = String(item.price);
+    formSectionId = item.sectionId;
+    formSubGroupId = item.subGroupId || 'header_coolers';
+    formDescription = item.description || '';
+    formImageDataUrl = item.imageDataUrl || '';
+    formError = null;
+    formOpen = true;
+    renderEditor();
+    editorEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    editorEl.querySelector<HTMLInputElement>('[data-field="name"]')?.focus();
+  }
+
+  function closeForm() {
+    formOpen = false;
+    formError = null;
+    editingId = null;
+    renderEditor();
+  }
+
+  function renderEditor() {
+    if (!formOpen) {
+      editorEl.innerHTML = '';
+      return;
+    }
+    const isDrinks = formSectionId === 'drinks';
+    const previewSrc = formImageDataUrl || '/kiosk/images/luna_logo.webp';
+    editorEl.innerHTML = `<section class="smenu-form" aria-labelledby="smenu-form-title">
+      <div class="smenu-form__head">
+        <h2 class="smenu-form__title" id="smenu-form-title">${editingId ? 'Edit custom item' : 'Add new menu item'}</h2>
+        <button type="button" class="smenu-form__close" data-act="close-form" aria-label="Close form">${icon('close')}</button>
+      </div>
+      ${formError ? `<p class="smenu__banner" role="alert">${esc(formError)}</p>` : ''}
+      <form class="smenu-form__body" data-custom-form novalidate>
+        <div class="smenu-form__photo-row">
+          <div class="smenu-form__preview">
+            <img src="${esc(previewSrc)}" alt="Item photo preview" width="84" height="84">
+          </div>
+          <div class="smenu-form__photo-controls">
+            <label class="smenu-btn smenu-btn--ghost smenu-form__upload">
+              <span>${formImageDataUrl ? 'Change photo' : 'Upload photo'}</span>
+              <input type="file" accept="image/*" data-field="photo" ${formSaving ? 'disabled' : ''}>
+            </label>
+            ${formImageDataUrl ? `<button type="button" class="smenu-btn smenu-btn--ghost" data-act="clear-photo" ${formSaving ? 'disabled' : ''}>Remove</button>` : ''}
+            <p class="smenu-form__hint">Square crop &amp; compression happen automatically. Optional — defaults to the Luna logo.</p>
+          </div>
+        </div>
+        <div class="smenu-form__grid">
+          <label class="smenu-field">
+            <span class="smenu-field__label">Item name</span>
+            <input type="text" maxlength="80" placeholder="e.g. Iced Matcha Cooler" value="${esc(formName)}" data-field="name" required ${formSaving ? 'disabled' : ''}>
+          </label>
+          <label class="smenu-field">
+            <span class="smenu-field__label">Price (₱)</span>
+            <input type="text" inputmode="numeric" pattern="[0-9]*" placeholder="e.g. 59" value="${esc(formPrice)}" data-field="price" required ${formSaving ? 'disabled' : ''}>
+          </label>
+          <label class="smenu-field">
+            <span class="smenu-field__label">Category</span>
+            <select data-field="sectionId" ${formSaving ? 'disabled' : ''}>
+              ${menuSections.map((s) => `<option value="${esc(s.id)}"${s.id === formSectionId ? ' selected' : ''}>${esc(s.title)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="smenu-field" data-subgroup-wrap ${isDrinks ? '' : 'hidden'}>
+            <span class="smenu-field__label">Refreshment group</span>
+            <select data-field="subGroupId" ${formSaving ? 'disabled' : ''}>
+              ${DRINK_SUBGROUP_OPTIONS.map((o) => `<option value="${esc(o.id)}"${o.id === formSubGroupId ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="smenu-field smenu-field--full">
+            <span class="smenu-field__label">Short description (optional)</span>
+            <input type="text" maxlength="160" placeholder="e.g. Sweet matcha cooler served over crushed ice" value="${esc(formDescription)}" data-field="description" ${formSaving ? 'disabled' : ''}>
+          </label>
+        </div>
+        <div class="smenu-form__foot">
+          <button type="button" class="smenu-btn smenu-btn--ghost" data-act="close-form" ${formSaving ? 'disabled' : ''}>Cancel</button>
+          <button type="submit" class="smenu-btn" ${formSaving ? 'disabled' : ''}>${formSaving ? 'Saving...' : editingId ? 'Save changes' : 'Add to menu'}</button>
+        </div>
+      </form>
+    </section>`;
+  }
+
   function renderControls() {
-    const stats = countOverrideStats(entries, overrides);
+    const stats = countOverrideStats(entries, overrides, customItems);
     const tabs: { id: MenuFilterMode; label: string; count: number }[] = [
       { id: 'all', label: 'All items', count: stats.total },
+      { id: 'added', label: 'Added', count: stats.added },
       { id: 'oos', label: 'Out of stock', count: stats.outOfStock },
       { id: 'custom', label: 'Custom price', count: stats.customPrice },
     ];
@@ -208,29 +462,29 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   function renderList() {
     bannerEl.innerHTML = error ? `<p class="smenu__banner" role="alert">${esc(error)}</p>` : '';
-    const filtered = filterMenuCatalog(entries, overrides, mode, sectionFilter, searchQuery);
+    const filtered = filterMenuCatalog(entries, overrides, mode, sectionFilter, searchQuery, customItems);
     if (!filtered.length) {
       listEl.innerHTML = `<div class="smenu__empty">
         ${icon('menu_book_rounded')}
         <p class="smenu__empty-title">No matching menu items</p>
-        <p class="smenu__empty-sub">${mode === 'oos' ? 'Nothing is marked out of stock right now.' : mode === 'custom' ? 'All menu items are using their default prices.' : 'Try a different search term or section.'}</p>
+        <p class="smenu__empty-sub">${mode === 'added' ? 'No custom items added yet. Tap Add item above to create one.' : mode === 'oos' ? 'Nothing is marked out of stock right now.' : mode === 'custom' ? 'All built-in menu items are using their default prices.' : 'Try a different search term or section.'}</p>
       </div>`;
       return;
     }
-    const grouped = new Map<string, { title: string; items: MenuItem[] }>();
+    const grouped = new Map<string, { title: string; entries: CatalogEntry[] }>();
     for (const entry of filtered) {
       let group = grouped.get(entry.sectionId);
       if (!group) {
-        group = { title: entry.sectionTitle, items: [] };
+        group = { title: entry.sectionTitle, entries: [] };
         grouped.set(entry.sectionId, group);
       }
-      group.items.push(entry.item);
+      group.entries.push(entry);
     }
     listEl.innerHTML = [...grouped.values()]
       .map(
         (g) => `<section class="smenu__group">
           <h2 class="smenu__sec">${esc(g.title)}</h2>
-          <div class="smenu__list">${g.items.map((item) => renderItemCard(item, overrides, busyIds.has(item.id))).join('')}</div>
+          <div class="smenu__list">${g.entries.map((entry) => renderItemCard(entry, overrides, customItems, busyIds.has(entry.item.id), confirmDeleteId === entry.item.id)).join('')}</div>
         </section>`,
       )
       .join('');
@@ -248,9 +502,11 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     error = null;
     renderControls();
     try {
-      const loaded = await fetchMenuOverrides();
+      const loaded = await fetchMenuConfig();
       if (disposed || seq !== fetchSeq) return;
-      overrides = loaded;
+      overrides = loaded.items;
+      customItems = loaded.customItems;
+      rebuildCatalog();
     } catch (e) {
       if (disposed || seq !== fetchSeq) return;
       error = staffErrorMessage(e, 'Could not load menu overrides', 'Could not load live menu settings. Tap refresh to retry.');
@@ -270,13 +526,21 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     error = null;
     renderList();
     try {
-      const res = await callFn<{ success?: boolean; items?: MenuOverridesMap }>('updateMenuOverride', {
+      const res = await callFn<{
+        success?: boolean;
+        items?: MenuOverridesMap;
+        customItems?: CustomMenuItemsMap;
+      }>('updateMenuOverride', {
         itemId,
         ...payload,
       });
       if (disposed) return;
       if (res.success === true && res.items) {
         overrides = res.items;
+        if (res.customItems) {
+          customItems = res.customItems;
+          rebuildCatalog();
+        }
         snack(successMsg, { color: '#1E7A3C', seconds: 3 });
       } else {
         error = 'Could not save menu change. Please try again.';
@@ -296,6 +560,105 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     }
   }
 
+  async function submitCustomForm() {
+    if (formSaving || !getStaff()) return;
+    const name = formName.trim();
+    if (name.length < 2) {
+      formError = 'Enter an item name (at least 2 characters).';
+      renderEditor();
+      return;
+    }
+    const price = parsePesoInput(formPrice);
+    if (price === null) {
+      formError = `Enter a whole peso price between ₱1 and ₱${MAX_PESO}.`;
+      renderEditor();
+      return;
+    }
+    formSaving = true;
+    formError = null;
+    renderEditor();
+    try {
+      const payload: Record<string, unknown> = {
+        ...(editingId ? { id: editingId } : {}),
+        name,
+        price,
+        sectionId: formSectionId,
+        ...(formSectionId === 'drinks' ? { subGroupId: formSubGroupId } : {}),
+        description: formDescription.trim(),
+        imageDataUrl: formImageDataUrl || null,
+      };
+      const res = await callFn<{
+        success?: boolean;
+        item?: CustomMenuItem;
+        items?: MenuOverridesMap;
+        customItems?: CustomMenuItemsMap;
+      }>('saveCustomMenuItem', payload);
+      if (disposed) return;
+      if (res.success === true && res.customItems) {
+        if (res.items) overrides = res.items;
+        customItems = res.customItems;
+        rebuildCatalog();
+        const wasEdit = Boolean(editingId);
+        closeForm();
+        render();
+        snack(wasEdit ? `${name} updated` : `${name} added to live menu`, { color: '#1E7A3C', seconds: 3 });
+      } else {
+        formError = 'Could not save custom item. Please try again.';
+      }
+    } catch (e) {
+      if (disposed) return;
+      const fe = fnError(e);
+      if (fe && isAuthCode(fe.code)) {
+        void logout();
+        snack('Staff session expired. Please sign in again.', { color: '#B3261E', seconds: 4 });
+        return;
+      }
+      formError = staffErrorMessage(e, 'Could not save item', 'Could not save item. Please check the fields and try again.');
+    } finally {
+      formSaving = false;
+      if (!disposed) renderEditor();
+    }
+  }
+
+  async function deleteCustom(itemId: string) {
+    if (busyIds.has(itemId) || !getStaff()) return;
+    const existing = customItems[itemId];
+    if (!existing) return;
+    busyIds.add(itemId);
+    confirmDeleteId = null;
+    error = null;
+    renderList();
+    try {
+      const res = await callFn<{
+        success?: boolean;
+        items?: MenuOverridesMap;
+        customItems?: CustomMenuItemsMap;
+      }>('deleteCustomMenuItem', { itemId });
+      if (disposed) return;
+      if (res.success === true && res.customItems) {
+        if (res.items) overrides = res.items;
+        customItems = res.customItems;
+        if (editingId === itemId) closeForm();
+        rebuildCatalog();
+        snack(`${existing.name} removed from menu`, { color: '#1E7A3C', seconds: 3 });
+      } else {
+        error = 'Could not delete custom item. Please try again.';
+      }
+    } catch (e) {
+      if (disposed) return;
+      const fe = fnError(e);
+      if (fe && isAuthCode(fe.code)) {
+        void logout();
+        snack('Staff session expired. Please sign in again.', { color: '#B3261E', seconds: 4 });
+        return;
+      }
+      error = staffErrorMessage(e, 'Could not delete item', 'Could not delete item. Please try again.');
+    } finally {
+      busyIds.delete(itemId);
+      if (!disposed) render();
+    }
+  }
+
   function updatePriceRowButton(row: HTMLElement) {
     const input = row.querySelector<HTMLInputElement>('[data-price-input]');
     const btn = row.querySelector<HTMLButtonElement>('[data-save-price]');
@@ -309,7 +672,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     const itemId = row.dataset.itemId ?? '';
     const variant = row.dataset.variant;
     const input = row.querySelector<HTMLInputElement>('[data-price-input]');
-    const item = byId.get(itemId);
+    const item = byId.get(itemId)?.item;
     if (!item || !input) return;
     const parsed = parsePesoInput(input.value);
     if (parsed === null) {
@@ -347,9 +710,58 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   }, { signal });
 
   root.addEventListener('input', (ev) => {
-    const input = (ev.target as HTMLElement).closest<HTMLInputElement>('[data-price-input]');
+    const target = ev.target as HTMLElement;
+    const field = target.closest<HTMLInputElement | HTMLSelectElement>('[data-field]');
+    if (field) {
+      const key = field.dataset.field;
+      if (key === 'name') formName = field.value;
+      else if (key === 'price') formPrice = field.value;
+      else if (key === 'description') formDescription = field.value;
+      return;
+    }
+    const input = target.closest<HTMLInputElement>('[data-price-input]');
     const row = input?.closest<HTMLElement>('[data-price-row]');
     if (row) updatePriceRowButton(row);
+  }, { signal });
+
+  root.addEventListener('change', (ev) => {
+    const target = ev.target as HTMLElement;
+    const field = target.closest<HTMLInputElement | HTMLSelectElement>('[data-field]');
+    if (!field) return;
+    const key = field.dataset.field;
+    if (key === 'sectionId') {
+      formSectionId = field.value;
+      const wrap = editorEl.querySelector<HTMLElement>('[data-subgroup-wrap]');
+      if (wrap) wrap.hidden = formSectionId !== 'drinks';
+      return;
+    }
+    if (key === 'subGroupId') {
+      formSubGroupId = field.value;
+      return;
+    }
+    if (key === 'photo' && field instanceof HTMLInputElement) {
+      const file = field.files?.[0];
+      if (!file) return;
+      formError = null;
+      void compressItemImage(file)
+        .then((dataUrl) => {
+          if (disposed) return;
+          formImageDataUrl = dataUrl;
+          renderEditor();
+        })
+        .catch((err) => {
+          if (disposed) return;
+          formError = err instanceof Error ? err.message : 'Could not process that photo.';
+          renderEditor();
+        });
+    }
+  }, { signal });
+
+  root.addEventListener('submit', (ev) => {
+    const form = (ev.target as HTMLElement).closest('form[data-custom-form]');
+    if (!form) return;
+    ev.preventDefault();
+    void submitCustomForm();
   }, { signal });
 
   root.addEventListener('keydown', (ev) => {
@@ -368,7 +780,36 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     if (actBtn) {
       if (actBtn.dataset.act === 'back') go('/staff/dashboard');
       else if (actBtn.dataset.act === 'refresh') void loadOverrides();
+      else if (actBtn.dataset.act === 'open-add') openAddForm();
+      else if (actBtn.dataset.act === 'close-form') closeForm();
+      else if (actBtn.dataset.act === 'clear-photo') {
+        formImageDataUrl = '';
+        renderEditor();
+      }
       return;
+    }
+    const editBtn = target.closest<HTMLElement>('[data-edit-custom]');
+    if (editBtn) {
+      const id = editBtn.dataset.editCustom ?? '';
+      const existing = customItems[id];
+      if (existing) openEditForm(existing);
+      return;
+    }
+    const delBtn = target.closest<HTMLElement>('[data-delete-custom]');
+    if (delBtn) {
+      const id = delBtn.dataset.deleteCustom ?? '';
+      if (!id) return;
+      if (confirmDeleteId === id) {
+        void deleteCustom(id);
+      } else {
+        confirmDeleteId = id;
+        renderList();
+      }
+      return;
+    }
+    if (confirmDeleteId) {
+      confirmDeleteId = null;
+      renderList();
     }
     const filterBtn = target.closest<HTMLElement>('[data-filter]');
     if (filterBtn) {
@@ -385,13 +826,16 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     const stockBtn = target.closest<HTMLElement>('[data-toggle-stock]');
     if (stockBtn) {
       const itemId = stockBtn.dataset.toggleStock ?? '';
-      const item = byId.get(itemId);
-      if (!item) return;
-      const nextOos = !overrides[itemId]?.outOfStock;
+      const entry = byId.get(itemId);
+      if (!entry) return;
+      const currentOos = entry.isCustom
+        ? Boolean(customItems[itemId]?.outOfStock)
+        : Boolean(overrides[itemId]?.outOfStock);
+      const nextOos = !currentOos;
       void saveMutation(
         itemId,
         { outOfStock: nextOos },
-        nextOos ? `${item.name} marked out of stock` : `${item.name} back in stock`,
+        nextOos ? `${entry.item.name} marked out of stock` : `${entry.item.name} back in stock`,
       );
       return;
     }
@@ -407,7 +851,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       if (!row) return;
       const itemId = row.dataset.itemId ?? '';
       const variant = row.dataset.variant;
-      const item = byId.get(itemId);
+      const item = byId.get(itemId)?.item;
       if (!item) return;
       if (variant) {
         void saveMutation(itemId, { variantPrices: { [variant]: null } }, `${item.name} (${variant}) reset to default price`);

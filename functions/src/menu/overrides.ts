@@ -1,11 +1,42 @@
+import { randomBytes } from 'node:crypto';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { cleanStr, requireStaff } from '../util/security';
+import { cleanStr, optStr, requireStaff } from '../util/security';
 
 export const MENU_OVERRIDES_COLLECTION = 'config';
 export const MENU_OVERRIDES_DOC = 'menuOverrides';
 export const MAX_MENU_PRICE = 50_000;
+export const MAX_CUSTOM_ITEMS = 20;
+export const MAX_IMAGE_DATA_URL_CHARS = 45_000;
+export const MAX_CUSTOM_ITEMS_BYTES = 900_000;
+
+export const MENU_SECTION_IDS = [
+  'sulit_meals',
+  'chicken_poppers',
+  'shawarma',
+  'fries',
+  'combos',
+  'extras',
+  'drinks',
+  'burger_hotdog_combined',
+] as const;
+export type MenuSectionId = (typeof MENU_SECTION_IDS)[number];
+
+export const DRINK_SUBGROUP_IDS = [
+  'header_coolers',
+  'header_lemon',
+  'header_oreo',
+  'header_milo',
+  'header_cream_float',
+  'header_coffee_foam',
+] as const;
+export type DrinkSubGroupId = (typeof DRINK_SUBGROUP_IDS)[number];
+
+const MENU_SECTION_SET = new Set<string>(MENU_SECTION_IDS);
+const DRINK_SUBGROUP_SET = new Set<string>(DRINK_SUBGROUP_IDS);
+const CUSTOM_ITEM_ID_RE = /^custom_[a-z0-9_]{4,40}$/;
+const IMAGE_DATA_URL_RE = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/]+=*$/;
 
 export interface MenuCatalogEntry {
   name: string;
@@ -20,6 +51,26 @@ export interface MenuItemOverride {
 }
 
 export type MenuOverridesMap = Record<string, MenuItemOverride>;
+
+export interface CustomMenuItem {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  sectionId: MenuSectionId;
+  subGroupId?: DrinkSubGroupId;
+  imageDataUrl?: string;
+  outOfStock?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CustomMenuItemsMap = Record<string, CustomMenuItem>;
+
+export interface MenuConfigState {
+  items: MenuOverridesMap;
+  customItems: CustomMenuItemsMap;
+}
 
 /**
  * Canonical item-id -> name & default price catalog for server-side override
@@ -105,6 +156,65 @@ export const MENU_ITEM_CATALOG: Record<string, MenuCatalogEntry> = {
 
 function isValidPrice(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_MENU_PRICE;
+}
+
+function isValidImageDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_IMAGE_DATA_URL_CHARS &&
+    IMAGE_DATA_URL_RE.test(value)
+  );
+}
+
+/** Sanitizes a raw Firestore `customItems` map into validated custom menu items. */
+export function normalizeCustomMenuItems(raw: unknown): CustomMenuItemsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: CustomMenuItemsMap = {};
+  for (const [itemId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!CUSTOM_ITEM_ID_RE.test(itemId)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const obj = value as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const sectionId = typeof obj.sectionId === 'string' ? obj.sectionId : '';
+    if (name.length < 2 || name.length > 80) continue;
+    if (!MENU_SECTION_SET.has(sectionId)) continue;
+    if (!isValidPrice(obj.price)) continue;
+
+    const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 160) : '';
+    const clean: CustomMenuItem = {
+      id: itemId,
+      name,
+      description,
+      price: obj.price,
+      sectionId: sectionId as MenuSectionId,
+      createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : '',
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+    };
+    if (sectionId === 'drinks') {
+      const sg = typeof obj.subGroupId === 'string' && DRINK_SUBGROUP_SET.has(obj.subGroupId)
+        ? (obj.subGroupId as DrinkSubGroupId)
+        : 'header_coolers';
+      clean.subGroupId = sg;
+    }
+    if (isValidImageDataUrl(obj.imageDataUrl)) {
+      clean.imageDataUrl = obj.imageDataUrl;
+    }
+    if (obj.outOfStock === true) {
+      clean.outOfStock = true;
+    }
+    out[itemId] = clean;
+  }
+  return out;
+}
+
+/** Indexes custom menu items by canonical item name for order pricing and validation. */
+export function buildCustomItemsByName(customItems: CustomMenuItemsMap): Record<string, CustomMenuItem> {
+  const byName: Record<string, CustomMenuItem> = {};
+  for (const item of Object.values(customItems)) {
+    byName[item.name] = item;
+  }
+  return byName;
 }
 
 /** Sanitizes a raw Firestore `items` map into a clean, catalog-bounded override map. */
@@ -243,11 +353,152 @@ export function applyMenuOverrideMutation(
   return { itemId, nextItems };
 }
 
+/** Applies a validated staff mutation to create or update a custom menu item. */
+export function applySaveCustomMenuItem(
+  current: CustomMenuItemsMap,
+  rawInput: unknown,
+  nowIso: string,
+): { item: CustomMenuItem; nextCustomItems: CustomMenuItemsMap } {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    throw new HttpsError('invalid-argument', 'Invalid custom menu item payload');
+  }
+  const d = rawInput as Record<string, unknown>;
+  const rawId = typeof d.id === 'string' ? d.id.trim() : '';
+  let itemId = rawId;
+  let existing: CustomMenuItem | undefined;
+
+  if (itemId) {
+    if (!CUSTOM_ITEM_ID_RE.test(itemId)) {
+      throw new HttpsError('invalid-argument', 'Invalid custom item ID');
+    }
+    existing = current[itemId];
+    if (!existing) {
+      throw new HttpsError('not-found', `Custom menu item not found: ${itemId}`);
+    }
+  } else {
+    if (Object.keys(current).length >= MAX_CUSTOM_ITEMS) {
+      throw new HttpsError('resource-exhausted', `Maximum of ${MAX_CUSTOM_ITEMS} custom menu items reached`);
+    }
+    itemId = `custom_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+  }
+
+  const name = cleanStr(d.name, 80, 'name');
+  if (name.length < 2) {
+    throw new HttpsError('invalid-argument', 'Item name must be at least 2 characters');
+  }
+  const lowerName = name.toLowerCase();
+  for (const entry of Object.values(MENU_ITEM_CATALOG)) {
+    if (entry.name.toLowerCase() === lowerName) {
+      throw new HttpsError('already-exists', `"${entry.name}" is already on the built-in menu`);
+    }
+  }
+  for (const [otherId, other] of Object.entries(current)) {
+    if (otherId !== itemId && other.name.toLowerCase() === lowerName) {
+      throw new HttpsError('already-exists', `Another custom item named "${other.name}" already exists`);
+    }
+  }
+
+  const price = Number(d.price);
+  if (!isValidPrice(price)) {
+    throw new HttpsError('invalid-argument', `Price must be a whole peso amount between 1 and ${MAX_MENU_PRICE}`);
+  }
+
+  const sectionId = cleanStr(d.sectionId, 40, 'sectionId');
+  if (!MENU_SECTION_SET.has(sectionId)) {
+    throw new HttpsError('invalid-argument', `Unknown menu section: ${sectionId}`);
+  }
+
+  let subGroupId: DrinkSubGroupId | undefined;
+  if (sectionId === 'drinks') {
+    const rawSub = optStr(d.subGroupId, 40);
+    if (!rawSub) {
+      subGroupId = 'header_coolers';
+    } else if (DRINK_SUBGROUP_SET.has(rawSub)) {
+      subGroupId = rawSub as DrinkSubGroupId;
+    } else {
+      throw new HttpsError('invalid-argument', `Unknown refreshment group: ${rawSub}`);
+    }
+  }
+
+  const description = optStr(d.description, 160);
+
+  let imageDataUrl = existing?.imageDataUrl;
+  if (Object.prototype.hasOwnProperty.call(d, 'imageDataUrl')) {
+    if (d.imageDataUrl === null || d.imageDataUrl === '') {
+      imageDataUrl = undefined;
+    } else if (isValidImageDataUrl(d.imageDataUrl)) {
+      imageDataUrl = d.imageDataUrl;
+    } else {
+      throw new HttpsError(
+        'invalid-argument',
+        'Photo must be a compressed WebP, JPEG, or PNG image under 33 KB',
+      );
+    }
+  }
+
+  let outOfStock = existing?.outOfStock ?? false;
+  if (Object.prototype.hasOwnProperty.call(d, 'outOfStock')) {
+    if (typeof d.outOfStock !== 'boolean') {
+      throw new HttpsError('invalid-argument', 'outOfStock must be a boolean');
+    }
+    outOfStock = d.outOfStock;
+  }
+
+  const item: CustomMenuItem = {
+    id: itemId,
+    name,
+    description,
+    price,
+    sectionId: sectionId as MenuSectionId,
+    ...(subGroupId ? { subGroupId } : {}),
+    ...(imageDataUrl ? { imageDataUrl } : {}),
+    ...(outOfStock ? { outOfStock: true } : {}),
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  const nextCustomItems: CustomMenuItemsMap = { ...current, [itemId]: item };
+  if (Buffer.byteLength(JSON.stringify(nextCustomItems), 'utf8') > MAX_CUSTOM_ITEMS_BYTES) {
+    throw new HttpsError(
+      'resource-exhausted',
+      'Custom menu storage limit reached. Try removing an unused custom item or using smaller photos.',
+    );
+  }
+  return { item, nextCustomItems };
+}
+
+/** Removes a custom menu item by ID. */
+export function applyDeleteCustomMenuItem(
+  current: CustomMenuItemsMap,
+  rawInput: unknown,
+): { itemId: string; nextCustomItems: CustomMenuItemsMap } {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    throw new HttpsError('invalid-argument', 'Invalid delete payload');
+  }
+  const d = rawInput as Record<string, unknown>;
+  const itemId = cleanStr(d.itemId, 64, 'itemId');
+  if (!CUSTOM_ITEM_ID_RE.test(itemId) || !Object.prototype.hasOwnProperty.call(current, itemId)) {
+    throw new HttpsError('not-found', `Custom menu item not found: ${itemId}`);
+  }
+  const nextCustomItems: CustomMenuItemsMap = { ...current };
+  delete nextCustomItems[itemId];
+  return { itemId, nextCustomItems };
+}
+
+/** Loads live menu overrides and custom items from Firestore (`config/menuOverrides`). */
+export async function loadMenuConfig(db = getFirestore()): Promise<MenuConfigState> {
+  const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
+  if (!snap.exists) return { items: {}, customItems: {} };
+  const data = snap.data();
+  return {
+    items: normalizeMenuOverrides(data?.items),
+    customItems: normalizeCustomMenuItems(data?.customItems),
+  };
+}
+
 /** Loads current live menu overrides directly from Firestore (`config/menuOverrides`). */
 export async function loadMenuOverrides(db = getFirestore()): Promise<MenuOverridesMap> {
-  const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
-  if (!snap.exists) return {};
-  return normalizeMenuOverrides(snap.data()?.items);
+  return (await loadMenuConfig(db)).items;
 }
 
 /** Staff/admin callable to toggle out-of-stock or update live item/variant prices. */
@@ -259,14 +510,64 @@ export const updateMenuOverride = onCall(async (request) => {
 
   const result = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
-    const current = snap.exists ? normalizeMenuOverrides(snap.data()?.items) : {};
-    const { itemId, nextItems } = applyMenuOverrideMutation(current, request.data);
+    const data = snap.exists ? snap.data() : undefined;
+    const currentItems = normalizeMenuOverrides(data?.items);
+    const currentCustom = normalizeCustomMenuItems(data?.customItems);
+    const d = (request.data && typeof request.data === 'object' && !Array.isArray(request.data))
+      ? (request.data as Record<string, unknown>)
+      : null;
+    const rawItemId = typeof d?.itemId === 'string' ? d.itemId.trim() : '';
+
+    if (rawItemId && Object.prototype.hasOwnProperty.call(currentCustom, rawItemId)) {
+      const existing = currentCustom[rawItemId];
+      let touched = false;
+      let outOfStock = existing.outOfStock ?? false;
+      let price = existing.price;
+      if (Object.prototype.hasOwnProperty.call(d!, 'outOfStock')) {
+        if (typeof d!.outOfStock !== 'boolean') {
+          throw new HttpsError('invalid-argument', 'outOfStock must be a boolean');
+        }
+        outOfStock = d!.outOfStock;
+        touched = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(d!, 'price')) {
+        const parsed = Number(d!.price);
+        if (!isValidPrice(parsed)) {
+          throw new HttpsError('invalid-argument', `Price must be a whole peso amount between 1 and ${MAX_MENU_PRICE}`);
+        }
+        price = parsed;
+        touched = true;
+      }
+      if (!touched) {
+        throw new HttpsError('invalid-argument', 'No override changes provided');
+      }
+      const nextCustom: CustomMenuItemsMap = {
+        ...currentCustom,
+        [rawItemId]: {
+          ...existing,
+          price,
+          updatedAt,
+          ...(outOfStock ? { outOfStock: true } : { outOfStock: undefined }),
+        },
+      };
+      if (!outOfStock) delete nextCustom[rawItemId].outOfStock;
+      tx.set(ref, {
+        items: currentItems,
+        customItems: nextCustom,
+        updatedAt,
+        updatedBy,
+      });
+      return { itemId: rawItemId, items: currentItems, customItems: nextCustom };
+    }
+
+    const { itemId, nextItems } = applyMenuOverrideMutation(currentItems, request.data);
     tx.set(ref, {
       items: nextItems,
+      customItems: currentCustom,
       updatedAt,
       updatedBy,
     });
-    return { itemId, items: nextItems };
+    return { itemId, items: nextItems, customItems: currentCustom };
   });
 
   logger.info(`Menu override updated for ${result.itemId} by ${updatedBy}`);
@@ -274,6 +575,73 @@ export const updateMenuOverride = onCall(async (request) => {
     success: true,
     itemId: result.itemId,
     items: result.items,
+    customItems: result.customItems,
+    updatedAt,
+    updatedBy,
+  };
+});
+
+/** Staff/admin callable to create or edit a live custom menu item. */
+export const saveCustomMenuItem = onCall(async (request) => {
+  const updatedBy = requireStaff(request);
+  const db = getFirestore();
+  const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
+  const updatedAt = new Date().toISOString();
+
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : undefined;
+    const currentItems = normalizeMenuOverrides(data?.items);
+    const currentCustom = normalizeCustomMenuItems(data?.customItems);
+    const { item, nextCustomItems } = applySaveCustomMenuItem(currentCustom, request.data, updatedAt);
+    tx.set(ref, {
+      items: currentItems,
+      customItems: nextCustomItems,
+      updatedAt,
+      updatedBy,
+    });
+    return { item, items: currentItems, customItems: nextCustomItems };
+  });
+
+  logger.info(`Custom menu item saved (${result.item.id}: ${result.item.name}) by ${updatedBy}`);
+  return {
+    success: true,
+    item: result.item,
+    items: result.items,
+    customItems: result.customItems,
+    updatedAt,
+    updatedBy,
+  };
+});
+
+/** Staff/admin callable to delete a live custom menu item. */
+export const deleteCustomMenuItem = onCall(async (request) => {
+  const updatedBy = requireStaff(request);
+  const db = getFirestore();
+  const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
+  const updatedAt = new Date().toISOString();
+
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : undefined;
+    const currentItems = normalizeMenuOverrides(data?.items);
+    const currentCustom = normalizeCustomMenuItems(data?.customItems);
+    const { itemId, nextCustomItems } = applyDeleteCustomMenuItem(currentCustom, request.data);
+    tx.set(ref, {
+      items: currentItems,
+      customItems: nextCustomItems,
+      updatedAt,
+      updatedBy,
+    });
+    return { itemId, items: currentItems, customItems: nextCustomItems };
+  });
+
+  logger.info(`Custom menu item deleted (${result.itemId}) by ${updatedBy}`);
+  return {
+    success: true,
+    itemId: result.itemId,
+    items: result.items,
+    customItems: result.customItems,
     updatedAt,
     updatedBy,
   };
