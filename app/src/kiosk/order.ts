@@ -2,6 +2,7 @@
 // formatting and placing the order. Everything above placeOrder is pure so
 // Node tests can run it without a browser.
 import type { CartItem } from './cart';
+import { normalizeFeeList, type OrderFee } from './fees.ts';
 
 export type OrderType = 'Pickup' | 'Delivery' | 'Walk-In' | 'Others';
 export type PaymentMethod = 'Cash' | 'GCash';
@@ -190,6 +191,8 @@ export interface Order {
   paymentMethod: PaymentMethod;
   paymentStatus: string;
   status: string;
+  /** Staff-only manual charges (delivery fee, lunch box, packaging). */
+  fees?: OrderFee[];
 }
 
 export const orderItems = (items: readonly CartItem[]): OrderItem[] =>
@@ -228,7 +231,7 @@ export function newIdempotencyKey(): string {
 export async function placeOrder(
   order: Order,
   idempotencyKey?: string,
-): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; totalAmount?: number; items?: OrderItem[]; errorCode?: string }> {
+): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string }> {
   const { callFn } = await import('./firebase');
   try {
     const res = await callFn<{
@@ -237,6 +240,7 @@ export async function placeOrder(
       orderId?: string;
       totalAmount?: number;
       items?: OrderItem[];
+      fees?: OrderFee[];
     }>('placeOrder', {
       orderId: order.orderId,
       items: order.items,
@@ -248,6 +252,7 @@ export async function placeOrder(
       lng: order.lng,
       totalDistance: order.totalDistance,
       paymentMethod: order.paymentMethod,
+      ...(order.fees?.length ? { fees: order.fees } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
     });
     if (res.success === true && typeof res.docId === 'string' && res.docId) {
@@ -259,6 +264,7 @@ export async function placeOrder(
           ? res.totalAmount
           : order.totalAmount,
         ...(Array.isArray(res.items) && res.items.length > 0 ? { items: res.items } : {}),
+        ...(Array.isArray(res.fees) ? { fees: normalizeFeeList(res.fees) } : {}),
       };
     }
     return { docId: null, telegramSent: false };

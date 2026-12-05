@@ -147,6 +147,10 @@ async function main() {
     writeFileSync(tmpConfig, `${JSON.stringify(config, null, 2)}\n`);
     finalArgs = injectConfigArg(restArgs, tmpConfig);
     env.FUNCTIONS_EMULATOR_HOST = `127.0.0.1:${ports.functions}`;
+    // Emulator-backed e2e servers rewrite the built app's baked-in ports with these.
+    env.LUNA_EMULATOR_AUTH_PORT = String(ports.auth);
+    env.LUNA_EMULATOR_FIRESTORE_PORT = String(ports.firestore);
+    env.LUNA_EMULATOR_FUNCTIONS_PORT = String(ports.functions);
     process.once('SIGINT', cleanup);
     process.once('SIGTERM', cleanup);
   }

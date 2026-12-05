@@ -260,10 +260,25 @@ test('projectOrder projects KDS fields and sums item quantities from quantity or
     ],
     itemsCount: 5,
     total: 258,
+    fees: [],
+    feesTotal: 0,
     type: 'Delivery',
     status: 'Preparing',
     timestamp: '2026-11-16T04:00:00.000Z',
   });
+});
+
+test('projectOrder carries the manual fees staff added and drops malformed lines', () => {
+  const { projectOrder } = require('../lib/orders/kds');
+  const base = { orderId: 'LU-1', status: 'Pending', paymentMethod: 'Cash', totalAmount: 235 };
+  const projected = projectOrder('doc_2', {
+    ...base,
+    fees: [{ label: 'Delivery fee', amount: 50 }, { label: '', amount: 10 }, { label: 'Zero', amount: 0 }, null],
+    feesTotal: 50,
+  });
+  assert.deepStrictEqual(projected.fees, [{ label: 'Delivery fee', amount: 50 }]);
+  assert.strictEqual(projected.feesTotal, 50);
+  assert.strictEqual(projected.total, 235);
 });
 
 test('fetchSessionPayments sends Basic auth and handles non-OK responses', async () => {

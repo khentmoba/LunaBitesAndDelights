@@ -12,6 +12,7 @@ import {
   MAX_MENU_PRICE,
 } from '../menu/overrides';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
+import { feesTotalOf, normalizeFees, normalizeStoredFees } from './fees';
 import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
 
 export { idempotentOrderDocId } from './idempotency';
@@ -75,6 +76,7 @@ export function orderPayloadFingerprint(input: {
   lat?: number | null;
   lng?: number | null;
   items: Array<{ name: string; variant: string; price: number; quantity: number }>;
+  fees?: Array<{ label: string; amount: number }>;
 }): string {
   const canonical = JSON.stringify({
     entryType: input.entryType ?? 'Kiosk',
@@ -86,6 +88,7 @@ export function orderPayloadFingerprint(input: {
     lat: input.lat ?? null,
     lng: input.lng ?? null,
     items: input.items.map((i) => [i.name, i.variant, i.price, i.quantity]),
+    fees: (input.fees ?? []).map((f) => [f.label, f.amount]),
   });
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
@@ -183,6 +186,9 @@ export const placeOrder = onCall(async (request) => {
 
   const rawIdempotencyKey = parseIdempotencyKey(d.idempotencyKey);
 
+  // Only staff ring up manual charges; a kiosk shopper's fees are always empty.
+  const fees = isStaff ? normalizeFees(d.fees) : [];
+
   const db = getFirestore();
   const customerAddressForHash = type === 'Delivery' ? customerAddress : type;
   const latForHash = type === 'Delivery' ? lat : null;
@@ -207,6 +213,7 @@ export const placeOrder = onCall(async (request) => {
           lat: latForHash,
           lng: lngForHash,
           items: candidateItems,
+          fees,
         };
         const currentHash = orderPayloadFingerprint(fpInput);
         const legacyHash = legacyOrderPayloadFingerprint(fpInput);
@@ -220,6 +227,7 @@ export const placeOrder = onCall(async (request) => {
           orderId: String(existing.orderId || ''),
           totalAmount: Number(existing.totalAmount ?? 0),
           items: Array.isArray(existing.items) ? existing.items : candidateItems,
+          fees: normalizeStoredFees(existing.fees),
         };
       }
     }
@@ -228,12 +236,14 @@ export const placeOrder = onCall(async (request) => {
   const menuConfig = await loadMenuConfig(db);
   const overridesByName = buildOverridesByName(menuConfig.items);
   const customItemsByName = buildCustomItemsByName(menuConfig.customItems);
-  const { items, total: totalAmount } = validateAndPriceItems(d.items, {
+  const { items, total: itemsTotal } = validateAndPriceItems(d.items, {
     overridesByName,
     customItemsByName,
     customItemsById: menuConfig.customItems,
     rejectOutOfStock: true,
   });
+  const feesTotal = feesTotalOf(fees);
+  const totalAmount = itemsTotal + feesTotal;
 
   const nowTs = Timestamp.now();
   const payload = {
@@ -241,6 +251,8 @@ export const placeOrder = onCall(async (request) => {
     items,
     itemsCount: items.reduce((sum, item) => sum + item.quantity, 0),
     totalAmount,
+    fees,
+    feesTotal,
     timestamp: nowTs,
     dateLabel: phtDateLabel(),
     type,
@@ -272,6 +284,7 @@ export const placeOrder = onCall(async (request) => {
       lat: payload.lat,
       lng: payload.lng,
       items,
+      fees,
     };
     const idempotencyHash = orderPayloadFingerprint(fingerprintInput);
     const legacyHash = legacyOrderPayloadFingerprint(fingerprintInput);
@@ -289,13 +302,14 @@ export const placeOrder = onCall(async (request) => {
           orderId: String(existing.orderId || orderId),
           totalAmount: Number(existing.totalAmount ?? totalAmount),
           items: Array.isArray(existing.items) ? existing.items : items,
+          fees: normalizeStoredFees(existing.fees),
         };
       }
       tx.set(ref, { ...payload, idempotencyHash });
       if (visibleInKds) {
         tx.set(mirrorRef, buildKdsMirrorWrite(ref.id, payload, nowTs.toMillis()));
       }
-      return { deduplicated: false, orderId, totalAmount, items };
+      return { deduplicated: false, orderId, totalAmount, items, fees };
     });
     if (outcome.deduplicated) {
       logger.info(`Order ${outcome.orderId} (${ref.id}) deduplicated via idempotencyKey`);
@@ -305,10 +319,11 @@ export const placeOrder = onCall(async (request) => {
         orderId: outcome.orderId,
         totalAmount: outcome.totalAmount,
         items: outcome.items,
+        fees: outcome.fees,
       };
     }
     logger.info(`Order ${orderId} (${ref.id}) placed via callable [${entryType}/${type}/${paymentMethod}]`);
-    return { success: true, docId: ref.id, orderId, totalAmount, items };
+    return { success: true, docId: ref.id, orderId, totalAmount, items, fees };
   }
 
   const ref = db.collection('orders').doc();
@@ -322,5 +337,5 @@ export const placeOrder = onCall(async (request) => {
   }
 
   logger.info(`Order ${orderId} (${ref.id}) placed via callable [${entryType}/${type}/${paymentMethod}]`);
-  return { success: true, docId: ref.id, orderId, totalAmount, items };
+  return { success: true, docId: ref.id, orderId, totalAmount, items, fees };
 });

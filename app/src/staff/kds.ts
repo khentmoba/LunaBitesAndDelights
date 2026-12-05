@@ -2,6 +2,8 @@
 // from the kds_orders mirror in real time, with one getActiveOrders call on
 // open; if the listener fails the board polls every 10 s instead.
 import { cart } from '../kiosk/cart.ts';
+import { openFeeSheet } from '../kiosk/fee-sheet.ts';
+import { peso, sameFeeList, type OrderFee } from '../kiosk/fees.ts';
 import { callFn, firebaseDb } from '../kiosk/firebase.ts';
 import { glyph, type IconName } from '../kiosk/icons.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
@@ -10,10 +12,13 @@ import {
   KDS_LOOKBACK_MS,
   dispatchNote,
   elapsedColor,
+  feesOf,
+  feesTotalOf,
   filterOrders,
   formatElapsed,
   isClosedKdsStatus,
   isDelayed,
+  itemsTotalOf,
   kdsOrderFromDoc,
   kdsSnapshotSignature,
   kdsTabTitle,
@@ -459,6 +464,57 @@ ${staffNav('kds', getStaff())}
     }
   }
 
+  /** Opens the fee sheet for one order and saves what staff leave in it. */
+  async function editFees(o: KdsOrder) {
+    const orderId = String(o.id ?? '');
+    if (!orderId || disposed || authHalted || updating.has(orderId)) return;
+    const current = feesOf(o);
+    const next = await openFeeSheet({
+      fees: current,
+      baseTotal: itemsTotalOf(o),
+      subtitle: `#${String(o.orderNumber ?? orderId)} · ${(o.customerName ?? 'Customer').trim()}`,
+    });
+    if (!next || disposed) return;
+    if (sameFeeList(next, current)) return;
+    await saveFees(orderId, next);
+  }
+
+  async function saveFees(orderId: string, fees: OrderFee[]) {
+    if (disposed || authHalted || updating.has(orderId)) return;
+    updating.add(orderId);
+    renderBoard();
+    try {
+      const data = await callFn<{ success?: boolean; message?: string; changed?: boolean; totalAmount?: number }>('updateOrderFees', {
+        orderId,
+        fees: fees.map((f) => ({ label: f.label, amount: f.amount })),
+      });
+      if (disposed) return;
+      if (data.success === true) {
+        staffSnack(
+          fees.length ? `Fees saved · new total ${peso(data.totalAmount ?? 0)}` : 'Fees cleared',
+          SUCCESS,
+        );
+        if (!isLive || fromCache || data.changed === false) await fetchActive(true, true);
+      } else {
+        staffSnack(`Error: ${data.message}`, ERROR);
+      }
+    } catch (e) {
+      if (disposed) return;
+      const err = fnError(e);
+      if (err && isAuthCode(err.code)) {
+        updating.delete(orderId);
+        const msg = 'Staff session expired. Sign in again to change fees.';
+        haltOnAuthError(msg);
+        staffSnack(msg, ERROR);
+      } else {
+        staffSnack(err?.message || 'Failed to save fees. Connection error.', ERROR);
+      }
+    } finally {
+      updating.delete(orderId);
+      if (!disposed && !authHalted) renderBoard();
+    }
+  }
+
   function toggleSound() {
     setSound(!soundEnabled);
     if (soundEnabled) {
@@ -622,6 +678,15 @@ ${staffNav('kds', getStaff())}
       action = `<p class="kact-done">ORDER ${esc(status)}</p>`;
     }
 
+    const fees = feesOf(o);
+    const feesSum = feesTotalOf(o);
+    const closed = isClosedKdsStatus(status);
+    const feeLines = fees.length
+      ? `<ul class="kcard__fees" aria-label="Fees added to this order">${fees
+          .map((f) => `<li class="kfee"><span class="kfee__name">${esc(f.label)}</span><span class="kfee__amt">+₱${f.amount}</span></li>`)
+          .join('')}</ul>`
+      : '';
+
     return `
 <article class="kcard${delayed ? ' is-delayed' : ''}" data-card-id="${esc(id)}">
   <div class="kcard__top">
@@ -649,9 +714,13 @@ ${staffNav('kds', getStaff())}
   }
   <hr class="kcard__rule">
   <div class="kcard__items">${items}</div>
+  ${feeLines}
   <div class="kcard__total">
-    <span><span class="kcard__tlabel">${delivery ? 'FOOD TOTAL: ' : 'TOTAL: '}</span><span class="kcard__tval">₱${esc(total)}</span></span>
-    ${status === 'Pending' ? `<button type="button" class="kcard__cancel" data-cancel="${esc(id)}"${locked ? ' disabled' : ''}>Cancel</button>` : ''}
+    <span class="kcard__sum"><span class="kcard__tlabel">${delivery && !feesSum ? 'FOOD TOTAL: ' : 'TOTAL: '}</span><span class="kcard__tval">₱${esc(total)}</span></span>
+    <div class="kcard__acts">
+      ${closed ? '' : `<button type="button" class="kcard__fee${feesSum ? ' is-set' : ''}" data-fee="${esc(id)}"${locked ? ' disabled' : ''} title="Add or edit fees" aria-label="Add or edit fees for order #${esc(num)}">${icon('payments_rounded')}<span>${feesSum ? 'FEES' : 'FEE'}</span></button>`}
+      ${status === 'Pending' ? `<button type="button" class="kcard__cancel" data-cancel="${esc(id)}"${locked ? ' disabled' : ''}>Cancel</button>` : ''}
+    </div>
   </div>
   ${action}
 </article>`;
@@ -810,9 +879,12 @@ ${staffNav('kds', getStaff())}
     const items = (o.items ?? [])
       .map((i) => `<div class="kslip__item"><span class="kslip__qty">${qtyOf(i)}x </span><span><span class="kslip__name">${esc(i.name ?? '')}</span>${i.variant ? `<span class="kslip__variant">${esc(i.variant)}</span>` : ''}</span></div>`)
       .join('');
+    const fees = feesOf(o);
+    const feeLines = fees
+      .map((f) => `<div class="kslip__fee"><span class="kslip__feename">${esc(f.label)}</span><span class="kslip__feeamt">₱${f.amount}</span></div>`)
+      .join('');
     const d = showDialog(`
-<h2 class="sdialog__title">${icon('receipt_long_rounded')}<span>KITCHEN TICKET</span></h2>
-<div class="sdialog__content"><div class="kslip">
+<h2 class="sdialog__title">${icon('receipt_long_rounded')}<span>KITCHEN TICKET</span></h2><div class="sdialog__content"><div class="kslip">
   <div class="kslip__head">
     <p class="kslip__brand">LUNA BITES &amp; DELIGHTS</p>
     <p class="kslip__sub mb">Purok 5, Magallanes · KITCHEN SLIP</p>
@@ -825,8 +897,9 @@ ${staffNav('kds', getStaff())}
   ${delivery && addr ? `<p class="kslip__addr mb">Address: ${esc(addr)}</p>` : ''}
   ${rule}
   <div class="kslip__items">${items}</div>
+  ${feeLines ? `<div class="kslip__fees">${feeLines}</div>` : ''}
   ${rule}
-  <div class="kslip__total"><span>TOTAL:</span><span class="kslip__amt">₱${esc(numText(o.total ?? 0))} (${esc((o.paymentStatus ?? 'NOT PAID').toUpperCase())})</span></div>
+  <div class="kslip__total"><span>${fees.length ? 'TOTAL' : 'FOOD TOTAL'}:</span><span class="kslip__amt">₱${esc(numText(o.total ?? 0))} (${esc((o.paymentStatus ?? 'NOT PAID').toUpperCase())})</span></div>
   <p class="kslip__pay mb">Payment: ${esc(o.paymentMethod ?? 'Cash')}</p>
 </div></div>
 <div class="sdialog__actions">
@@ -971,7 +1044,10 @@ ${staffNav('kds', getStaff())}
       const box = t.querySelector<HTMLElement>('.kitem__box');
       if (box) box.innerHTML = next ? icon('check') : '';
     } else if (t.dataset.status && t.dataset.id !== undefined) void updateStatus(t.dataset.id, t.dataset.status);
-    else if (t.dataset.cancel !== undefined) {
+    else if (t.dataset.fee !== undefined) {
+      const o = byId(t.dataset.fee);
+      if (o) void editFees(o);
+    } else if (t.dataset.cancel !== undefined) {
       const o = byId(t.dataset.cancel);
       confirmCancel(t.dataset.cancel, String(o?.orderNumber ?? t.dataset.cancel));
     } else if (t.dataset.ticket !== undefined) {

@@ -1,6 +1,7 @@
 // What one kiosk page hands the next. Each page is its own document, so these
 // ride in sessionStorage.
 import type { OrderItem, OrderType, PaymentMethod } from './order';
+import { isOrderFee, type OrderFee } from './fees.ts';
 
 /** The checkout form, kept while the shopper visits the map or GCash and comes back. */
 export interface CheckoutDraft {
@@ -22,6 +23,8 @@ export interface CheckoutDraft {
   idempotencyKey?: string;
   /** Set by the GCash page when the shopper backs out without paying. */
   gcashCancelled?: boolean;
+  /** Staff-added manual charges kept on the draft until the order is placed. */
+  fees?: OrderFee[];
 }
 
 /** ReceiptPage's constructor arguments. */
@@ -36,6 +39,8 @@ export interface Receipt {
   isWalkIn: boolean;
   orderType: OrderType;
   telegramSent: boolean;
+  /** Manual charges staff put on the order, when there were any. */
+  fees?: OrderFee[];
 }
 
 /** GCashCheckoutPage's constructor arguments, plus the receipt to show once paid. */
@@ -93,6 +98,7 @@ export function validReceipt(value: unknown): value is Receipt {
     && (r.orderType === 'Pickup' || r.orderType === 'Delivery' || r.orderType === 'Walk-In' || r.orderType === 'Others')
     && typeof r.isWalkIn === 'boolean'
     && typeof r.telegramSent === 'boolean'
+    && (r.fees === undefined || (Array.isArray(r.fees) && r.fees.every(isOrderFee)))
     && Array.isArray(r.items)
     && r.items.every(validItem);
 }

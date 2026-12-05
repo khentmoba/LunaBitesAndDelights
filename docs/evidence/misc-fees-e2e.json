@@ -1,0 +1,111 @@
+{
+  "steps": [
+    {
+      "step": "board before",
+      "total": "₱263",
+      "feeButton": "FEE",
+      "screenshot": "misc-fees-kds-before-1440.png"
+    },
+    {
+      "step": "fee sheet open",
+      "title": "ORDER FEES",
+      "subtitle": "#LU-E2E-FEE · Ana Reyes",
+      "chips": [
+        "Delivery fee",
+        "Lunch box",
+        "Packaging",
+        "Utensils",
+        "Extra sauce"
+      ],
+      "empty": "No fees on this order yet.",
+      "total": "₱263",
+      "style": {
+        "radius": "8px",
+        "border": "rgb(244, 175, 200)",
+        "font": "Bricolage"
+      },
+      "screenshot": "misc-fees-sheet-empty-1440.png"
+    },
+    {
+      "step": "fee typed",
+      "label": "Lunch box",
+      "amount": "20",
+      "total": "₱283",
+      "screenshot": "misc-fees-sheet-filled-1440.png"
+    },
+    {
+      "step": "fee saved on the live order",
+      "orderFees": [
+        {
+          "label": "Lunch box",
+          "amount": 20
+        }
+      ],
+      "orderFeesTotal": 20,
+      "orderTotal": 283,
+      "mirrorFees": [
+        {
+          "label": "Lunch box",
+          "amount": 20
+        }
+      ],
+      "mirrorTotal": 283,
+      "cardFee": "Lunch box+₱20",
+      "cardTotal": "₱283",
+      "collectPill": "COLLECT ₱283",
+      "feeButton": "FEES",
+      "snack": "Fees saved · new total ₱283",
+      "screenshot": "misc-fees-kds-after-1440.png"
+    },
+    {
+      "step": "board narrow",
+      "screenshot": "misc-fees-kds-after-390.png"
+    },
+    {
+      "step": "board tablet",
+      "screenshot": "misc-fees-kds-after-768.png"
+    },
+    {
+      "step": "pos checkout",
+      "title": "POS CHECKOUT",
+      "total": "₱138",
+      "feeButton": "ADD A FEE",
+      "screenshot": "misc-fees-pos-before-390.png"
+    },
+    {
+      "step": "pos fee added",
+      "feeRows": [
+        "Delivery fee+₱30"
+      ],
+      "total": "₱168",
+      "feeButton": "EDIT FEES",
+      "screenshot": "misc-fees-pos-after-1440.png",
+      "sheetScreenshot": "misc-fees-pos-sheet-390.png",
+      "mobileScreenshot": "misc-fees-pos-after-390.png"
+    },
+    {
+      "step": "pos order placed",
+      "orderId": "LU-261205-135247-FAM",
+      "type": "Walk-In",
+      "entryType": "Staff",
+      "items": [
+        "1x S3 – Shawarma Rice",
+        "1x Purple Taro"
+      ],
+      "fees": [
+        {
+          "label": "Delivery fee",
+          "amount": 30
+        }
+      ],
+      "feesTotal": 30,
+      "totalAmount": 168,
+      "receiptFees": [
+        "Delivery fee+₱30"
+      ],
+      "receiptTotal": "₱168",
+      "screenshot": "misc-fees-receipt-390.png"
+    }
+  ],
+  "errors": []
+}
