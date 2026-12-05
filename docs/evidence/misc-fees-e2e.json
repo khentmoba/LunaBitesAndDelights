@@ -85,8 +85,14 @@
       "mobileScreenshot": "misc-fees-pos-after-390.png"
     },
     {
+      "step": "pos fees survive a reload",
+      "feeRows": 1,
+      "total": "₱168",
+      "feeButton": "EDIT FEES"
+    },
+    {
       "step": "pos order placed",
-      "orderId": "LU-261205-142245-ENF",
+      "orderId": "LU-261205-142706-6VZ",
       "type": "Walk-In",
       "entryType": "Staff",
       "items": [

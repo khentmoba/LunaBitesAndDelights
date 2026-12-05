@@ -234,6 +234,18 @@ try {
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(400);
 
+  // A staff member reloading the POS checkout keeps their fees: the first
+  // restore() runs before the staff role resolves, so it must not touch them.
+  await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
+  await waitFor(`document.readyState === 'complete'`);
+  await waitFor(`!!document.querySelector('[data-add-fee]') && !document.querySelector('[data-add-fee]').hidden`);
+  await sleep(600);
+  step('pos fees survive a reload', {
+    feeRows: await evaluate(`document.querySelectorAll('.co-fees__row').length`),
+    total: await evaluate(`document.querySelector('[data-total]').textContent`),
+    feeButton: await evaluate(`document.querySelector('[data-fee-label]').textContent`),
+  });
+
   await evaluate(`document.querySelector('[data-confirm]').click(), true`);
   try {
     await waitFor(`location.pathname.startsWith('/kiosk/receipt')`, 30000);
@@ -307,15 +319,21 @@ const added = steps.find((x) => x.step === 'pos fee added');
 const pos = steps.find((x) => x.step === 'pos order placed');
 const sheet = steps.find((x) => x.step === 'fee sheet open');
 const shopper = steps.find((x) => x.step === 'pos draft without a staff session');
+const reload = steps.find((x) => x.step === 'pos fees survive a reload');
 const ok = live?.orderFeesTotal === 20
   && live?.orderTotal === FOOD_TOTAL + 20
   && live?.mirrorTotal === FOOD_TOTAL + 20
   && sheet?.style?.radius === '8px'
   && added?.typedTotal === '₱168'
   && added?.total === '₱168'
+  && reload?.feeRows === 1
+  && reload?.total === '₱168'
   && pos?.feesTotal === 30
   && pos?.totalAmount === 138 + 30
+  && shopper?.staffSessionDropped === true
   && shopper?.feeRows === 0
+  && shopper?.feeListHidden === true
+  && shopper?.feeButtonHidden === true
   && shopper?.total === '₱138'
   && errors.length === 0;
 if (!ok) { console.error('fees e2e failed', errors); process.exit(1); }

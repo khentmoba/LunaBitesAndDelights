@@ -375,6 +375,10 @@ function clearPending() {
  * place the rest of the page reads them: a draft left behind by a POS session
  * must not survive into a kiosk shopper's total when the staff state never
  * resolves (no stored staff user, so `syncStaff` never runs).
+ *
+ * The draft itself keeps its fees either way. Wiping them here would be lost on
+ * the next `persist()` before the staff role resolves, and `syncStaff` re-runs
+ * `restore()` afterwards, so a real POS staff member would come back to nothing.
  */
 const effectiveFees = (): OrderFee[] => (isStaff ? normalizeFeeList(draft.fees) : []);
 
@@ -459,9 +463,6 @@ function restore() {
   const saved = load<CheckoutDraft>(DRAFT);
   draft = { ...fresh(), ...saved };
   draft.fees = normalizeFeeList(draft.fees);
-  // Not persisted: `syncStaff` calls restore() again once the staff session
-  // resolves, and that pass re-reads the saved fees for a real staff member.
-  if (!isStaff && draft.fees.length) draft.fees = [];
   if (isStaff && !saved) {
     draft.orderType = 'Walk-In';
     draft.paymentMethod = 'Cash';
