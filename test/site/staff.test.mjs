@@ -12,6 +12,10 @@ const { staffUsernameFor } = await import('../../app/src/kiosk/staff-hint.ts');
 const { esc, icon, num, int } = await import('../../app/src/staff/ui.ts');
 const { JSDOM } = await import('jsdom');
 const { readPasswordCredentials } = await import('../../app/src/staff/login-credentials.ts');
+const { clearStaffCaches } = await import('../../app/src/staff/cache.ts');
+
+// Screen caches live in module state, so one test's board would seed the next.
+test.beforeEach(() => clearStaffCaches());
 
 /// These cases were ported from the Flutter staff screens (removed in the
 /// cutover), so the kitchen and report rules stay the same.
@@ -396,7 +400,7 @@ test('kds delayed badge keeps INK contrast on elapsed-time ticks and dashboard h
   assert.match(kdsSrc, /board\.querySelector<HTMLButtonElement>\([^\n]*data-tab=\"\$\{next\}\"[^\n]*\)\?\.focus\(\)/);
   assert.match(kdsSrc, /event\.key === 'ArrowRight'[\s\S]*event\.key === 'ArrowLeft'[\s\S]*event\.key === 'Home'[\s\S]*event\.key === 'End'/);
   assert.match(kdsSrc, /if \(authHalted \|\| !getStaff\(\)\) return;/);
-  assert.match(gateSrc, /else dispose = mountLogin\(root\);/);
+  assert.match(gateSrc, /leaveScreen\(\);\s*disposeLogin = mountLogin\(root\) \?\? null;/);
 });
 
 test('kds skips the board rebuild on metadata-only snapshots and stops after an auth halt', async () => {
@@ -934,7 +938,7 @@ test('registerStaffServiceWorker registers immediately when document is already 
       if (url === 'stub://gate-session') {
         return {
           format: 'module',
-          source: 'export const currentStaff = () => null; export const watchStaff = () => () => {};',
+          source: 'export const currentStaff = () => null; export const cachedStaff = () => null; export const watchStaff = () => () => {};',
           shortCircuit: true,
         };
       }
@@ -2319,6 +2323,261 @@ export const go = (path) => globalThis.__kdsBugfixStubs.go(path);`,
     globalThis.matchMedia = prevMatchMedia;
     globalThis.addEventListener = prevAddEventListener;
     globalThis.removeEventListener = prevRemoveEventListener;
+    dom.window.close();
+  }
+});
+
+test('staff screens resolve from a path, and /staff is the live board', async () => {
+  const { staffScreenFor, STAFF_SCREENS } = await import('../../app/src/staff/router.ts');
+  const { STAFF_NAV_ITEMS } = await import('../../app/src/staff/nav.ts');
+
+  assert.equal(staffScreenFor('/staff/kds')?.section, 'kds');
+  // /staff/ is the sign-in entry and boots the same board.
+  assert.equal(staffScreenFor('/staff/')?.section, 'kds');
+  assert.equal(staffScreenFor('/staff')?.section, 'kds');
+  assert.equal(staffScreenFor('/staff/dashboard')?.section, 'dashboard');
+  assert.equal(staffScreenFor('/staff/menu')?.section, 'menu');
+  assert.equal(staffScreenFor('/staff/analytics')?.section, 'reports');
+  assert.equal(staffScreenFor('/staff/lifetime')?.section, 'reports');
+  assert.equal(staffScreenFor('/staff/notes')?.section, 'notes');
+
+  // Anything that is not a workspace screen must stay a real navigation.
+  assert.equal(staffScreenFor('/kiosk/menu'), null);
+  assert.equal(staffScreenFor('/staff/unknown'), null);
+  assert.equal(staffScreenFor('/'), null);
+
+  // Every nav link must land on a screen, or the click falls back to a reload.
+  for (const item of STAFF_NAV_ITEMS) {
+    assert.ok(staffScreenFor(item.href), `${item.href} resolves to a screen`);
+  }
+  // The two report tabs share one chunk but are separate screens.
+  assert.equal(STAFF_SCREENS.filter((s) => s.section === 'reports').length, 2);
+});
+
+test('the staff layout ships every workspace stylesheet, and no page adds its own', async () => {
+  const { readdirSync } = await import('node:fs');
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const layout = readFileSync(join(root, 'app/src/layouts/Staff.astro'), 'utf8');
+  // Screens swap inside one document, so a later screen's <head> never loads.
+  for (const css of ['staff.css', 'kds.css', 'reports.css', 'notes.css', 'menu-manager.css']) {
+    assert.ok(layout.includes(`staff/${css}`), `${css} is imported by the layout`);
+  }
+  for (const page of readdirSync(join(root, 'app/src/pages/staff'))) {
+    const src = readFileSync(join(root, 'app/src/pages/staff', page), 'utf8');
+    assert.doesNotMatch(src, /import '.*\.css'/, `${page} must not import a stylesheet the layout owns`);
+  }
+});
+
+test('screen caches read back from memory and from the sessionStorage mirror', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://lunabitesanddelights.web.app/staff/kds' });
+  const prevSessionStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  try {
+    const { peekCache, writeCache, clearStaffCaches } = await import('../../app/src/staff/cache.ts');
+    assert.equal(peekCache('board'), null, 'an empty cache reads as null');
+
+    writeCache('board', [{ id: 'a', status: 'Pending' }]);
+    assert.deepEqual(peekCache('board'), [{ id: 'a', status: 'Pending' }]);
+    assert.match(dom.window.sessionStorage.getItem('luna.staff.cache.board') ?? '', /"id":"a"/);
+
+    // A reload: memory is gone, the mirror carries the last payload.
+    clearStaffCaches();
+    dom.window.sessionStorage.setItem('luna.staff.cache.mirror', JSON.stringify({ notes: [] }));
+    assert.deepEqual(peekCache('mirror'), { notes: [] });
+
+    clearStaffCaches();
+    assert.equal(peekCache('mirror'), null);
+    assert.equal(dom.window.sessionStorage.getItem('luna.staff.cache.mirror'), null);
+  } finally {
+    globalThis.sessionStorage = prevSessionStorage;
+    dom.window.close();
+  }
+});
+
+test('the mirrored staff role boots the workspace but never invents one', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://lunabitesanddelights.web.app/staff/kds' });
+  const prevLocalStorage = globalThis.localStorage;
+  globalThis.localStorage = dom.window.localStorage;
+  try {
+    const { cachedStaff } = await import('../../app/src/staff/session.ts');
+    const key = 'luna.staff.session';
+    assert.equal(cachedStaff(), null, 'nothing mirrored yet');
+
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff' }));
+    assert.deepEqual(cachedStaff(), { username: 'anna', role: 'staff', isAdmin: false });
+
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'admin', role: 'admin' }));
+    assert.equal(cachedStaff()?.isAdmin, true);
+
+    // A role the rules would not accept must not mount a screen.
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'customer' }));
+    assert.equal(cachedStaff(), null);
+    dom.window.localStorage.setItem(key, JSON.stringify({ role: 'staff' }));
+    assert.equal(cachedStaff(), null);
+    dom.window.localStorage.setItem(key, '{not json');
+    assert.equal(cachedStaff(), null);
+  } finally {
+    globalThis.localStorage = prevLocalStorage;
+    dom.window.close();
+  }
+});
+
+test('go() hands staff paths to the router and leaves the rest a real navigation', async () => {
+  const { setNavigateHook, go } = await import('../../app/src/staff/ui.ts');
+  const seen = [];
+  const prevLocation = globalThis.location;
+  globalThis.location = { assign: (path) => seen.push(`assign:${path}`) };
+  try {
+    setNavigateHook((path) => {
+      seen.push(`route:${path}`);
+      return path.startsWith('/staff/');
+    });
+    go('/staff/menu');
+    go('/kiosk/menu');
+    assert.deepEqual(seen, ['route:/staff/menu', 'route:/kiosk/menu', 'assign:/kiosk/menu']);
+  } finally {
+    setNavigateHook(null);
+    globalThis.location = prevLocation;
+  }
+});
+
+test('a Telegram summary started on one screen stops showing Sending on the next', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="a"></div><div id="b"></div></body></html>', {
+    url: 'https://luna.test/staff/dashboard',
+  });
+  const prev = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  let resolveReport;
+  let reportCalls = 0;
+  globalThis.__busyStubs = {
+    callFn: () => {
+      reportCalls += 1;
+      return new Promise((r) => { resolveReport = r; });
+    },
+    logout: async () => {},
+    clearCart: () => {},
+    go: () => {},
+    snack: () => {},
+  };
+  const { registerHooks } = await import('node:module');
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/nav.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://busy-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/cart.ts') return { url: 'stub://busy-cart', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://busy-snack', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://busy-session', shortCircuit: true };
+        if (specifier === './ui.ts') return { url: 'stub://busy-ui', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://busy-firebase') return { format: 'module', source: 'export const callFn = (...a) => globalThis.__busyStubs.callFn(...a);', shortCircuit: true };
+      if (url === 'stub://busy-cart') return { format: 'module', source: 'export const cart = { clear: () => globalThis.__busyStubs.clearCart() };', shortCircuit: true };
+      if (url === 'stub://busy-snack') return { format: 'module', source: 'export const snack = (...a) => globalThis.__busyStubs.snack(...a);', shortCircuit: true };
+      if (url === 'stub://busy-session') return { format: 'module', source: 'export const fnError = () => null; export const isAuthCode = () => false; export const logout = () => globalThis.__busyStubs.logout();', shortCircuit: true };
+      if (url === 'stub://busy-ui') return { format: 'module', source: 'export const ERROR="#B3261E", SUCCESS="#1E7A3C", WARNING="#B45309"; export const esc = (s) => String(s ?? ""); export const icon = (n) => `<span>${n}</span>`; export const go = (p) => globalThis.__busyStubs.go(p);', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { staffNav, bindStaffNav } = await import(`../../app/src/staff/nav.ts?busy=${Date.now()}`);
+    const staff = () => ({ username: 'admin', role: 'admin', isAdmin: true });
+    const first = dom.window.document.getElementById('a');
+    first.innerHTML = staffNav('dashboard', staff());
+    const disposeFirst = bindStaffNav(first, staff);
+    first.querySelector('button[data-snav="report"]').click();
+    assert.equal(reportCalls, 1, 'the send starts');
+    assert.equal(first.querySelector('button[data-snav="report"]').getAttribute('aria-busy'), 'true');
+
+    // Navigate: the router tears the first screen down and mounts the next.
+    disposeFirst();
+    const second = dom.window.document.getElementById('b');
+    second.innerHTML = staffNav('kds', staff());
+    const disposeSecond = bindStaffNav(second, staff);
+    const nextButton = second.querySelector('button[data-snav="report"]');
+    assert.equal(nextButton.getAttribute('aria-busy'), 'true', 'the new nav shows the send it inherited');
+
+    resolveReport({ success: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(nextButton.getAttribute('aria-busy'), null, 'the inherited send clears on the screen that is mounted now');
+    assert.equal(nextButton.getAttribute('aria-disabled'), null);
+    assert.doesNotMatch(second.querySelector('[data-snav-live]')?.textContent ?? '', /Sending/);
+
+    disposeSecond();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__busyStubs;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    dom.window.close();
+  }
+});
+
+test('a changed staff identity tears the screen down and drops the previous payloads', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
+    url: 'https://luna.test/staff/dashboard',
+  });
+  const prev = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  const log = [];
+  let emit = () => {};
+  const anna = { username: 'anna', role: 'staff', isAdmin: false };
+  const ben = { username: 'ben', role: 'staff', isAdmin: false };
+  globalThis.__gateStubs = {
+    log,
+    cached: () => anna,
+    current: () => anna,
+    watch(fn) { emit = fn; return () => {}; },
+  };
+  const { registerHooks } = await import('node:module');
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (!context.parentURL?.includes('app/src/staff/gate.ts')) return nextResolve(specifier, context);
+      const map = {
+        '../kiosk/staff-hint.ts': 'stub://identity-hint',
+        './cache.ts': 'stub://identity-cache',
+        './login.ts': 'stub://identity-login',
+        './nav.ts': 'stub://identity-nav',
+        './router.ts': 'stub://identity-router',
+        './session.ts': 'stub://identity-session',
+        './ui.ts': 'stub://identity-ui',
+      };
+      return map[specifier] ? { url: map[specifier], shortCircuit: true } : nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://identity-hint') return stub(url, 'export const hasStoredStaffUser = () => Promise.resolve(true);');
+      if (url === 'stub://identity-cache') return stub(url, 'export const clearStaffCaches = () => globalThis.__gateStubs.log.push("clear");');
+      if (url === 'stub://identity-login') return stub(url, 'export const mountLogin = () => { globalThis.__gateStubs.log.push("login"); return () => {}; };');
+      if (url === 'stub://identity-nav') return stub(url, 'export const syncStaffRole = () => {};');
+      if (url === 'stub://identity-router') {
+        return stub(url, 'export const startRouter = () => globalThis.__gateStubs.log.push("start"); export const stopRouter = () => globalThis.__gateStubs.log.push("stop");');
+      }
+      if (url === 'stub://identity-session') {
+        return stub(url, 'export const cachedStaff = () => globalThis.__gateStubs.cached(); export const currentStaff = () => globalThis.__gateStubs.current(); export const watchStaff = (fn) => { globalThis.__gateStubs.watch(fn); return () => {}; };');
+      }
+      if (url === 'stub://identity-ui') return stub(url, 'export const closeAllDialogs = () => {};');
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { gate } = await import(`../../app/src/staff/gate.ts?identity=${Date.now()}`);
+    gate(dom.window.document.getElementById('app'));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(log, ['start'], 'the mirrored role mounts the workspace straight away');
+
+    emit(ben);
+    assert.deepEqual(log, ['start', 'stop', 'clear', 'start'], 'a new staff member starts from an empty cache');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__gateStubs;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
     dom.window.close();
   }
 });

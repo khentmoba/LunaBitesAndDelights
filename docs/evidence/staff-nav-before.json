@@ -1,0 +1,309 @@
+{
+  "label": "before",
+  "net": "off",
+  "cpu": 1,
+  "runs": [
+    {
+      "phase": "boot",
+      "round": 1,
+      "destination": "Live Orders",
+      "path": "/staff/kds",
+      "blankMs": null,
+      "contentMs": 296,
+      "blankSamples": 0,
+      "documents": 1,
+      "bytes": 0,
+      "boardMs": 213
+    },
+    {
+      "phase": "boot",
+      "round": 2,
+      "destination": "Live Orders",
+      "path": "/staff/kds",
+      "blankMs": null,
+      "contentMs": 188,
+      "blankSamples": 0,
+      "documents": 1,
+      "bytes": 0,
+      "boardMs": 164
+    },
+    {
+      "phase": "boot",
+      "round": 3,
+      "destination": "Live Orders",
+      "path": "/staff/kds",
+      "blankMs": null,
+      "contentMs": 173,
+      "blankSamples": 0,
+      "documents": 1,
+      "bytes": 0,
+      "boardMs": 130
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 154,
+      "contentMs": 154,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 66059
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 140,
+      "contentMs": 140,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 69072
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 210,
+      "contentMs": 2563,
+      "blankSamples": 2,
+      "documents": 1,
+      "bytes": 52611
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 108,
+      "contentMs": 1701,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 29544
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 115,
+      "contentMs": 115,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 39589
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 234,
+      "contentMs": 234,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 30505
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 114,
+      "contentMs": 173,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 38893
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 111,
+      "contentMs": 139,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 22854
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 117,
+      "contentMs": 117,
+      "blankSamples": 4,
+      "documents": 1,
+      "bytes": 39889
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 154,
+      "contentMs": 154,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 115603
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 113,
+      "contentMs": 171,
+      "blankSamples": 4,
+      "documents": 1,
+      "bytes": 38893
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 95,
+      "contentMs": 140,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 22854
+    },
+    {
+      "phase": "warm",
+      "round": 3,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 115,
+      "contentMs": 115,
+      "blankSamples": 4,
+      "documents": 1,
+      "bytes": 39197
+    },
+    {
+      "phase": "warm",
+      "round": 3,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 117,
+      "contentMs": 117,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 115603
+    },
+    {
+      "phase": "warm",
+      "round": 3,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 116,
+      "contentMs": 170,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 38893
+    },
+    {
+      "phase": "warm",
+      "round": 3,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 108,
+      "contentMs": 153,
+      "blankSamples": 3,
+      "documents": 1,
+      "bytes": 23592
+    }
+  ],
+  "summary": {
+    "boot": [
+      {
+        "destination": "Live Orders",
+        "blankMs": null,
+        "contentMs": 188,
+        "documents": 1,
+        "bytes": 0,
+        "blankSamples": 0,
+        "samples": 3
+      }
+    ],
+    "cold": [
+      {
+        "destination": "Overview",
+        "blankMs": 154,
+        "contentMs": 154,
+        "documents": 1,
+        "bytes": 66059,
+        "blankSamples": 3,
+        "samples": 1
+      },
+      {
+        "destination": "Menu",
+        "blankMs": 140,
+        "contentMs": 140,
+        "documents": 1,
+        "bytes": 69072,
+        "blankSamples": 3,
+        "samples": 1
+      },
+      {
+        "destination": "Reports",
+        "blankMs": 210,
+        "contentMs": 2563,
+        "documents": 1,
+        "bytes": 52611,
+        "blankSamples": 2,
+        "samples": 1
+      },
+      {
+        "destination": "Notes",
+        "blankMs": 108,
+        "contentMs": 1701,
+        "documents": 1,
+        "bytes": 29544,
+        "blankSamples": 3,
+        "samples": 1
+      }
+    ],
+    "warm": [
+      {
+        "destination": "Overview",
+        "blankMs": 115,
+        "contentMs": 115,
+        "documents": 1,
+        "bytes": 39589,
+        "blankSamples": 4,
+        "samples": 3
+      },
+      {
+        "destination": "Menu",
+        "blankMs": 154,
+        "contentMs": 154,
+        "documents": 1,
+        "bytes": 115603,
+        "blankSamples": 3,
+        "samples": 3
+      },
+      {
+        "destination": "Reports",
+        "blankMs": 114,
+        "contentMs": 171,
+        "documents": 1,
+        "bytes": 38893,
+        "blankSamples": 3,
+        "samples": 3
+      },
+      {
+        "destination": "Notes",
+        "blankMs": 108,
+        "contentMs": 140,
+        "documents": 1,
+        "bytes": 22854,
+        "blankSamples": 3,
+        "samples": 3
+      }
+    ]
+  },
+  "errors": []
+}

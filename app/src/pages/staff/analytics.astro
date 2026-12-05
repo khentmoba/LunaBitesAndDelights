@@ -1,12 +1,9 @@
 ---
 import Staff from '../../layouts/Staff.astro';
-import '../../staff/reports.css';
 ---
-<Staff title="Luna Sales Dashboard" ground="blush">
-<div id="app" class="staff-boot"></div>
-</Staff>
+<Staff title="Luna Sales Dashboard" ground="blush" />
 <script>
 import { gate } from '../../staff/gate.ts';
 
-gate(document.getElementById('app')!, () => import('../../staff/reports.ts').then((m) => m.mountAnalytics));
+gate(document.getElementById('app')!);
 </script>

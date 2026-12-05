@@ -7,6 +7,7 @@ import { peso, sameFeeList, type OrderFee } from '../kiosk/fees.ts';
 import { callFn, firebaseDb } from '../kiosk/firebase.ts';
 import { glyph, type IconName } from '../kiosk/icons.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
+import { peekCache, writeCache } from './cache.ts';
 import {
   KDS_LIMIT,
   KDS_LOOKBACK_MS,
@@ -96,6 +97,7 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
   let bannerHtml: string | null = null;
   let authHalted = false;
   let disposed = false;
+  let lastCacheWriteAt: number | null = null;
 
   const back = cameFromApp();
   root.innerHTML = `<div class="staff-shell staff-shell--locked">
@@ -126,6 +128,11 @@ ${staffNav('kds', getStaff())}
     }
     checkNewOrders(visible);
     orders = visible;
+    const cacheNow = Date.now();
+    if (lastCacheWriteAt === null || cacheNow - lastCacheWriteAt >= 2_000) {
+      writeCache('kds-board', orders);
+      lastCacheWriteAt = cacheNow;
+    }
     loading = false;
     renderAll();
   }
@@ -1188,10 +1195,17 @@ ${staffNav('kds', getStaff())}
   renderControls();
   renderAll();
   acquireWakeLock();
+  const cached = peekCache<KdsOrder[]>('kds-board');
+  if (cached?.length) {
+    polled = cached;
+    polledFresh = false;
+    publish();
+  }
   void startFeeds();
 
   return () => {
     disposed = true;
+    writeCache('kds-board', orders);
     unbindNav();
     stopBackgroundActivity();
     root.removeEventListener('click', onRootClick);

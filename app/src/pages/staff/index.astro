@@ -1,17 +1,9 @@
 ---
 import Staff from '../../layouts/Staff.astro';
-import '../../kiosk/fee-sheet.css';
-import '../../staff/kds.css';
 ---
-<Staff
-  title="Luna Live Operations"
-  ground="ground"
-  preconnect={['https://us-central1-lunaexpress.cloudfunctions.net', 'https://firestore.googleapis.com']}
->
-<div id="app" class="staff-boot"></div>
-</Staff>
+<Staff title="Luna Live Operations" ground="ground" />
 <script>
 import { gate } from '../../staff/gate.ts';
 
-gate(document.getElementById('app')!, () => import('../../staff/kds.ts').then((m) => m.mountKds));
+gate(document.getElementById('app')!);
 </script>

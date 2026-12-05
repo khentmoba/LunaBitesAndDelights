@@ -6,7 +6,8 @@ import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { localStamp, phtDateLabel } from '../kiosk/order.ts';
 import { snack } from '../kiosk/snackbar.ts';
-import { bindStaffNav, isTelegramSummaryInFlight, staffNav, syncTelegramBusy, triggerTelegramSummary } from './nav.ts';
+import { peekCache, writeCache } from './cache.ts';
+import { bindStaffNav, isTelegramSummaryInFlight, staffNav, triggerTelegramSummary } from './nav.ts';
 import { fnError, isAuthCode, isAuthErrorText, logout, staffErrorMessage, type Staff } from './session.ts';
 import { diagonals, esc, go, icon, int, showDialog } from './ui.ts';
 
@@ -19,6 +20,13 @@ interface Tile {
   time: string;
   status: string;
 }
+
+type DashboardPayload = {
+  stats: { revenue: number; count: number; avg: number; items: number };
+  orders: Tile[];
+};
+
+const DASHBOARD_CACHE_KEY = 'dashboard';
 
 export function tileFrom(o: Record<string, unknown>): Tile {
   const ts = new Date(String(o.timestamp ?? ''));
@@ -59,8 +67,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   let loading = false;
   let sheetLoading = false;
   let error: string | null = null;
-  let stats: { revenue: number; count: number; avg: number; items: number } = { revenue: 0, count: 0, avg: 0, items: 0 };
+  let stats: DashboardPayload['stats'] = { revenue: 0, count: 0, avg: 0, items: 0 };
   let orders: Tile[] = [];
+  let hasCachedData = false;
   let allOrders: Tile[] | null = null;
   let disposed = false;
   let fetchSeq = 0;
@@ -72,9 +81,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   async function fetchData() {
     if (!getStaff()) return;
     const seq = ++fetchSeq;
-    loading = true;
+    loading = !hasCachedData;
     error = null;
-    allOrders = null;
+    if (!hasCachedData) allOrders = null;
     render();
     try {
       const [analyticsRes, ordersRes] = await Promise.allSettled([
@@ -92,6 +101,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       if (authFailure) {
         error = staffErrorMessage(authFailure.reason, 'Could not load dashboard data', 'Error connecting to server. Tap RETRY to sync.');
       } else {
+        let hasFreshData = false;
         const res = ordersRes.status === 'fulfilled' ? ordersRes.value : null;
         const raw = res?.orders ?? [];
         if (analyticsRes.status === 'fulfilled') {
@@ -108,6 +118,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
           }
           if (analytics.success === true) {
             stats = { revenue: int(analytics.totalRevenue), count: int(analytics.orderCount), avg: int(analytics.averageOrderValue), items };
+            hasFreshData = true;
           } else {
             error = typeof analytics.message === 'string' && analytics.message ? analytics.message : 'Could not load sales analytics.';
           }
@@ -118,11 +129,16 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
         if (res) {
           if (res.success === true) {
             orders = raw.map(tileFrom);
+            hasFreshData = true;
           } else if (error === null) {
             error = 'Could not load recent orders.';
           }
         } else if (ordersRes.status === 'rejected' && error === null) {
           error = staffErrorMessage(ordersRes.reason, 'Could not load recent orders', 'Error connecting to server. Tap RETRY to sync.');
+        }
+        if (hasFreshData) {
+          writeCache(DASHBOARD_CACHE_KEY, { stats, orders });
+          hasCachedData = true;
         }
       }
     } catch (e) {
@@ -198,7 +214,6 @@ ${
 }`;
     fitValues(el);
     diagonals(el);
-    if (sendingReport) syncTelegramBusy(root, true);
     if (activeAct) {
       el.querySelector<HTMLElement>(`button[data-act="${activeAct}"]`)?.focus();
     }
@@ -268,10 +283,7 @@ ${
     else if (act === 'notes') go('/staff/notes');
     else if (act === 'telegram') {
       if (isTelegramSummaryInFlight() || !getStaff()) return;
-      syncTelegramBusy(root, true);
-      void triggerTelegramSummary(() => !disposed).finally(() => {
-        if (!disposed) syncTelegramBusy(root, false);
-      });
+      void triggerTelegramSummary(() => !disposed);
     }
   });
 
@@ -286,6 +298,13 @@ ${
     });
   };
   addEventListener('resize', onResize);
+  const cached = peekCache<DashboardPayload>(DASHBOARD_CACHE_KEY);
+  if (cached) {
+    stats = cached.stats;
+    orders = cached.orders;
+    loading = false;
+    hasCachedData = true;
+  }
   render();
   void fetchData();
   return () => {

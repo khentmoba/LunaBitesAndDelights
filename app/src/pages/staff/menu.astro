@@ -1,12 +1,9 @@
 ---
 import Staff from '../../layouts/Staff.astro';
-import '../../staff/menu-manager.css';
 ---
-<Staff title="Menu Manager · Luna Bites & Delights" ground="blush">
-<div id="app" class="staff-boot"></div>
-</Staff>
+<Staff title="Menu Manager · Luna Bites & Delights" ground="blush" />
 <script>
 import { gate } from '../../staff/gate.ts';
 
-gate(document.getElementById('app')!, () => import('../../staff/menu-manager.ts').then((m) => m.mountMenuManager));
+gate(document.getElementById('app')!);
 </script>

@@ -1,6 +1,7 @@
 // Session: a staff member is a Firebase user
 // minted by the verifyStaff callable (uid `staff_<username>`) whose token
 // carries a `role` claim the rules accept. Anyone else is a customer.
+import { clearStaffCaches } from './cache.ts';
 import { firebaseAuth } from '../kiosk/firebase.ts';
 import { staffUsernameFor } from '../kiosk/staff-hint.ts';
 
@@ -34,6 +35,34 @@ const make = (username: string, role: StaffRole): Staff => ({
   isAdmin: role === 'admin' || username.toLowerCase() === 'admin',
 });
 
+// The last role the token confirmed, mirrored to localStorage so the gate can
+// mount the workspace on the first frame instead of waiting for Firebase Auth
+// to read IndexedDB and refresh the token. It only decides what to draw: the
+// rules and every callable still check the real session server-side.
+const SNAPSHOT_KEY = 'luna.staff.session';
+
+export function cachedStaff(): Staff | null {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { username?: unknown; role?: unknown };
+    if (typeof parsed?.username !== 'string' || !parsed.username) return null;
+    const role = staffRoleFor({ role: parsed.role });
+    return role ? make(parsed.username, role) : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberSnapshot(staff: Staff | null): void {
+  try {
+    if (staff) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ username: staff.username, role: staff.role }));
+    else localStorage.removeItem(SNAPSHOT_KEY);
+  } catch {
+    // Private mode or a full quota: the gate just waits for Auth as before.
+  }
+}
+
 type Listener = (staff: Staff | null) => void;
 const listeners = new Set<Listener>();
 let current: Staff | null | undefined;
@@ -49,6 +78,7 @@ function clearDeferredRetry() {
 function emit(next: Staff | null) {
   if (current === next || (current && next && current.username === next.username && current.role === next.role)) return;
   current = next;
+  rememberSnapshot(next);
   for (const fn of listeners) fn(next);
 }
 
@@ -119,13 +149,14 @@ export function watchStaff(fn: Listener): () => void {
   return () => listeners.delete(fn);
 }
 
-export const currentStaff = (): Staff | null => current ?? null;
+export const currentStaff = (): Staff | null => current ?? cachedStaff();
 
 /** Ends the Firebase staff session too (custom token from verifyStaff). */
 export async function logout(): Promise<void> {
   clearDeferredRetry();
   authSeq++;
   emit(null);
+  clearStaffCaches();
   try {
     const [auth, { signOut }] = await Promise.all([firebaseAuth(), import('firebase/auth')]);
     await signOut(auth);

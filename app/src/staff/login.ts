@@ -127,8 +127,10 @@ export function mountLogin(root: HTMLElement): () => void {
         return;
       }
       await signInWithToken(data.customToken);
-      if (disposed) return;
+      // The snack is the page's, not the form's: a fast screen swap can tear
+      // this login down before the token settles, and the greeting still counts.
       snack(`Welcome, ${name}! (${role.toUpperCase()})`, { color: 'var(--plate)', icon: glyph('verified_user_rounded'), square: true });
+      if (disposed) return;
     } catch (e) {
       if (disposed) return;
       const fe = fnError(e);

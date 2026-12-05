@@ -1,6 +1,7 @@
 import { $ } from '../kiosk/dom.ts';
 import { callFn } from '../kiosk/firebase.ts';
 import { snack } from '../kiosk/snackbar.ts';
+import { peekCache, writeCache } from './cache.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
@@ -155,7 +156,14 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
   async function fetchNotes() {
     if (!getStaff()) return;
     const seq = ++fetchSeq;
-    loading = true;
+    const cached = peekCache<{ notes: CustomerNote[]; counts: { open: number; done: number; total: number } }>(`notes:${filter}`);
+    if (cached) {
+      notes = cached.notes;
+      counts = cached.counts;
+      loading = false;
+    } else {
+      loading = true;
+    }
     error = null;
     render();
     try {
@@ -190,6 +198,7 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
       } else {
         counts = { open: counts.open, done: notes.length, total: counts.open + notes.length };
       }
+      writeCache(`notes:${filter}`, { notes, counts });
       loading = false;
       render();
     } catch (err) {
@@ -223,6 +232,7 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
       notes = next.notes;
       counts = next.counts;
       render();
+      if (!shouldRefetch) writeCache(`notes:${filter}`, { notes, counts });
       snack(nextStatus === 'done' ? 'Note marked done' : 'Note reopened', { color: 'var(--success)' });
       if (shouldRefetch) void fetchNotes();
     } catch (err) {
@@ -267,6 +277,12 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
 
   root.addEventListener('click', onRootClick);
 
+  const cached = peekCache<{ notes: CustomerNote[]; counts: { open: number; done: number; total: number } }>(`notes:${filter}`);
+  if (cached) {
+    notes = cached.notes;
+    counts = cached.counts;
+    loading = false;
+  }
   render();
   void fetchNotes();
   return () => {

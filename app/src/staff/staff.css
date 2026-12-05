@@ -5,6 +5,26 @@
 .staff--blush { background: var(--blush-paper); }
 .staff-boot { min-height: 100dvh; }
 
+/* First paint: the ground colour plus a thin plate line, so a cold load shows
+   a loading app instead of a white page. The workspace replaces it on the
+   first frame the gate allows. */
+.sboot { position: fixed; inset: 0 0 auto; display: block; height: 3px; overflow: hidden; }
+.sboot::after { content: ''; position: absolute; inset: 0; width: 40%; background: var(--plate); animation: sboot-slide 1.1s ease-in-out infinite; }
+@keyframes sboot-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+
+/* A staff screen's chunk is loading behind the screen that is still up. */
+html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 60; pointer-events: none; background: var(--plate); animation: sboot-slide 1.1s ease-in-out infinite; }
+
+/* Screen-reader route announcement on a client-side navigation. */
+.staff-announcer { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* The router focuses a screen's heading for assistive tech; it is not
+   interactive, so it shows no focus ring. */
+[data-staff-focus]:focus { outline: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sboot::after, html[data-staff-busy]::after { animation: none; width: 100%; opacity: .55; }
+}
+
 /* MenuTheme.body: height 1.4 on whatever size. */
 .mb { line-height: 1.4; }
 

@@ -1,0 +1,240 @@
+{
+  "results": [
+    {
+      "name": "sign-in gate renders",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "sign-in opens the board",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nav Overview renders",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/dashboard\"}"
+    },
+    {
+      "name": "nav Overview stays in one document",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nav Overview marks the active link",
+      "ok": true,
+      "detail": "{\"active\":\"/staff/dashboard\",\"current\":\"/staff/dashboard\"}"
+    },
+    {
+      "name": "nav Overview sets the title",
+      "ok": true,
+      "detail": "Luna Admin Dashboard"
+    },
+    {
+      "name": "nav Overview sets the ground colour",
+      "ok": true,
+      "detail": "{\"blush\":true}"
+    },
+    {
+      "name": "nav Menu renders",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/menu\"}"
+    },
+    {
+      "name": "nav Menu stays in one document",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nav Menu marks the active link",
+      "ok": true,
+      "detail": "{\"active\":\"/staff/menu\",\"current\":\"/staff/menu\"}"
+    },
+    {
+      "name": "nav Menu sets the title",
+      "ok": true,
+      "detail": "Menu Manager · Luna Bites & Delights"
+    },
+    {
+      "name": "nav Menu sets the ground colour",
+      "ok": true,
+      "detail": "{\"blush\":true}"
+    },
+    {
+      "name": "nav Reports renders",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/analytics\"}"
+    },
+    {
+      "name": "nav Reports stays in one document",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nav Reports marks the active link",
+      "ok": true,
+      "detail": "{\"active\":\"/staff/analytics\",\"current\":\"/staff/analytics\"}"
+    },
+    {
+      "name": "nav Reports sets the title",
+      "ok": true,
+      "detail": "Luna Sales Dashboard"
+    },
+    {
+      "name": "nav Reports sets the ground colour",
+      "ok": true,
+      "detail": "{\"blush\":true}"
+    },
+    {
+      "name": "nav Notes renders",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/notes\"}"
+    },
+    {
+      "name": "nav Notes stays in one document",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nav Notes marks the active link",
+      "ok": true,
+      "detail": "{\"active\":\"/staff/notes\",\"current\":\"/staff/notes\"}"
+    },
+    {
+      "name": "nav Notes sets the title",
+      "ok": true,
+      "detail": "Customer Notes · Luna Bites & Delights"
+    },
+    {
+      "name": "nav Notes sets the ground colour",
+      "ok": true,
+      "detail": "{\"blush\":true}"
+    },
+    {
+      "name": "nav Live Orders renders",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/kds\"}"
+    },
+    {
+      "name": "nav Live Orders stays in one document",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nav Live Orders marks the active link",
+      "ok": true,
+      "detail": "{\"active\":\"/staff/kds\",\"current\":\"/staff/kds\"}"
+    },
+    {
+      "name": "nav Live Orders sets the title",
+      "ok": true,
+      "detail": "Luna Live Operations"
+    },
+    {
+      "name": "nav Live Orders sets the ground colour",
+      "ok": true,
+      "detail": "{\"blush\":false}"
+    },
+    {
+      "name": "back restores /staff/notes",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/notes\",\"active\":\"/staff/notes\",\"current\":\"/staff/notes\",\"title\":\"Customer Notes · Luna Bites & Delights\",\"shell\":true,\"blush\":true}"
+    },
+    {
+      "name": "back restores /staff/analytics",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/analytics\",\"active\":\"/staff/analytics\",\"current\":\"/staff/analytics\",\"title\":\"Luna Sales Dashboard\",\"shell\":true,\"blush\":true}"
+    },
+    {
+      "name": "back restores /staff/menu",
+      "ok": true,
+      "detail": "{\"path\":\"/staff/menu\",\"active\":\"/staff/menu\",\"current\":\"/staff/menu\",\"title\":\"Menu Manager · Luna Bites & Delights\",\"shell\":true,\"blush\":true}"
+    },
+    {
+      "name": "forward returns to the board",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "overview paints numbers from cache",
+      "ok": true,
+      "detail": "[\"₱0\",\"0\",\"₱0\",\"0\"]"
+    },
+    {
+      "name": "screenshot ts-staff-nav-dashboard-320.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-menu-320.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-kds-320.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-dashboard-390.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-menu-390.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-kds-390.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-dashboard-768.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-menu-768.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-kds-768.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-dashboard-1440.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-menu-1440.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "screenshot ts-staff-nav-kds-1440.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "no page reload during navigation",
+      "ok": true,
+      "detail": "{\"documents\":0,\"startLoads\":1,\"endLoads\":1}"
+    },
+    {
+      "name": "logout leaves the workspace",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "no console errors",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "errors": []
+}

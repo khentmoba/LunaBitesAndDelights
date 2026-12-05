@@ -1,11 +1,11 @@
 // Every staff screen sits behind the sign-in gate until the session is staff.
 import { hasStoredStaffUser } from '../kiosk/staff-hint.ts';
+import { clearStaffCaches } from './cache.ts';
 import { mountLogin } from './login.ts';
-import { currentStaff, watchStaff, type Staff } from './session.ts';
+import { syncStaffRole } from './nav.ts';
+import { startRouter, stopRouter } from './router.ts';
+import { cachedStaff, currentStaff, watchStaff, type Staff } from './session.ts';
 import { closeAllDialogs } from './ui.ts';
-
-type Mount = (root: HTMLElement, staff: () => Staff | null) => (() => void) | void;
-type MountLoader = Mount | (() => Promise<Mount>);
 
 let swRegistered = false;
 
@@ -30,68 +30,73 @@ export function registerStaffServiceWorker(
   return true;
 }
 
-export function gate(root: HTMLElement, mount: MountLoader): void {
+/**
+ * Runs the staff gate. The workspace mounts on the first frame from the
+ * mirrored role, and Firebase Auth plus the token's real role confirm or
+ * reject it a moment later — the kitchen never watches a blank page while
+ * the SDK loads.
+ */
+export function gate(root: HTMLElement): void {
   if (!swRegistered) {
     swRegistered = registerStaffServiceWorker();
   }
   let shown: 'login' | 'screen' | null = null;
-  let dispose: (() => void) | void;
-  let mountSeq = 0;
-  let resolvedMount: Mount | null = null;
-  let loaderPromise: Promise<Mount> | null = null;
+  let disposeLogin: (() => void) | null = null;
+  let identity: Staff | null = cachedStaff();
+  let authSpoke = false;
 
-  const loadMount = (): Promise<Mount> => {
-    if (resolvedMount) return Promise.resolve(resolvedMount);
-    if (mount.length >= 1) {
-      resolvedMount = mount as Mount;
-      return Promise.resolve(resolvedMount);
-    }
-    loaderPromise ??= (mount as () => Promise<Mount>)().then(
-      (fn) => {
-        resolvedMount = fn;
-        return fn;
-      },
-      (err) => {
-        loaderPromise = null;
-        throw err;
-      },
-    );
-    return loaderPromise;
+  /** Ends the session's screen and drops the payloads it left behind. */
+  const leaveScreen = () => {
+    stopRouter();
+    // The screen's teardown writes its last payload, so this runs after it.
+    clearStaffCaches();
   };
 
   const show = (want: 'login' | 'screen') => {
     if (want === shown) return;
-    const seq = ++mountSeq;
-    closeAllDialogs();
-    dispose?.();
-    dispose = undefined;
     shown = want;
+    closeAllDialogs();
+    disposeLogin?.();
+    disposeLogin = null;
     document.body.classList.toggle('is-gated', want === 'login');
     if (want === 'screen') {
-      void loadMount().then(
-        (fn) => {
-          if (seq !== mountSeq || shown !== 'screen') return;
-          dispose = fn(root, currentStaff);
-        },
-        () => {
-          if (seq !== mountSeq || shown !== 'screen') return;
-          show('login');
-        },
-      );
-    } else dispose = mountLogin(root);
+      startRouter(root, currentStaff);
+    } else {
+      leaveScreen();
+      disposeLogin = mountLogin(root) ?? null;
+    }
   };
+
+  if (cachedStaff()) show('screen');
 
   void hasStoredStaffUser()
     .then((hasStaff) => {
+      // A first-paint hint only: once Auth has answered it is authoritative,
+      // and a late IndexedDB read must not overrule it.
+      if (authSpoke) return;
       if (hasStaff) {
-        void loadMount().catch(() => {});
-      } else if (shown === null) {
+        if (shown !== 'screen') show('screen');
+      } else if (shown !== 'login') {
         show('login');
       }
     })
     .catch(() => {});
 
   watchStaff((staff) => {
-    show(staff ? 'screen' : 'login');
+    authSpoke = true;
+    if (!staff) {
+      show('login');
+      return;
+    }
+    if (shown !== 'screen') {
+      show('screen');
+    } else if (identity?.username !== staff.username || identity?.role !== staff.role) {
+      // A different staff member is already drawn into the mounted screen's
+      // header, and the previous one's orders and notes are in the cache.
+      leaveScreen();
+      startRouter(root, currentStaff);
+    }
+    identity = staff;
+    syncStaffRole(root, staff);
   });
 }

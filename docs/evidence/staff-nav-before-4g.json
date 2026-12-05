@@ -1,0 +1,265 @@
+{
+  "label": "before-4g",
+  "net": "slow4g",
+  "cpu": 4,
+  "runs": [
+    {
+      "phase": "boot",
+      "round": 1,
+      "destination": "Live Orders",
+      "path": "/staff/kds",
+      "blankMs": null,
+      "contentMs": 506,
+      "blankSamples": 0,
+      "documents": 1,
+      "bytes": 0,
+      "boardMs": 499
+    },
+    {
+      "phase": "boot",
+      "round": 2,
+      "destination": "Live Orders",
+      "path": "/staff/kds",
+      "blankMs": null,
+      "contentMs": 467,
+      "blankSamples": 0,
+      "documents": 1,
+      "bytes": 0,
+      "boardMs": 460
+    },
+    {
+      "phase": "boot",
+      "round": 3,
+      "destination": "Live Orders",
+      "path": "/staff/kds",
+      "blankMs": null,
+      "contentMs": 463,
+      "blankSamples": 0,
+      "documents": 1,
+      "bytes": 0,
+      "boardMs": 457
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 4,
+      "contentMs": 405,
+      "blankSamples": 15,
+      "documents": 1,
+      "bytes": 66451
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 5,
+      "contentMs": 512,
+      "blankSamples": 15,
+      "documents": 1,
+      "bytes": 69072
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 642,
+      "contentMs": 1888,
+      "blankSamples": 18,
+      "documents": 1,
+      "bytes": 53012
+    },
+    {
+      "phase": "cold",
+      "round": 1,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 349,
+      "contentMs": 2008,
+      "blankSamples": 13,
+      "documents": 1,
+      "bytes": 29544
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 5,
+      "contentMs": 337,
+      "blankSamples": 13,
+      "documents": 1,
+      "bytes": 39281
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 5,
+      "contentMs": 478,
+      "blankSamples": 15,
+      "documents": 1,
+      "bytes": 37738
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 4,
+      "contentMs": 561,
+      "blankSamples": 14,
+      "documents": 1,
+      "bytes": 38893
+    },
+    {
+      "phase": "warm",
+      "round": 1,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 5,
+      "contentMs": 547,
+      "blankSamples": 14,
+      "documents": 1,
+      "bytes": 22854
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Overview",
+      "path": "/staff/dashboard",
+      "blankMs": 4,
+      "contentMs": 342,
+      "blankSamples": 16,
+      "documents": 1,
+      "bytes": 38981
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Menu",
+      "path": "/staff/menu",
+      "blankMs": 3,
+      "contentMs": 435,
+      "blankSamples": 12,
+      "documents": 1,
+      "bytes": 37504
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Reports",
+      "path": "/staff/analytics",
+      "blankMs": 5,
+      "contentMs": 581,
+      "blankSamples": 15,
+      "documents": 1,
+      "bytes": 39127
+    },
+    {
+      "phase": "warm",
+      "round": 2,
+      "destination": "Notes",
+      "path": "/staff/notes",
+      "blankMs": 332,
+      "contentMs": 512,
+      "blankSamples": 14,
+      "documents": 1,
+      "bytes": 23200
+    }
+  ],
+  "summary": {
+    "boot": [
+      {
+        "destination": "Live Orders",
+        "blankMs": null,
+        "contentMs": 467,
+        "documents": 1,
+        "bytes": 0,
+        "blankSamples": 0,
+        "samples": 3
+      }
+    ],
+    "cold": [
+      {
+        "destination": "Overview",
+        "blankMs": 4,
+        "contentMs": 405,
+        "documents": 1,
+        "bytes": 66451,
+        "blankSamples": 15,
+        "samples": 1
+      },
+      {
+        "destination": "Menu",
+        "blankMs": 5,
+        "contentMs": 512,
+        "documents": 1,
+        "bytes": 69072,
+        "blankSamples": 15,
+        "samples": 1
+      },
+      {
+        "destination": "Reports",
+        "blankMs": 642,
+        "contentMs": 1888,
+        "documents": 1,
+        "bytes": 53012,
+        "blankSamples": 18,
+        "samples": 1
+      },
+      {
+        "destination": "Notes",
+        "blankMs": 349,
+        "contentMs": 2008,
+        "documents": 1,
+        "bytes": 29544,
+        "blankSamples": 13,
+        "samples": 1
+      }
+    ],
+    "warm": [
+      {
+        "destination": "Overview",
+        "blankMs": 5,
+        "contentMs": 340,
+        "documents": 1,
+        "bytes": 39131,
+        "blankSamples": 15,
+        "samples": 2
+      },
+      {
+        "destination": "Menu",
+        "blankMs": 4,
+        "contentMs": 457,
+        "documents": 1,
+        "bytes": 37621,
+        "blankSamples": 14,
+        "samples": 2
+      },
+      {
+        "destination": "Reports",
+        "blankMs": 5,
+        "contentMs": 571,
+        "documents": 1,
+        "bytes": 39010,
+        "blankSamples": 15,
+        "samples": 2
+      },
+      {
+        "destination": "Notes",
+        "blankMs": 169,
+        "contentMs": 530,
+        "documents": 1,
+        "bytes": 23027,
+        "blankSamples": 14,
+        "samples": 2
+      }
+    ]
+  },
+  "errors": []
+}

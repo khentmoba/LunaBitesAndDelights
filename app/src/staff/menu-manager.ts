@@ -9,6 +9,7 @@ import {
   type MenuOverridesMap,
 } from '../kiosk/menu-overrides.ts';
 import { snack } from '../kiosk/snackbar.ts';
+import { peekCache, writeCache } from './cache.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
@@ -281,6 +282,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let mode: MenuFilterMode = 'all';
   let sectionFilter = 'all';
   let searchQuery = '';
+  let hasCachedMenu = false;
+  let refreshing = false;
   let overrides: MenuOverridesMap = {};
   let customItems: CustomMenuItemsMap = {};
   let entries: CatalogEntry[] = buildCatalogEntries();
@@ -459,7 +462,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         (c) => `<button type="button" role="tab" aria-selected="${sectionFilter === c.id ? 'true' : 'false'}" class="smenu__cat${sectionFilter === c.id ? ' is-active' : ''}" data-cat="${esc(c.id)}">${esc(c.title)}</button>`,
       )
       .join('');
-    refreshBtn.disabled = loading;
+    refreshBtn.disabled = loading || refreshing;
   }
 
   function renderList() {
@@ -500,7 +503,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   async function loadOverrides() {
     if (!getStaff()) return;
     const seq = ++fetchSeq;
-    loading = true;
+    if (!hasCachedMenu) loading = true;
+    refreshing = true;
     error = null;
     renderControls();
     try {
@@ -509,12 +513,15 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       overrides = loaded.items;
       customItems = loaded.customItems;
       rebuildCatalog();
+      writeCache('menu-config', { items: overrides, customItems });
+      hasCachedMenu = true;
     } catch (e) {
       if (disposed || seq !== fetchSeq) return;
       error = staffErrorMessage(e, 'Could not load menu overrides', 'Could not load live menu settings. Tap refresh to retry.');
     }
     if (disposed || seq !== fetchSeq) return;
     loading = false;
+    refreshing = false;
     render();
   }
 
@@ -543,6 +550,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           customItems = res.customItems;
           rebuildCatalog();
         }
+        writeCache('menu-config', { items: overrides, customItems });
+        hasCachedMenu = true;
         snack(successMsg, { color: '#1E7A3C', seconds: 3 });
       } else {
         error = 'Could not save menu change. Please try again.';
@@ -863,6 +872,14 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     }
   }, { signal });
 
+  const cached = peekCache<{ items: MenuOverridesMap; customItems: CustomMenuItemsMap }>('menu-config');
+  if (cached) {
+    overrides = cached.items;
+    customItems = cached.customItems;
+    rebuildCatalog();
+    loading = false;
+    hasCachedMenu = true;
+  }
   render();
   void loadOverrides();
   return () => {

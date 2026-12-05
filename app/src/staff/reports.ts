@@ -3,6 +3,7 @@
 import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
+import { peekCache, writeCache } from './cache.ts';
 import { staffErrorMessage, type Staff } from './session.ts';
 import { fmt, formatMonthAxisLabel, label, PRESETS, type Preset, phtToday, presetRange, shortFmt } from './report-data.ts';
 import { cameFromApp, esc, go, icon, int, num, showDialog } from './ui.ts';
@@ -16,6 +17,8 @@ interface Report {
   title: string;
   refreshTip: string;
   fetch: () => Promise<Data>;
+  /** Cache key for the current request. */
+  key?: () => string;
   failMsg: string;
   loadMsg: string;
   /** Markup above the scrolling body that stays put (the lifetime date filter). */
@@ -26,6 +29,7 @@ interface Report {
 
 function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report): () => void {
   let loading = false;
+  let refreshing = false;
   let error: string | null = null;
   let data: Data = {};
   let disposed = false;
@@ -68,24 +72,35 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
   async function load() {
     if (!getStaff()) return;
     const seq = ++fetchSeq;
-    loading = true;
+    const key = r.key?.();
+    const cached = key ? peekCache<Data>(key) : null;
+    if (cached) {
+      data = cached;
+      loading = false;
+    } else {
+      loading = true;
+    }
+    refreshing = true;
     error = null;
     render();
     try {
       const d = await r.fetch();
       if (disposed || seq !== fetchSeq) return;
-      if (d.success === true) data = d;
-      else error = typeof d.message === 'string' ? d.message : r.failMsg;
+      if (d.success === true) {
+        data = d;
+        if (key) writeCache(key, d);
+      } else error = typeof d.message === 'string' ? d.message : r.failMsg;
     } catch (e) {
       if (disposed || seq !== fetchSeq) return;
       error = staffErrorMessage(e, r.loadMsg, 'Error connecting to server. Please try again.');
     }
     loading = false;
+    refreshing = false;
     if (!disposed && seq === fetchSeq) render();
   }
 
   function render() {
-    refresh.disabled = loading;
+    refresh.disabled = loading || refreshing;
     main.innerHTML = loading
       ? '<div class="rep__center"><span class="rspin" role="progressbar" aria-label="Loading"></span></div>'
       : error !== null
@@ -145,6 +160,7 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
   return mountReport(root, getStaff, {
     tab: 'today',
     title: 'SALES DASHBOARD',
+    key: () => 'analytics',
     refreshTip: 'Refresh Metrics',
     fetch: () => callFn<Data>('getSalesAnalytics'),
     failMsg: 'Failed to load analytics.',
@@ -241,6 +257,12 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
   return mountReport(root, getStaff, {
     tab: 'lifetime',
     title: 'LIFETIME SALES REPORT',
+    key: () => {
+      const range = presetRange(preset, custom);
+      return preset === 'custom' && range
+        ? `lifetime:${preset}:${range.startDate}:${range.endDate}`
+        : `lifetime:${preset}`;
+    },
     refreshTip: 'Refresh',
     fetch: () => callFn<Data>('getLifetimeSalesReport', presetRange(preset, custom) ?? {}),
     failMsg: 'Failed to load report.',
