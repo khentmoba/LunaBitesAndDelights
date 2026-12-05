@@ -303,17 +303,19 @@ try {
 
 writeFileSync(join(outDir, 'misc-fees-e2e.json'), JSON.stringify({ steps, errors }, null, 2) + '\n');
 const live = steps.find((x) => x.step === 'fee saved on the live order');
+const added = steps.find((x) => x.step === 'pos fee added');
 const pos = steps.find((x) => x.step === 'pos order placed');
 const sheet = steps.find((x) => x.step === 'fee sheet open');
 const shopper = steps.find((x) => x.step === 'pos draft without a staff session');
 const ok = live?.orderFeesTotal === 20
   && live?.orderTotal === FOOD_TOTAL + 20
   && live?.mirrorTotal === FOOD_TOTAL + 20
-  && pos?.typedTotal === '₱168'
-  && shopper?.feeRows === 0
-  && shopper?.total === '₱138'
+  && sheet?.style?.radius === '8px'
+  && added?.typedTotal === '₱168'
+  && added?.total === '₱168'
   && pos?.feesTotal === 30
   && pos?.totalAmount === 138 + 30
-  && sheet?.style?.radius === '8px'
+  && shopper?.feeRows === 0
+  && shopper?.total === '₱138'
   && errors.length === 0;
 if (!ok) { console.error('fees e2e failed', errors); process.exit(1); }
