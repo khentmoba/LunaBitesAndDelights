@@ -7,6 +7,12 @@ export interface KdsItem {
   qty?: number;
 }
 
+/** A manual charge staff put on the order (delivery fee, lunch box, packaging). */
+export interface KdsFee {
+  label?: string;
+  amount?: number;
+}
+
 /** One order in the getActiveOrders callable's shape (`timestamp` an ISO string). */
 export interface KdsOrder {
   id?: string;
@@ -24,6 +30,8 @@ export interface KdsOrder {
   timestamp?: string;
   items?: KdsItem[];
   total?: number;
+  fees?: KdsFee[];
+  feesTotal?: number;
   [key: string]: unknown;
 }
 
@@ -85,6 +93,9 @@ export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {
       const items = (o.items ?? [])
         .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}`)
         .join(',');
+      const fees = (o.fees ?? [])
+        .map((f) => `${f.label ?? ''}:${f.amount ?? 0}`)
+        .join(',');
       return [
         o.id ?? '',
         o.orderNumber ?? '',
@@ -98,6 +109,7 @@ export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {
         o.total ?? '',
         o.timestamp ?? '',
         items,
+        fees,
       ].join('|');
     })
     .join('\n');
@@ -177,6 +189,29 @@ export const isDelayed = (o: KdsOrder, now: number): boolean => (o.status ?? 'Pe
 
 export const qtyOf = (i: KdsItem): number => Math.trunc(Number(i.quantity ?? i.qty ?? 1));
 
+/** The order's stored total, as a number the board can do arithmetic on. */
+export const totalOf = (o: KdsOrder): number => {
+  const n = Number(o.total ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+/** Manual fees on the order, cleaned for display: no blank labels, no zero amounts. */
+export function feesOf(o: KdsOrder): { label: string; amount: number }[] {
+  if (!Array.isArray(o.fees)) return [];
+  const fees: { label: string; amount: number }[] = [];
+  for (const fee of o.fees) {
+    const label = String(fee?.label ?? '').trim();
+    const amount = Math.trunc(Number(fee?.amount ?? 0));
+    if (label && Number.isFinite(amount) && amount > 0) fees.push({ label, amount });
+  }
+  return fees;
+}
+
+export const feesTotalOf = (o: KdsOrder): number => feesOf(o).reduce((sum, fee) => sum + fee.amount, 0);
+
+/** What the food costs, before the fees staff added on top. */
+export const itemsTotalOf = (o: KdsOrder): number => Math.max(0, totalOf(o) - feesTotalOf(o));
+
 /** Dart's toString for a JSON number: 263 → "263", 2.5 → "2.5". */
 export const numText = (v: unknown): string => (typeof v === 'number' ? String(v) : String(v ?? 0));
 
@@ -188,11 +223,15 @@ export function dispatchNote(o: KdsOrder): string {
   const num = o.orderNumber ?? o.id;
   const phone = (o.customerPhone ?? '').trim();
   const addr = (o.customerAddress ?? '').trim();
-  const total = numText(o.total ?? 0);
+  const total = numText(totalOf(o));
   const method = o.paymentMethod ?? 'Cash';
   const paid = (o.paymentStatus ?? '').toUpperCase() === 'PAID';
   const items = (o.items ?? []).map((i) => `  • ${i.quantity ?? i.qty ?? 1}x ${i.name}${i.variant ? ` (${i.variant})` : ''}`).join('\n');
+  const fees = feesOf(o);
+  const feeLines = fees.map((f) => `➕ ${f.label}: ₱${f.amount}`);
   const maps = o.lat != null && o.lng != null ? mapsDirectionsUrl(o.lat, o.lng) : '';
+  // A delivery fee staff already priced replaces the rider-confirms line.
+  const riderConfirms = !fees.some((f) => f.label.toLowerCase().includes('delivery'));
   return [
     `🛵 *LUNA BITES & DELIGHTS — #${num}*`,
     `👤 Customer: ${o.customerName ?? 'Customer'}`,
@@ -203,7 +242,8 @@ export function dispatchNote(o: KdsOrder): string {
     '🛒 *Items:*',
     items,
     '',
-    `💰 Food Total: ₱${total} (${paid ? `PAID (${method})` : `COLLECT ₱${total}`})`,
-    '🚚 Delivery fee: Confirmed by rider upon delivery',
+    ...(feeLines.length ? ['💵 *Fees:*', ...feeLines, ''] : []),
+    `💰 ${fees.length ? 'Total' : 'Food Total'}: ₱${total} (${paid ? `PAID (${method})` : `COLLECT ₱${total}`})`,
+    ...(riderConfirms ? ['🚚 Delivery fee: Confirmed by rider upon delivery'] : []),
   ].join('\n');
 }

@@ -15,6 +15,7 @@ import { readFileSync, writeFileSync, statSync, existsSync, rmSync, mkdtempSync 
 import { dirname, join, extname, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './emulator_ports.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -52,8 +53,10 @@ const server = createServer((req, res) => {
   if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
   if (!existsSync(file) && existsSync(`${file}.html`)) file = `${file}.html`;
   if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' });
-  res.end(readFileSync(file));
+  const ext = extname(file);
+  res.writeHead(200, { 'Content-Type': TYPES[ext] ?? 'application/octet-stream' });
+  const body = readFileSync(file);
+  res.end(REWRITTEN_TYPES.has(ext) ? rewriteEmulatorPorts(body.toString('utf8')) : body);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;

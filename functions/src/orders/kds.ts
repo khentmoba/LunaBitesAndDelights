@@ -109,6 +109,19 @@ const countItems = (items: unknown): number => Array.isArray(items)
   ? items.reduce((sum: number, item: any) => sum + itemQty(item), 0)
   : 0;
 
+/** Manual fees a staff member put on the order, in the shape the board renders. */
+const projectFees = (raw: unknown): Array<{ label: string; amount: number }> => {
+  if (!Array.isArray(raw)) return [];
+  const fees: Array<{ label: string; amount: number }> = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const label = String((entry as any).label ?? '').trim();
+    const amount = nonNegFinite((entry as any).amount);
+    if (label && amount > 0) fees.push({ label, amount });
+  }
+  return fees;
+};
+
 // #17: trimmed projection — only what the KDS screen renders. Never ...data.
 export const projectOrder = (id: string, d: FirebaseFirestore.DocumentData) => {
   const rawItems = Array.isArray(d.items) ? d.items : [];
@@ -136,6 +149,8 @@ export const projectOrder = (id: string, d: FirebaseFirestore.DocumentData) => {
     }),
     itemsCount: rawItems.reduce((s: number, i: any) => s + itemQty(i), 0),
     total: nonNegFinite(d.totalAmount),
+    fees: projectFees(d.fees),
+    feesTotal: nonNegFinite(d.feesTotal),
     type: String(d.type || ''),
     status: String(d.status || 'Pending'),
     timestamp: toIsoTimestamp(d.timestamp),
@@ -241,6 +256,8 @@ export function projectKdsMirrorOrder(id: string, d: FirebaseFirestore.DocumentD
     items: Array.isArray(d.items) ? d.items : [],
     itemsCount: validStoredItemsCount(d.itemsCount) ?? countItems(d.items),
     total: nonNegFinite(d.total),
+    fees: projectFees(d.fees),
+    feesTotal: nonNegFinite(d.feesTotal),
     type: String(d.type || ''),
     status: String(d.status || 'Pending'),
     timestamp: toIsoTimestamp(d.timestamp ?? d.ts),

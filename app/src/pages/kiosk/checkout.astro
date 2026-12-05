@@ -1,5 +1,6 @@
 ---
 import Kiosk from '../../layouts/Kiosk.astro';
+import '../../kiosk/fee-sheet.css';
 import { glyph, type IconName } from '../../kiosk/icons';
 
 const tile = (group: string, value: string, label: string, icon: IconName, soon = false) => ({ group, value, label, icon, soon });
@@ -27,11 +28,13 @@ const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', '
         <h2 class="co-label" id="summary-title">ORDER SUMMARY</h2>
         <ul class="co-lines" data-lines></ul>
         <div class="co-divider" aria-hidden="true"></div>
+        <ul class="co-fees" data-fees hidden></ul>
         <p class="co-fee" data-delivery hidden>Delivery fee applies. Your rider will confirm the amount, charged separately from your food order.</p>
         <div class="co-total">
           <span class="co-total__label" data-total-label>TOTAL</span>
           <span class="co-total__price" data-total></span>
         </div>
+        <button type="button" class="co-feeadd" data-add-fee hidden><span class="icon" aria-hidden="true">{glyph('payments_rounded')}</span><span data-fee-label>ADD A FEE</span></button>
       </section>
 
       <h2 class="co-label co-section">ORDER TYPE</h2>
@@ -159,6 +162,14 @@ body { overflow: hidden; }
 .co-fee:not([hidden]) + .co-total { margin-top: 12px; }
 .co-total__label { font-size: 20px; font-weight: 800; letter-spacing: 1.5px; line-height: 1.2; }
 .co-total__price { font-size: 28px; font-weight: 800; letter-spacing: -.6px; line-height: 1.08; font-variant-numeric: tabular-nums; }
+/* Fees staff added: priced like a slip line, above the total they feed. */
+.co-fees { margin: 0; padding: 0; list-style: none; }
+.co-fees__row { display: flex; align-items: baseline; gap: 8px; padding: 10px 0 0; }
+.co-fees__name { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--pink-ink); overflow-wrap: anywhere; }
+.co-fees__amt { flex: none; font-size: 15px; font-weight: 800; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.co-feeadd { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; margin-top: 12px; border-radius: var(--radius); background: var(--blush-paper); box-shadow: inset 0 0 0 1.5px var(--pink-ink); color: var(--pink-ink); font-size: 13px; font-weight: 800; letter-spacing: 1px; line-height: 1.2; }
+.co-feeadd .icon { font-size: 18px; }
+.co-feeadd:hover { background: var(--blush-light); }
 
 .co-section { margin-top: 20px; margin-bottom: 12px; }
 .co-tiles { display: flex; gap: 10px; }
@@ -246,6 +257,8 @@ body { overflow: hidden; }
 <script>
 import { cart, peso } from '../../kiosk/cart';
 import { $, esc } from '../../kiosk/dom';
+import { openFeeSheet } from '../../kiosk/fee-sheet';
+import { feesTotal, normalizeFeeList, type OrderFee } from '../../kiosk/fees';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { DRAFT, PENDING, RECEIPT, load, resolveStaffCheckoutSync, save, type CheckoutDraft, type PendingPayment, type Receipt } from '../../kiosk/handoff';
@@ -280,6 +293,7 @@ let lastAnnouncedPhoneError = '';
 const fresh = (): CheckoutDraft => ({
   name: '', phone: '', address: '', orderType: 'Pickup', paymentMethod: 'Cash',
   lat: STORE.lat, lng: STORE.lng, pinned: false, distance: 0, pendingDocId: null, pendingNumber: null,
+  fees: [],
 });
 let draft: CheckoutDraft = fresh();
 let loading = false;
@@ -355,8 +369,24 @@ function clearPending() {
   delete draft.pendingCart;
   delete draft.idempotencyKey;
 }
-/** The saved GCash order only stands for the cart it was saved with. */
-const cartKey = () => JSON.stringify(orderItems(cart.items()));
+
+/**
+ * Fees are a staff tool, so a shopper never sees or pays them. This is the only
+ * place the rest of the page reads them: a draft left behind by a POS session
+ * must not survive into a kiosk shopper's total when the staff state never
+ * resolves (no stored staff user, so `syncStaff` never runs).
+ *
+ * The draft itself keeps its fees either way. Wiping them here would be lost on
+ * the next `persist()` before the staff role resolves, and `syncStaff` re-runs
+ * `restore()` afterwards, so a real POS staff member would come back to nothing.
+ */
+const effectiveFees = (): OrderFee[] => (isStaff ? normalizeFeeList(draft.fees) : []);
+
+/** The saved GCash order only stands for the cart and fees it was saved with. */
+const cartKey = () => JSON.stringify({ items: orderItems(cart.items()), fees: effectiveFees() });
+
+/** Everything the customer owes: the food plus the fees staff put on it. */
+const orderTotal = () => cart.totalPrice() + feesTotal(effectiveFees());
 
 function renderCart() {
   const items = cart.items();
@@ -367,7 +397,19 @@ function renderCart() {
   $('[data-lines]').innerHTML = items
     .map((i) => `<li class="co-line"><span class="co-line__qty">${i.quantity}x</span><span class="co-line__name">${esc(i.name)}${i.variant ? ` (${esc(i.variant)})` : ''}</span><span class="co-line__price">${peso(i.price * i.quantity)}</span></li>`)
     .join('');
-  $('[data-total]').textContent = peso(cart.totalPrice());
+  renderFees();
+}
+
+function renderFees() {
+  const fees = effectiveFees();
+  const list = $<HTMLElement>('[data-fees]');
+  list.hidden = fees.length === 0;
+  list.innerHTML = fees
+    .map((f) => `<li class="co-fees__row"><span class="co-fees__name">${esc(f.label)}</span><span class="co-fees__amt">+${peso(f.amount)}</span></li>`)
+    .join('');
+  $<HTMLElement>('[data-add-fee]').hidden = !isStaff;
+  $('[data-fee-label]').textContent = fees.length ? 'EDIT FEES' : 'ADD A FEE';
+  $('[data-total]').textContent = peso(orderTotal());
 }
 
 function renderStaff() {
@@ -377,6 +419,7 @@ function renderStaff() {
   $('[data-order-types]').classList.toggle('co-tiles--4', isStaff);
   $('[data-name-label]').textContent = isStaff ? 'FULL NAME (OPTIONAL FOR POS)' : 'FULL NAME';
   $('[data-phone-label]').textContent = isStaff ? 'CONTACT NUMBER (OPTIONAL FOR POS)' : 'CONTACT NUMBER';
+  renderFees();
   renderPhoneState(false);
 }
 
@@ -390,8 +433,9 @@ function renderForm() {
     tile.setAttribute('aria-checked', String(on));
   }
   $('[data-gcash]').hidden = draft.paymentMethod !== 'GCash';
-  $('[data-delivery]').hidden = !delivery;
-  $('[data-total-label]').textContent = delivery ? 'FOOD TOTAL' : 'TOTAL';
+  const pricedDelivery = effectiveFees().some((f) => f.label.toLowerCase().includes('delivery'));
+  $('[data-delivery]').hidden = !delivery || pricedDelivery;
+  $('[data-total-label]').textContent = delivery && !pricedDelivery ? 'FOOD TOTAL' : 'TOTAL';
   $('[data-details-label]').textContent = delivery ? 'DELIVERY DETAILS' : 'CUSTOMER DETAILS';
   $('[data-delivery-fields]').hidden = !delivery;
 
@@ -411,12 +455,14 @@ function renderForm() {
   confirmBtn.setAttribute('aria-busy', String(loading));
   if (loading) confirmBtn.innerHTML = '<span class="spinner" aria-label="Placing your order"></span>';
   else confirmBtn.textContent = draft.orderType === 'Walk-In' || draft.orderType === 'Others' ? 'CONFIRM POS ORDER' : draft.orderType === 'Pickup' ? 'CONFIRM PICKUP ORDER' : 'PLACE DELIVERY ORDER';
+  renderFees();
 }
 
 /** Runs on first load and when the page comes back from the map or GCash. */
 function restore() {
   const saved = load<CheckoutDraft>(DRAFT);
   draft = { ...fresh(), ...saved };
+  draft.fees = normalizeFeeList(draft.fees);
   if (isStaff && !saved) {
     draft.orderType = 'Walk-In';
     draft.paymentMethod = 'Cash';
@@ -483,6 +529,25 @@ $('[data-pin]').addEventListener('click', (e) => {
   }
   persist();
 });
+
+// Fees are a staff tool: a kiosk shopper never sees the button, and the callable
+// drops any fees a non-staff caller sends.
+$('[data-add-fee]').addEventListener('click', () => {
+  if (loading || !isStaff) return;
+  const current = effectiveFees();
+  void openFeeSheet({
+    fees: current,
+    baseTotal: cart.totalPrice(),
+    subtitle: 'POS WALK-IN ORDER',
+    saveLabel: 'USE THESE FEES',
+  }).then((next) => {
+    if (!next) return;
+    draft.fees = next;
+    clearPending();
+    persist();
+    renderForm();
+  });
+});
 document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => popTo('/kiosk/cart')));
 
 form.addEventListener('submit', (e) => {
@@ -519,7 +584,8 @@ async function submit() {
   loading = true;
   renderForm();
 
-  let total = cart.totalPrice();
+  let total = orderTotal();
+  const fees = effectiveFees();
   const now = new Date();
   const timeStr = localStamp(now);
   const submitAsStaff = isStaff;
@@ -546,10 +612,12 @@ async function submit() {
     paymentMethod: draft.paymentMethod,
     paymentStatus: statuses.paymentStatus,
     status: statuses.status,
+    ...(fees.length ? { fees } : {}),
   };
 
   let errorCode: string | undefined;
   let serverItems: import('../../kiosk/order').OrderItem[] | undefined;
+  let serverFees: OrderFee[] = fees;
   if (docId === null || draft.paymentMethod !== 'GCash' || submitAsStaff) {
     const key = cartKey();
     if (!draft.idempotencyKey || draft.pendingCart !== key) {
@@ -564,6 +632,7 @@ async function submit() {
     if (result.orderId) orderNumber = result.orderId;
     if (typeof result.totalAmount === 'number') total = result.totalAmount;
     serverItems = result.items;
+    if (result.fees) serverFees = result.fees;
   }
 
   loading = false;
@@ -595,6 +664,7 @@ async function submit() {
   const receipt: Receipt = {
     orderNumber, customerName: name, customerAddress: address, customerPhone: phone,
     items: receiptItems, total, timeStr, isWalkIn: order.type === 'Walk-In', orderType: order.type, telegramSent,
+    ...(serverFees.length ? { fees: serverFees } : {}),
   };
 
   if (order.paymentMethod === 'GCash' && !submitAsStaff) {

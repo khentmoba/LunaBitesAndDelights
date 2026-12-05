@@ -71,8 +71,38 @@ test('kitchen ticket omits address for non-delivery Others orders', () => {
   assert.match(kdsSrc, /\$\{delivery && addr \? `<p class="kslip__addr mb">Address:/);
 });
 
-test('live orders win over polled ones by default, and polledWins lets manual sync override stale cache', () => {
-  const merged = kds.mergeKdsOrders([{ ...orders[0], status: 'Preparing' }], orders);
+test('added fees read off the card and come out of the food total', () => {
+  const withFees = { ...orders[0], total: 235, fees: [{ label: 'Delivery fee', amount: 50 }], feesTotal: 50 };
+  assert.deepEqual(kds.feesOf(withFees), [{ label: 'Delivery fee', amount: 50 }]);
+  assert.equal(kds.feesTotalOf(withFees), 50);
+  assert.equal(kds.totalOf(withFees), 235);
+  assert.equal(kds.itemsTotalOf(withFees), 185);
+  // An order with no fees keeps its stored total as the food total.
+  assert.deepEqual(kds.feesOf(orders[0]), []);
+  assert.equal(kds.itemsTotalOf({ ...orders[0], total: 185 }), 185);
+  // Junk lines from a hand-edited document never reach the card.
+  assert.deepEqual(kds.feesOf({ ...orders[0], fees: [{ label: '', amount: 5 }, { label: 'Tip', amount: 0 }, { label: ' Box ', amount: 20 }] }), [{ label: 'Box', amount: 20 }]);
+});
+
+test('a fee change re-renders the card even when nothing else moved', () => {
+  const base = { ...orders[0], total: 185 };
+  const withFee = { ...base, total: 235, fees: [{ label: 'Delivery fee', amount: 50 }], feesTotal: 50 };
+  assert.notEqual(kds.kdsSnapshotSignature([base]), kds.kdsSnapshotSignature([withFee]));
+  assert.equal(kds.kdsSnapshotSignature([withFee]), kds.kdsSnapshotSignature([{ ...withFee }]));
+});
+
+test('the dispatch note prices the fees and drops the rider-confirms line once they are set', () => {
+  const withFee = kds.dispatchNote({ ...orders[0], total: 235, fees: [{ label: 'Delivery fee', amount: 50 }] });
+  assert.match(withFee, /➕ Delivery fee: ₱50/);
+  assert.match(withFee, /💰 Total: ₱235/);
+  assert.doesNotMatch(withFee, /Confirmed by rider/);
+
+  const withoutFee = kds.dispatchNote({ ...orders[0], total: 185 });
+  assert.match(withoutFee, /💰 Food Total: ₱185/);
+  assert.match(withoutFee, /Confirmed by rider upon delivery/);
+});
+
+test('live orders win over polled ones by default, and polledWins lets manual sync override stale cache', () => {  const merged = kds.mergeKdsOrders([{ ...orders[0], status: 'Preparing' }], orders);
   assert.deepEqual(merged.map((o) => o.id), ['d', 'c', 'b', 'a']);
   assert.equal(merged[3].status, 'Preparing');
   // Manual sync after a cached snapshot must let fresh polled data win.

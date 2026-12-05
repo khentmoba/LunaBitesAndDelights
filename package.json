@@ -6,7 +6,8 @@
     "setup": "node tool/ci-local.mjs --setup-only",
     "test:site": "node --test \"test/site/*.test.mjs\"",
     "e2e:order": "node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- firebase-tools emulators:exec --project demo-lunaexpress --only auth,firestore,functions \"node tool/parity/order_e2e.mjs\"",
-    "e2e:staff": "node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- firebase-tools emulators:exec --project demo-lunaexpress --only auth,firestore,functions \"node tool/parity/staff_e2e.mjs\""
+    "e2e:staff": "node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- firebase-tools emulators:exec --project demo-lunaexpress --only auth,firestore,functions \"node tool/parity/staff_e2e.mjs\"",
+    "e2e:fees": "node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- firebase-tools emulators:exec --project demo-lunaexpress --only auth,firestore,functions \"node tool/parity/fees_e2e.mjs\""
   },
   "devDependencies": {
     "firebase-tools": "^15.15.0",

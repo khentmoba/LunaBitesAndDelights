@@ -17,6 +17,7 @@ const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
 const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
 const { validReceipt, validPending } = await import('../../app/src/kiosk/handoff.ts');
+const fees = await import('../../app/src/kiosk/fees.ts');
 
 test('haversine stays finite for identical and antipodal-jitter coordinates', () => {
   assert.equal(order.haversine(9.020509, 125.517591, 9.020509, 125.517591), 0);
@@ -45,8 +46,78 @@ test('receipt handoff rejects corrupt shapes so the page never blanks out', () =
   assert.match(receiptSrc, /if \(delivery\) rows\.push\(\['ADDRESS'/);
 });
 
-test('geocode keeps a deadline on browsers without AbortSignal.any/timeout', () => {
-  const src = readFileSync(new URL('../../app/src/kiosk/geo.ts', import.meta.url), 'utf8');
+test('a fee is a name and whole pesos, and the rules say why not otherwise', () => {
+  assert.equal(fees.feeRejection('Lunch box', 20, []), null);
+  assert.equal(fees.feeRejection('', 20, []), 'Give this fee a name.');
+  assert.equal(fees.feeRejection('   ', 20, []), 'Give this fee a name.');
+  assert.match(fees.feeRejection('x'.repeat(41), 20, []), /under 40 characters/);
+  assert.equal(fees.feeRejection('Lunch box', null, []), 'Enter a whole peso amount.');
+  assert.match(fees.feeRejection('Lunch box', 20_001, []), /at most ₱20000/);
+  assert.match(fees.feeRejection('Lunch box', 20, new Array(8).fill({ label: 'x', amount: 1 })), /8 fees at most/);
+  assert.match(fees.feeRejection('Lunch box', 20, [{ label: 'Delivery fee', amount: 49_990 }]), /Fees can total ₱50000 at most/);
+});
+
+test('fee amounts are read from whatever the staff typed', () => {
+  assert.equal(fees.parseFeeAmount('50'), 50);
+  assert.equal(fees.parseFeeAmount('₱50'), 50);
+  assert.equal(fees.parseFeeAmount(' 50 '), 50);
+  // '.00' is how a whole amount gets typed; a real fraction is refused, never rounded or glued on.
+  assert.equal(fees.parseFeeAmount('50.00'), 50);
+  assert.equal(fees.parseFeeAmount('50,00'), 50);
+  assert.equal(fees.parseFeeAmount('5.50'), null);
+  assert.equal(fees.parseFeeAmount('5.5'), null);
+  assert.equal(fees.parseFeeAmount('0'), null);
+  assert.equal(fees.parseFeeAmount(''), null);
+  assert.equal(fees.parseFeeAmount('abc'), null);
+});
+
+test('the amount field keeps a typed decimal out of the whole part', () => {
+  assert.equal(fees.sanitizeFeeAmountInput('50'), '50');
+  assert.equal(fees.sanitizeFeeAmountInput('50.00'), '50.00');
+  assert.equal(fees.sanitizeFeeAmountInput('₱50'), '50');
+  assert.equal(fees.sanitizeFeeAmountInput('12a34'), '1234');
+  assert.equal(fees.sanitizeFeeAmountInput('50.0.0'), '50.00');
+  assert.equal(fees.sanitizeFeeAmountInput('123456.789'), '12345.78');
+});
+
+test('a fee list is trimmed, capped and never half-parsed', () => {
+  assert.deepEqual(fees.normalizeFeeList([{ label: ' Lunch   box ', amount: 20 }]), [{ label: 'Lunch box', amount: 20 }]);
+  assert.deepEqual(fees.normalizeFeeList(undefined), []);
+  assert.deepEqual(fees.normalizeFeeList([{ label: 'Box', amount: 0 }, { label: '', amount: 5 }, null]), []);
+  assert.equal(fees.normalizeFeeList(new Array(20).fill({ label: 'Box', amount: 5 })).length, 8);
+  assert.equal(fees.feesTotal([{ label: 'A', amount: 20 }, { label: 'B', amount: 5 }]), 25);
+  assert.equal(fees.sameFeeList([{ label: 'A', amount: 20 }], [{ label: 'A', amount: 20 }]), true);
+  assert.equal(fees.sameFeeList([{ label: 'A', amount: 20 }], [{ label: 'A', amount: 21 }]), false);
+  assert.equal(fees.sameFeeList([{ label: 'A', amount: 20 }], []), false);
+});
+
+test('a receipt may carry fees, and a malformed one is still rejected', () => {
+  const good = {
+    orderNumber: 'LU-1', customerName: 'Walk-in Customer', customerAddress: 'Walk-In', customerPhone: 'N/A',
+    timeStr: '2026-11-24 10:00', total: 119, orderType: 'Walk-In', isWalkIn: true, telegramSent: true,
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 99, quantity: 1 }],
+    fees: [{ label: 'Lunch box', amount: 20 }],
+  };
+  assert.equal(validReceipt(good), true);
+  assert.equal(validReceipt({ ...good, fees: undefined }), true);
+  assert.equal(validReceipt({ ...good, fees: [{ label: '', amount: 20 }] }), false);
+  assert.equal(validReceipt({ ...good, fees: [{ label: 'Lunch box', amount: 0 }] }), false);
+});
+
+test('staff-only fees stay behind one guarded reader in the checkout', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/checkout.astro', import.meta.url), 'utf8');
+  // A POS draft left on the tablet must not survive into a shopper's total when
+  // no staff session ever resolves, so every read goes through this one guard.
+  assert.match(src, /const effectiveFees = \(\): OrderFee\[\] => \(isStaff \? normalizeFeeList\(draft\.fees\) : \[\]\);/);
+  const unguarded = src
+    .split('\n')
+    .filter((line) => line.includes('draft.fees'))
+    .filter((line) => !line.includes('draft.fees ='))
+    .filter((line) => !line.includes('isStaff ? normalizeFeeList(draft.fees) : []'));
+  assert.deepEqual(unguarded, [], 'read draft.fees through effectiveFees()');
+});
+
+test('geocode keeps a deadline on browsers without AbortSignal.any/timeout', () => {  const src = readFileSync(new URL('../../app/src/kiosk/geo.ts', import.meta.url), 'utf8');
   assert.match(src, /typeof AbortSignal\.timeout === 'function'/);
   assert.match(src, /setTimeout\(\(\) => controller\.abort\(\), timeoutMs\)/);
   assert.doesNotMatch(src, /signal \?\? timeout/);
