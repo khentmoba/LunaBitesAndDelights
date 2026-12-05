@@ -1,0 +1,308 @@
+// The staff workspace is one document. The gate signs in once and this router
+// swaps screens inside #app, so a nav click never reloads the page: no white
+// frame, no re-download of the Firebase SDK, no second auth round trip.
+import type { StaffSection } from './nav.ts';
+import type { Staff } from './session.ts';
+import { closeAllDialogs, noteAppNavigation, setNavigateHook } from './ui.ts';
+
+export type StaffMount = (root: HTMLElement, staff: () => Staff | null) => (() => void) | void;
+
+export interface StaffScreen {
+  readonly path: string;
+  readonly section: StaffSection;
+  readonly label: string;
+  readonly title: string;
+  /** The Scaffold colour behind the screen, applied to <body> as the screen mounts. */
+  readonly ground: 'ground' | 'blush';
+  /** Extra paths that resolve here; /staff/ boots the live board. */
+  readonly aliases?: readonly string[];
+  load(): Promise<StaffMount>;
+}
+
+export const STAFF_SCREENS: readonly StaffScreen[] = [
+  {
+    path: '/staff/kds',
+    section: 'kds',
+    label: 'Live Orders',
+    title: 'Luna Live Operations',
+    ground: 'ground',
+    aliases: ['/staff'],
+    load: () => import('./kds.ts').then((m) => m.mountKds),
+  },
+  {
+    path: '/staff/dashboard',
+    section: 'dashboard',
+    label: 'Overview',
+    title: 'Luna Admin Dashboard',
+    ground: 'blush',
+    load: () => import('./dashboard.ts').then((m) => m.mountDashboard),
+  },
+  {
+    path: '/staff/menu',
+    section: 'menu',
+    label: 'Menu',
+    title: 'Menu Manager · Luna Bites & Delights',
+    ground: 'blush',
+    load: () => import('./menu-manager.ts').then((m) => m.mountMenuManager),
+  },
+  {
+    path: '/staff/analytics',
+    section: 'reports',
+    label: 'Reports',
+    title: 'Luna Sales Dashboard',
+    ground: 'blush',
+    load: () => import('./reports.ts').then((m) => m.mountAnalytics),
+  },
+  {
+    path: '/staff/lifetime',
+    section: 'reports',
+    label: 'Lifetime Sales',
+    title: 'Luna Lifetime Sales Report',
+    ground: 'blush',
+    load: () => import('./reports.ts').then((m) => m.mountLifetime),
+  },
+  {
+    path: '/staff/notes',
+    section: 'notes',
+    label: 'Notes',
+    title: 'Customer Notes · Luna Bites & Delights',
+    ground: 'blush',
+    load: () => import('./notes.ts').then((m) => m.mountNotes),
+  },
+];
+
+/** Trailing slashes are the same screen: /staff/ and /staff are the board. */
+const normalize = (path: string): string => (path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path);
+
+/** The screen a staff path resolves to, or null when it is not a staff screen. */
+export function staffScreenFor(path: string): StaffScreen | null {
+  const p = normalize(path);
+  return STAFF_SCREENS.find((s) => s.path === p || s.aliases?.includes(p)) ?? null;
+}
+
+let host: HTMLElement | null = null;
+let staffOf: () => Staff | null = () => null;
+let screen: StaffScreen | null = null;
+let dispose: (() => void) | null = null;
+let seq = 0;
+let running = false;
+let idleHandle = 0;
+/** The ground the first document shipped, restored when the workspace unmounts. */
+let documentBlush: boolean | null = null;
+const scrollMemo = new Map<string, number>();
+const loads = new WeakMap<StaffScreen, Promise<StaffMount>>();
+
+/** Imports a screen once; later navigations reuse the resolved module. */
+function loadScreen(s: StaffScreen): Promise<StaffMount> {
+  let pending = loads.get(s);
+  if (!pending) {
+    pending = s.load();
+    loads.set(s, pending);
+    pending.catch(() => loads.delete(s));
+  }
+  return pending;
+}
+
+/** A slim progress line under the nav while the next screen's chunk loads. */
+function setBusy(on: boolean): void {
+  if (on) document.documentElement.setAttribute('data-staff-busy', '');
+  else document.documentElement.removeAttribute('data-staff-busy');
+}
+
+function announce(text: string): void {
+  let live = document.querySelector<HTMLElement>('[data-staff-announcer]');
+  if (!live) {
+    live = document.createElement('p');
+    live.className = 'staff-announcer';
+    live.setAttribute('data-staff-announcer', '');
+    live.setAttribute('role', 'status');
+    live.setAttribute('aria-live', 'polite');
+    document.body.append(live);
+  }
+  live.textContent = text;
+}
+
+/** Moves focus to the new screen's heading so a keyboard user is not left in the old one. */
+function focusScreen(el: HTMLElement): void {
+  const target = el.querySelector<HTMLElement>('h1') ?? el;
+  if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+  // A heading is not interactive, so it takes no focus ring; the route
+  // announcer is what tells a screen reader the screen changed.
+  target.setAttribute('data-staff-focus', '');
+  try {
+    target.focus({ preventScroll: true });
+  } catch {
+    // Focus is a nicety; never let it break the swap.
+  }
+}
+
+/**
+ * Mounts `s` into the host. The previous screen stays on screen until the new
+ * module resolves, so a first visit shows the old page rather than a blank one.
+ */
+async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scrollTo?: number } = {}): Promise<void> {
+  if (!host) return;
+  // Every navigation invalidates an older one, including the fast path below:
+  // Back to the screen that is still mounted must not be overwritten by a
+  // screen whose chunk was already on its way.
+  const token = ++seq;
+  const same = screen === s;
+  const url = normalize(path);
+  if (location.pathname !== path) {
+    if (!same) scrollMemo.set(location.pathname, window.scrollY);
+    if (opts.replace) history.replaceState({ staff: url }, '', path);
+    else history.pushState({ staff: url }, '', path);
+  }
+  if (same) {
+    setBusy(false);
+    if (opts.scrollTo !== undefined) window.scrollTo(0, opts.scrollTo);
+    return;
+  }
+
+  setBusy(true);
+  let mount: StaffMount;
+  try {
+    mount = await loadScreen(s);
+  } catch {
+    // A stale deploy or an offline tablet: take the real page load instead.
+    setBusy(false);
+    location.assign(path);
+    return;
+  }
+  if (token !== seq || !host || !running) return;
+  setBusy(false);
+  closeAllDialogs();
+  try {
+    dispose?.();
+  } catch (e) {
+    console.warn('Staff screen teardown failed', e);
+  }
+  dispose = null;
+  screen = s;
+  document.title = s.title;
+  document.body.classList.toggle('staff--blush', s.ground === 'blush');
+  try {
+    dispose = mount(host, staffOf) ?? null;
+  } catch (e) {
+    console.error('Staff screen failed to mount', e);
+  }
+  window.scrollTo(0, opts.scrollTo ?? scrollMemo.get(path) ?? 0);
+  noteAppNavigation();
+  announce(s.label);
+  focusScreen(host);
+}
+
+/** Router-internal navigation for a staff path; false when it is not one. */
+export function staffNavigate(path: string, opts: { replace?: boolean } = {}): boolean {
+  if (!running) return false;
+  let url: URL;
+  try {
+    url = new URL(path, location.href);
+  } catch {
+    return false;
+  }
+  if (url.origin !== location.origin) return false;
+  const s = staffScreenFor(url.pathname);
+  if (!s) return false;
+  void show(s, url.pathname + url.search, opts);
+  return true;
+}
+
+const onDocumentClick = (ev: MouseEvent): void => {
+  if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const link = (ev.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+  if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+  let url: URL;
+  try {
+    url = new URL(link.href, location.href);
+  } catch {
+    return;
+  }
+  if (url.origin !== location.origin) return;
+  const s = staffScreenFor(url.pathname);
+  if (!s) return;
+  ev.preventDefault();
+  void show(s, url.pathname + url.search);
+};
+
+const prefetched = new Set<StaffScreen>();
+const onIntent = (ev: Event): void => {
+  const link = (ev.target as Element | null)?.closest?.('a[href]');
+  if (!link) return;
+  let url: URL;
+  try {
+    url = new URL((link as HTMLAnchorElement).href, location.href);
+  } catch {
+    return;
+  }
+  if (url.origin !== location.origin) return;
+  const s = staffScreenFor(url.pathname);
+  if (!s || s === screen || prefetched.has(s)) return;
+  prefetched.add(s);
+  void loadScreen(s).catch(() => prefetched.delete(s));
+};
+
+/** Warms every other screen's chunk once the first screen is settled. */
+function prefetchIdle(): void {
+  const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (conn?.saveData) return;
+  for (const s of STAFF_SCREENS) {
+    if (s === screen) continue;
+    void loadScreen(s).catch(() => {});
+  }
+}
+
+const onPopState = (): void => {
+  const s = staffScreenFor(location.pathname);
+  if (!s) {
+    location.reload();
+    return;
+  }
+  void show(s, location.pathname + location.search, { replace: true, scrollTo: scrollMemo.get(location.pathname) ?? 0 });
+};
+
+/** Mounts the screen for the current URL and starts handling staff navigation. */
+export function startRouter(hostEl: HTMLElement, getStaff: () => Staff | null): void {
+  if (running) {
+    stopRouter();
+  }
+  host = hostEl;
+  staffOf = getStaff;
+  running = true;
+  documentBlush ??= document.body.classList.contains('staff--blush');
+  setNavigateHook((path, opts) => staffNavigate(path, opts));
+  document.addEventListener('click', onDocumentClick);
+  document.addEventListener('pointerover', onIntent, { passive: true });
+  document.addEventListener('touchstart', onIntent, { passive: true });
+  document.addEventListener('focusin', onIntent);
+  window.addEventListener('popstate', onPopState);
+
+  const initial = staffScreenFor(location.pathname) ?? STAFF_SCREENS[0]!;
+  void show(initial, location.pathname);
+  idleHandle = window.setTimeout(prefetchIdle, 2000);
+}
+
+/** Tears the current screen down; the caller shows the sign-in gate next. */
+export function stopRouter(): void {
+  running = false;
+  seq += 1;
+  window.clearTimeout(idleHandle);
+  idleHandle = 0;
+  setBusy(false);
+  setNavigateHook(null);
+  document.removeEventListener('click', onDocumentClick);
+  document.removeEventListener('pointerover', onIntent);
+  document.removeEventListener('touchstart', onIntent);
+  document.removeEventListener('focusin', onIntent);
+  window.removeEventListener('popstate', onPopState);
+  closeAllDialogs();
+  try {
+    dispose?.();
+  } catch (e) {
+    console.warn('Staff screen teardown failed', e);
+  }
+  dispose = null;
+  screen = null;
+  host = null;
+  if (documentBlush !== null) document.body.classList.toggle('staff--blush', documentBlush);
+}

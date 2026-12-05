@@ -1,18 +1,26 @@
 ---
 import '../kiosk/tokens.css';
+// The workspace swaps screens inside one document, so every staff screen's
+// stylesheet has to be in the document that arrives first: a later screen's
+// <head> never loads. Together they are ~13 KB gzipped, and a shift now
+// downloads them once instead of once per page.
 import '../staff/staff.css';
+import '../staff/kds.css';
+import '../staff/reports.css';
+import '../staff/notes.css';
+import '../staff/menu-manager.css';
+// The KDS opens a hand-priced fee sheet; its styles travel with the workspace too.
+import '../kiosk/fee-sheet.css';
 
 interface Props {
   title: string;
-  /** The Scaffold colour behind the screen and its sign-in gate. */
+  /** The Scaffold colour behind the first screen; the router retints it per screen. */
   ground?: 'ground' | 'blush';
-  preconnect?: string[];
 }
-const {
-  title,
-  ground = 'ground',
-  preconnect = ['https://us-central1-lunaexpress.cloudfunctions.net'],
-} = Astro.props;
+const { title, ground = 'ground' } = Astro.props;
+
+// Any staff page can become any screen, so every page warms both origins.
+const preconnect = ['https://us-central1-lunaexpress.cloudfunctions.net', 'https://firestore.googleapis.com'];
 ---
 <!doctype html>
 <html lang="en">
@@ -35,6 +43,6 @@ const {
 <title>{title}</title>
 </head>
 <body class:list={['staff', { 'staff--blush': ground === 'blush' }]}>
-<slot />
+<div id="app" class="staff-boot"><span class="sboot" role="progressbar" aria-label="Loading Luna Staff"></span></div>
 </body>
 </html>

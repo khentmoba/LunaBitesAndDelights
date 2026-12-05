@@ -21,10 +21,29 @@ export const num = (v: unknown): number => (typeof v === 'number' && Number.isFi
 export const int = (v: unknown): number => Math.trunc(num(v));
 
 /** Navigate within the staff app (or out of it). */
-export const go = (path: string): void => location.assign(path);
+let navigateHook: ((path: string, opts?: { replace?: boolean }) => boolean) | null = null;
+
+/** The workspace router takes over staff paths; everything else is a real page load. */
+export const setNavigateHook = (fn: ((path: string, opts?: { replace?: boolean }) => boolean) | null): void => {
+  navigateHook = fn;
+};
+
+export const go = (path: string): void => {
+  if (navigateHook?.(path)) return;
+  location.assign(path);
+};
 
 /** Whether this page was opened from another page of the app, so the AppBar shows a back arrow. */
+let navigatedInApp = false;
+
+/** The workspace router moved to another screen without reloading, which the
+ *  referrer of the first document cannot show. */
+export const noteAppNavigation = (): void => {
+  navigatedInApp = true;
+};
+
 export function cameFromApp(): boolean {
+  if (navigatedInApp) return true;
   try {
     return document.referrer !== '' && new URL(document.referrer).origin === location.origin;
   } catch {

@@ -51,8 +51,23 @@ export function staffNav(active: StaffSection, staff?: Staff | null): string {
 }
 
 let telegramSummaryInFlight = false;
+/** Every mounted nav that paints the shared send state. */
+const busyScopes = new Set<ParentNode>();
 
 export const isTelegramSummaryInFlight = (): boolean => telegramSummaryInFlight;
+
+/** Paints the send state on every mounted nav, not just the one that started it. */
+function paintTelegramBusy(busy: boolean): void {
+  for (const scope of busyScopes) syncTelegramBusy(scope, busy);
+}
+
+/** Patches the role chip when the token's role lands after the first paint. */
+export function syncStaffRole(scope: ParentNode, staff: Staff | null): void {
+  const chip = scope.querySelector<HTMLElement>('.snav__role');
+  if (!chip) return;
+  chip.textContent = staff?.isAdmin ? 'ADMIN' : 'STAFF';
+  chip.classList.toggle('snav__role--admin', Boolean(staff?.isAdmin));
+}
 
 export function syncTelegramBusy(scope: ParentNode, busy: boolean): void {
   for (const btn of scope.querySelectorAll<HTMLElement>('button[data-snav="report"], button[data-act="telegram"]')) {
@@ -77,6 +92,7 @@ export function syncTelegramBusy(scope: ParentNode, busy: boolean): void {
 export async function triggerTelegramSummary(isAlive: () => boolean): Promise<boolean> {
   if (telegramSummaryInFlight) return false;
   telegramSummaryInFlight = true;
+  paintTelegramBusy(true);
   try {
     const data = await callFn<{ success?: boolean; message?: string }>('triggerManualReport', {}, 30);
     if (!isAlive()) return false;
@@ -98,11 +114,16 @@ export async function triggerTelegramSummary(isAlive: () => boolean): Promise<bo
     return false;
   } finally {
     telegramSummaryInFlight = false;
+    // The screen that started the send may be gone; whatever is mounted now
+    // still has to stop showing "Sending...".
+    paintTelegramBusy(false);
   }
 }
 
 export function bindStaffNav(root: ParentNode, getStaff: () => Staff | null): () => void {
   let disposed = false;
+  busyScopes.add(root);
+  syncTelegramBusy(root, telegramSummaryInFlight);
 
   const onClick = (ev: Event) => {
     const target = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-snav]');
@@ -113,16 +134,14 @@ export function bindStaffNav(root: ParentNode, getStaff: () => Staff | null): ()
       void logout().then(() => go('/'));
     } else if (action === 'report') {
       if (telegramSummaryInFlight || !getStaff()) return;
-      syncTelegramBusy(root, true);
-      void triggerTelegramSummary(() => !disposed).finally(() => {
-        if (!disposed) syncTelegramBusy(root, false);
-      });
+      void triggerTelegramSummary(() => !disposed);
     }
   };
 
   root.addEventListener('click', onClick);
   return () => {
     disposed = true;
+    busyScopes.delete(root);
     root.removeEventListener('click', onClick);
   };
 }
