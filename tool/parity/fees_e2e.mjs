@@ -234,13 +234,37 @@ try {
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(400);
 
-  // A staff member reloading the POS checkout keeps their fees: the first
-  // restore() runs before the staff role resolves, so it must not touch them.
+  // A staff member reloading the POS checkout keeps their fees. The first
+  // restore() runs while the staff role is still unknown, so this run types into
+  // the name field during that window: any persist() there would write a wiped
+  // fee list back to sessionStorage and the fees would be gone after the role
+  // resolves. That is the regression this step guards.
+  const preStaffTyping = await s.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      window.__feesPreStaffTyping = 0;
+      const timer = setInterval(() => {
+        const input = document.querySelector('[data-form] input[name="name"]');
+        const button = document.querySelector('[data-add-fee]');
+        if (!input) return;
+        if (button && !button.hidden) { clearInterval(timer); return; }
+        input.value = 'POS';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        window.__feesPreStaffTyping += 1;
+      }, 20);
+      setTimeout(() => clearInterval(timer), 15000);
+    })();`,
+  });
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
   await waitFor(`document.readyState === 'complete'`);
   await waitFor(`!!document.querySelector('[data-add-fee]') && !document.querySelector('[data-add-fee]').hidden`);
   await sleep(600);
+  const preStaffPersists = await evaluate(`window.__feesPreStaffTyping ?? 0`);
+  await s.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: preStaffTyping.identifier });
+  // Put the name back so the order carries the POS default, not the test typing.
+  await evaluate(`(() => { const input = document.querySelector('[data-form] input[name="name"]'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await sleep(300);
   step('pos fees survive a reload', {
+    preStaffPersists,
     feeRows: await evaluate(`document.querySelectorAll('.co-fees__row').length`),
     total: await evaluate(`document.querySelector('[data-total]').textContent`),
     feeButton: await evaluate(`document.querySelector('[data-fee-label]').textContent`),
@@ -326,6 +350,7 @@ const ok = live?.orderFeesTotal === 20
   && sheet?.style?.radius === '8px'
   && added?.typedTotal === '₱168'
   && added?.total === '₱168'
+  && reload?.preStaffPersists > 0
   && reload?.feeRows === 1
   && reload?.total === '₱168'
   && pos?.feesTotal === 30

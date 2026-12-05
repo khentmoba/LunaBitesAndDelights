@@ -50,7 +50,7 @@ A kiosk shopper never sees the button, and `placeOrder` drops any fees a non-sta
 8. Saved: the summary read `Delivery fee +₱30` and `TOTAL ₱168`, button `EDIT FEES`. The rider-confirms notice hid, because a delivery fee was priced.
 9. Tapped `CONFIRM POS ORDER`. `placeOrder` returned a Staff `Walk-In` order: `fees: [{ label: 'Delivery fee', amount: 30 }]`, `feesTotal: 30`, `totalAmount: 168`, items `1x S3 – Shawarma Rice`, `1x Purple Taro`.
 10. The receipt page showed `Delivery fee +₱30` and `GRAND TOTAL ₱168`.
-11. Reloaded `/kiosk/checkout` while still signed in: the fee row and `TOTAL ₱168` came back, so a POS staff member does not lose their fees to the staff-role resolution on first load.
+11. Reloaded `/kiosk/checkout` while still signed in: the fee row and `TOTAL ₱168` came back, so a POS staff member does not lose their fees to the staff-role resolution on first load. The run types into the name field during the pre-role window (6–8 `persist()` calls) so the step fails if `restore()` ever wipes `draft.fees` again: with the wipe reintroduced the step reports 0 fee rows and `₱138` and the run exits 1.
 12. Dropped the staff session (deleted the Auth IndexedDB row), left the saved POS draft carrying a ₱30 fee in `sessionStorage`, and loaded `/kiosk/checkout` as a walk-in customer would find it: **0 fee rows**, the fee list and `ADD A FEE` button both hidden, and `TOTAL ₱138` — the food only. A POS draft cannot follow the tablet into a shopper's session.
 
 ## Visual proof

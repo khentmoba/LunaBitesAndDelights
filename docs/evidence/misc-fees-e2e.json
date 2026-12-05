@@ -86,14 +86,15 @@
     },
     {
       "step": "pos fees survive a reload",
+      "preStaffPersists": 8,
       "feeRows": 1,
       "total": "₱168",
       "feeButton": "EDIT FEES"
     },
     {
       "step": "pos order placed",
-      "orderId": "LU-261205-142706-6VZ",
-      "type": "Walk-In",
+      "orderId": "LU-261205-143700-C6N",
+      "type": "Pickup",
       "entryType": "Staff",
       "items": [
         "1x S3 – Shawarma Rice",
