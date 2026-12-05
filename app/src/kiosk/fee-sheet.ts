@@ -11,6 +11,7 @@ import {
   feesTotal,
   parseFeeAmount,
   peso,
+  sanitizeFeeAmountInput,
   type OrderFee,
 } from './fees.ts';
 import { glyph } from './icons.ts';
@@ -57,7 +58,7 @@ export function openFeeSheet(opts: FeeSheetOptions): Promise<OrderFee[] | null> 
       </label>
       <label class="feesheet__field feesheet__field--amount">
         <span class="feesheet__flabel">AMOUNT</span>
-        <span class="feesheet__amount"><span class="feesheet__peso" aria-hidden="true">₱</span><input class="feesheet__input" name="amount" type="text" inputmode="numeric" maxlength="5" placeholder="0" autocomplete="off" enterkeyhint="done" aria-describedby="feesheet-error"></span>
+        <span class="feesheet__amount"><span class="feesheet__peso" aria-hidden="true">₱</span><input class="feesheet__input" name="amount" type="text" inputmode="numeric" maxlength="9" placeholder="0" autocomplete="off" enterkeyhint="done" aria-describedby="feesheet-error"></span>
       </label>
     </div>
     <div class="feesheet__chips" data-chips role="group" aria-label="Common fees">${FEE_PRESETS.map((p) => `<button type="button" class="feesheet__chip" data-preset="${esc(p)}">${esc(p)}</button>`).join('')}</div>
@@ -160,8 +161,8 @@ export function openFeeSheet(opts: FeeSheetOptions): Promise<OrderFee[] | null> 
   });
 
   amountInput.addEventListener('input', () => {
-    const digits = amountInput.value.replace(/\D/g, '').slice(0, 5);
-    if (digits !== amountInput.value) amountInput.value = digits;
+    const cleaned = sanitizeFeeAmountInput(amountInput.value);
+    if (cleaned !== amountInput.value) amountInput.value = cleaned;
     showError(null);
     paintTotal();
   });

@@ -211,8 +211,10 @@ try {
 
   await evaluate(`document.querySelector('[data-add-fee]').click(), true`);
   await waitFor(`!!document.querySelector('.feesheet')`);
-  await evaluate(`(() => { const l = document.querySelector('.feesheet [name="label"]'); l.value = 'Delivery fee'; l.dispatchEvent(new Event('input', { bubbles: true })); const a = document.querySelector('.feesheet [name="amount"]'); a.value = '30'; a.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  // Typed the way a person writes a whole peso amount: '.00' must read as 30, not 3000.
+  await evaluate(`(() => { const l = document.querySelector('.feesheet [name="label"]'); l.value = 'Delivery fee'; l.dispatchEvent(new Event('input', { bubbles: true })); const a = document.querySelector('.feesheet [name="amount"]'); a.value = '30.00'; a.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await sleep(200);
+  const typedTotal = await evaluate(`document.querySelector('.feesheet__totalamt').textContent`);
   const sheetShot = await shoot('misc-fees-pos-sheet-390.png');
   await evaluate(`document.querySelector('.feesheet [data-save]').click(), true`);
   await waitFor(`!document.querySelector('.feesheet')`);
@@ -221,6 +223,7 @@ try {
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await sleep(500);
   step('pos fee added', {
+    typedTotal,
     feeRows: await evaluate(`[...document.querySelectorAll('.co-fees__row')].map((r) => r.textContent.trim())`),
     total: await evaluate(`document.querySelector('[data-total]').textContent`),
     feeButton: await evaluate(`document.querySelector('[data-fee-label]').textContent`),
@@ -264,6 +267,32 @@ try {
     screenshot: await shoot('misc-fees-receipt-390.png'),
   });
 
+  // ---- 3. The POS draft must not follow the tablet into a shopper's session ----
+  // Leave a saved POS draft with a fee on the origin, drop the staff session, then
+  // load the same checkout the way a walk-in customer would find it.
+  await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/cart` });
+  await waitFor(`document.readyState === 'complete'`);
+  await evaluate(`(() => {
+    sessionStorage.setItem('luna.cart', JSON.stringify([
+      { id: 'pos-1', name: 'S3 – Shawarma Rice', emoji: '', imageUrl: 'images/sulit_shawarma.webp', variant: '', price: 99, quantity: 1 },
+      { id: 'pos-2', name: 'Purple Taro', emoji: '', imageUrl: 'images/purple_taro.webp', variant: '', price: 39, quantity: 1 },
+    ]));
+    sessionStorage.setItem('luna.checkout', JSON.stringify({ name: '', phone: '', address: '', orderType: 'Walk-In', paymentMethod: 'Cash', lat: 0, lng: 0, pinned: false, distance: 0, pendingDocId: null, pendingNumber: null, fees: [{ label: 'Delivery fee', amount: 30 }] }));
+    return true;
+  })()`);
+  const dropped = await evaluate(`new Promise((ok) => { const r = indexedDB.deleteDatabase('firebaseLocalStorageDb'); r.onsuccess = () => ok(true); r.onerror = () => ok(false); r.onblocked = () => ok(false); })`);
+  await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
+  await waitFor(`document.readyState === 'complete'`);
+  await sleep(900);
+  step('pos draft without a staff session', {
+    staffSessionDropped: dropped,
+    feeRows: await evaluate(`document.querySelectorAll('.co-fees__row').length`),
+    feeListHidden: await evaluate(`document.querySelector('[data-fees]').hidden`),
+    feeButtonHidden: await evaluate(`document.querySelector('[data-add-fee]').hidden`),
+    total: await evaluate(`document.querySelector('[data-total]').textContent`),
+    screenshot: await shoot('misc-fees-pos-no-staff-390.png'),
+  });
+
   await browser.send('Browser.close').catch(() => {});
 } finally {
   chrome.kill();
@@ -276,9 +305,13 @@ writeFileSync(join(outDir, 'misc-fees-e2e.json'), JSON.stringify({ steps, errors
 const live = steps.find((x) => x.step === 'fee saved on the live order');
 const pos = steps.find((x) => x.step === 'pos order placed');
 const sheet = steps.find((x) => x.step === 'fee sheet open');
+const shopper = steps.find((x) => x.step === 'pos draft without a staff session');
 const ok = live?.orderFeesTotal === 20
   && live?.orderTotal === FOOD_TOTAL + 20
   && live?.mirrorTotal === FOOD_TOTAL + 20
+  && pos?.typedTotal === '₱168'
+  && shopper?.feeRows === 0
+  && shopper?.total === '₱138'
   && pos?.feesTotal === 30
   && pos?.totalAmount === 138 + 30
   && sheet?.style?.radius === '8px'

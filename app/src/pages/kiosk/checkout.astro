@@ -369,11 +369,20 @@ function clearPending() {
   delete draft.pendingCart;
   delete draft.idempotencyKey;
 }
+
+/**
+ * Fees are a staff tool, so a shopper never sees or pays them. This is the only
+ * place the rest of the page reads them: a draft left behind by a POS session
+ * must not survive into a kiosk shopper's total when the staff state never
+ * resolves (no stored staff user, so `syncStaff` never runs).
+ */
+const effectiveFees = (): OrderFee[] => (isStaff ? normalizeFeeList(draft.fees) : []);
+
 /** The saved GCash order only stands for the cart and fees it was saved with. */
-const cartKey = () => JSON.stringify({ items: orderItems(cart.items()), fees: draft.fees ?? [] });
+const cartKey = () => JSON.stringify({ items: orderItems(cart.items()), fees: effectiveFees() });
 
 /** Everything the customer owes: the food plus the fees staff put on it. */
-const orderTotal = () => cart.totalPrice() + feesTotal(draft.fees ?? []);
+const orderTotal = () => cart.totalPrice() + feesTotal(effectiveFees());
 
 function renderCart() {
   const items = cart.items();
@@ -388,7 +397,7 @@ function renderCart() {
 }
 
 function renderFees() {
-  const fees = draft.fees ?? [];
+  const fees = effectiveFees();
   const list = $<HTMLElement>('[data-fees]');
   list.hidden = fees.length === 0;
   list.innerHTML = fees
@@ -406,10 +415,6 @@ function renderStaff() {
   $('[data-order-types]').classList.toggle('co-tiles--4', isStaff);
   $('[data-name-label]').textContent = isStaff ? 'FULL NAME (OPTIONAL FOR POS)' : 'FULL NAME';
   $('[data-phone-label]').textContent = isStaff ? 'CONTACT NUMBER (OPTIONAL FOR POS)' : 'CONTACT NUMBER';
-  if (!isStaff && (draft.fees ?? []).length) {
-    draft.fees = [];
-    persist();
-  }
   renderFees();
   renderPhoneState(false);
 }
@@ -424,7 +429,7 @@ function renderForm() {
     tile.setAttribute('aria-checked', String(on));
   }
   $('[data-gcash]').hidden = draft.paymentMethod !== 'GCash';
-  const pricedDelivery = (draft.fees ?? []).some((f) => f.label.toLowerCase().includes('delivery'));
+  const pricedDelivery = effectiveFees().some((f) => f.label.toLowerCase().includes('delivery'));
   $('[data-delivery]').hidden = !delivery || pricedDelivery;
   $('[data-total-label]').textContent = delivery && !pricedDelivery ? 'FOOD TOTAL' : 'TOTAL';
   $('[data-details-label]').textContent = delivery ? 'DELIVERY DETAILS' : 'CUSTOMER DETAILS';
@@ -454,6 +459,9 @@ function restore() {
   const saved = load<CheckoutDraft>(DRAFT);
   draft = { ...fresh(), ...saved };
   draft.fees = normalizeFeeList(draft.fees);
+  // Not persisted: `syncStaff` calls restore() again once the staff session
+  // resolves, and that pass re-reads the saved fees for a real staff member.
+  if (!isStaff && draft.fees.length) draft.fees = [];
   if (isStaff && !saved) {
     draft.orderType = 'Walk-In';
     draft.paymentMethod = 'Cash';
@@ -525,7 +533,7 @@ $('[data-pin]').addEventListener('click', (e) => {
 // drops any fees a non-staff caller sends.
 $('[data-add-fee]').addEventListener('click', () => {
   if (loading || !isStaff) return;
-  const current = draft.fees ?? [];
+  const current = effectiveFees();
   void openFeeSheet({
     fees: current,
     baseTotal: cart.totalPrice(),
@@ -576,7 +584,7 @@ async function submit() {
   renderForm();
 
   let total = orderTotal();
-  const fees = isStaff ? normalizeFeeList(draft.fees) : [];
+  const fees = effectiveFees();
   const now = new Date();
   const timeStr = localStamp(now);
   const submitAsStaff = isStaff;

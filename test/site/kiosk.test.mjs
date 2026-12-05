@@ -61,10 +61,23 @@ test('fee amounts are read from whatever the staff typed', () => {
   assert.equal(fees.parseFeeAmount('50'), 50);
   assert.equal(fees.parseFeeAmount('₱50'), 50);
   assert.equal(fees.parseFeeAmount(' 50 '), 50);
-  assert.equal(fees.parseFeeAmount('50.00'), 5000);
+  // '.00' is how a whole amount gets typed; a real fraction is refused, never rounded or glued on.
+  assert.equal(fees.parseFeeAmount('50.00'), 50);
+  assert.equal(fees.parseFeeAmount('50,00'), 50);
+  assert.equal(fees.parseFeeAmount('5.50'), null);
+  assert.equal(fees.parseFeeAmount('5.5'), null);
   assert.equal(fees.parseFeeAmount('0'), null);
   assert.equal(fees.parseFeeAmount(''), null);
   assert.equal(fees.parseFeeAmount('abc'), null);
+});
+
+test('the amount field keeps a typed decimal out of the whole part', () => {
+  assert.equal(fees.sanitizeFeeAmountInput('50'), '50');
+  assert.equal(fees.sanitizeFeeAmountInput('50.00'), '50.00');
+  assert.equal(fees.sanitizeFeeAmountInput('₱50'), '50');
+  assert.equal(fees.sanitizeFeeAmountInput('12a34'), '1234');
+  assert.equal(fees.sanitizeFeeAmountInput('50.0.0'), '50.00');
+  assert.equal(fees.sanitizeFeeAmountInput('123456.789'), '12345.78');
 });
 
 test('a fee list is trimmed, capped and never half-parsed', () => {
@@ -89,6 +102,19 @@ test('a receipt may carry fees, and a malformed one is still rejected', () => {
   assert.equal(validReceipt({ ...good, fees: undefined }), true);
   assert.equal(validReceipt({ ...good, fees: [{ label: '', amount: 20 }] }), false);
   assert.equal(validReceipt({ ...good, fees: [{ label: 'Lunch box', amount: 0 }] }), false);
+});
+
+test('staff-only fees stay behind one guarded reader in the checkout', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/checkout.astro', import.meta.url), 'utf8');
+  // A POS draft left on the tablet must not survive into a shopper's total when
+  // no staff session ever resolves, so every read goes through this one guard.
+  assert.match(src, /const effectiveFees = \(\): OrderFee\[\] => \(isStaff \? normalizeFeeList\(draft\.fees\) : \[\]\);/);
+  const unguarded = src
+    .split('\n')
+    .filter((line) => line.includes('draft.fees'))
+    .filter((line) => !line.includes('draft.fees ='))
+    .filter((line) => !line.includes('isStaff ? normalizeFeeList(draft.fees) : []'));
+  assert.deepEqual(unguarded, [], 'read draft.fees through effectiveFees()');
 });
 
 test('geocode keeps a deadline on browsers without AbortSignal.any/timeout', () => {  const src = readFileSync(new URL('../../app/src/kiosk/geo.ts', import.meta.url), 'utf8');

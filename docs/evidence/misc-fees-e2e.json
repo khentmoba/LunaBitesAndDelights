@@ -74,6 +74,7 @@
     },
     {
       "step": "pos fee added",
+      "typedTotal": "₱168",
       "feeRows": [
         "Delivery fee+₱30"
       ],
@@ -85,7 +86,7 @@
     },
     {
       "step": "pos order placed",
-      "orderId": "LU-261205-135247-FAM",
+      "orderId": "LU-261205-141018-HYT",
       "type": "Walk-In",
       "entryType": "Staff",
       "items": [
@@ -105,6 +106,15 @@
       ],
       "receiptTotal": "₱168",
       "screenshot": "misc-fees-receipt-390.png"
+    },
+    {
+      "step": "pos draft without a staff session",
+      "staffSessionDropped": true,
+      "feeRows": 0,
+      "feeListHidden": true,
+      "feeButtonHidden": true,
+      "total": "₱138",
+      "screenshot": "misc-fees-pos-no-staff-390.png"
     }
   ],
   "errors": []

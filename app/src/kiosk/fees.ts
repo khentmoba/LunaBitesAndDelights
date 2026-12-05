@@ -31,12 +31,28 @@ export function sameFeeList(a: readonly OrderFee[], b: readonly OrderFee[]): boo
   return true;
 }
 
-/** Digits only, so '₱50', '50.00' and ' 50 ' all read as 50. */
+/**
+ * Whole pesos from what staff typed: `'50'`, `'₱50'`, `' 50 '` and `'50.00'` all
+ * read as 50. A fractional peso amount (`'5.50'`) is rejected rather than
+ * rounded, because a fee is never charged in centavos.
+ */
 export function parseFeeAmount(v: string): number | null {
-  const digits = v.replace(/[^\d]/g, '');
-  if (!digits) return null;
-  const n = Number(digits);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
+  const m = /^\s*₱?\s*(\d+)(?:[.,](\d+))?\s*$/.exec(v);
+  if (!m) return null;
+  const whole = Number(m[1]);
+  // '.00' is how people write a whole amount; anything else is a fraction.
+  if ((m[2] ?? '').split('').some((d) => d !== '0')) return null;
+  return Number.isSafeInteger(whole) && whole > 0 ? whole : null;
+}
+
+/** Keeps the amount field to `digits[.digits]`, so a typed decimal is never glued into the whole part. */
+export function sanitizeFeeAmountInput(v: string): string {
+  const raw = v.replace(/[^\d.,]/g, '');
+  const sep = raw.search(/[.,]/);
+  if (sep === -1) return raw.slice(0, 5);
+  const whole = raw.slice(0, sep).slice(0, 5);
+  const fraction = raw.slice(sep + 1).replace(/[.,]/g, '').slice(0, 2);
+  return `${whole}${raw[sep]}${fraction}`;
 }
 
 export const peso = (n: number): string => `₱${n}`;
