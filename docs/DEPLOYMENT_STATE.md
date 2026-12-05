@@ -25,10 +25,12 @@ Read-only reference for production state that cannot be inspected from a local c
 ## 4. Firestore Rules & Indexes (`firestore.rules`, `firestore.indexes.json`)
 
 - **Rules & index drift gate:** `.github/workflows/rules-drift.yml` runs on every push to `main` and daily at `03:17 UTC`, comparing `firestore.rules` (`check:rules-drift`) and `firestore.indexes.json` (`check:indexes-drift`) in git against live production (`lunaexpress`).
+- **Live state:** production serves ruleset `cb57074d-64cc-4773-91ba-1ba3342fb71f`, released `2026-12-05T07:07:46Z` from `firestore.rules` at `8f67e45`. Repo and production matched as of that release; the previous ruleset (`34dc0a48-3676-4d5a-b7be-8ae282fc51f8`, `2026-11-15`) was three hardening changes behind (the `orders` client-create amount/type/payment/date guards, and the `pasugo_errands` / `pasugo_sessions` tightening from `b2b3ada`).
 - **Deploy policy:** `.github/workflows/firebase-hosting-merge.yml` deploys Hosting and Cloud Functions automatically on merge to `main`, but does **not** auto-deploy `firestore.rules` or `firestore.indexes.json`.
 - **Consequence for PRs:**
   - Any edit to `firestore.rules` merged to `main` without a coordinated `firebase deploy --only firestore:rules` will cause `.github/workflows/rules-drift.yml` to fail.
   - Legacy rule blocks in `firestore.rules` (direct client `create` on `orders/{orderId}`, `pasugo_errands`, `pasugo_sessions`, `riders`) and composite index rollouts in `firestore.indexes.json` are tracked as production-gated items (`SEC-01`, `SEC-02`, `REL-01`, `PERF-01` in `docs/reliability-performance-security-baseline.md`). Do not modify `firestore.rules` in routine code PRs unless the task explicitly targets rules and coordinates deployment.
+  - The `pasugo_*` and `riders` collections are empty in production and the feature was removed from this repo (`56daf4c`); the rule blocks and three extra live composite indexes remain but no client uses them.
   - If `.github/workflows/rules-drift.yml` is already failing on `main` for a PR that did not touch `firestore.rules`, it reflects pre-existing production rules drift (not a regression from the PR); do not edit `firestore.rules` to silence it.
 
 ## 5. Cloud Functions v2 Custom-Token Signing IAM (`verifyStaff`)
