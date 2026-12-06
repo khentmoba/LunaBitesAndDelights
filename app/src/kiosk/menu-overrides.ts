@@ -1,53 +1,15 @@
 import type { MenuItem } from '../data/menu.ts';
 import type { CartItem } from './cart.ts';
+import {
+  normalizeMenuConfigData,
+  type CustomMenuItem,
+  type CustomMenuItemsMap,
+  type MenuConfigData,
+  type MenuItemOverride,
+  type MenuOverridesMap,
+} from './menu-config-contract.ts';
 
-export interface MenuItemOverride {
-  outOfStock?: boolean;
-  price?: number;
-  variantPrices?: Record<string, number>;
-}
-
-export type MenuOverridesMap = Record<string, MenuItemOverride>;
-
-export interface CustomMenuItem {
-  id: string;
-  name: string;
-  description: string;
-  price: number;
-  sectionId: string;
-  subGroupId?: string;
-  imageDataUrl?: string;
-  outOfStock?: boolean;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export type CustomMenuItemsMap = Record<string, CustomMenuItem>;
-
-export interface MenuConfigData {
-  items: MenuOverridesMap;
-  customItems: CustomMenuItemsMap;
-}
-
-const VALID_SECTION_IDS = new Set([
-  'sulit_meals',
-  'chicken_poppers',
-  'shawarma',
-  'fries',
-  'combos',
-  'extras',
-  'drinks',
-  'burger_hotdog_combined',
-]);
-const VALID_DRINK_SUBGROUPS = new Set([
-  'header_coolers',
-  'header_lemon',
-  'header_oreo',
-  'header_milo',
-  'header_cream_float',
-  'header_coffee_foam',
-]);
-const IMAGE_DATA_URL_RE = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/]+=*$/;
+export type { CustomMenuItem, CustomMenuItemsMap, MenuConfigData, MenuItemOverride, MenuOverridesMap };
 
 const PROD_PROJECT = 'lunaexpress';
 const EMU_PROJECT = 'demo-lunaexpress';
@@ -59,92 +21,37 @@ export function menuOverridesEndpoint(emulators = import.meta.env?.PUBLIC_FIREBA
     : `https://firestore.googleapis.com/v1/projects/${PROD_PROJECT}/${DOC_PATH}`;
 }
 
-function readFsInt(val: unknown): number | undefined {
+/** Unwraps a Firestore REST v1 typed value into a plain JS value. */
+function decodeFsValue(val: unknown): unknown {
   if (!val || typeof val !== 'object') return undefined;
   const v = val as Record<string, unknown>;
-  const raw = v.integerValue ?? v.doubleValue;
-  if (raw === undefined || raw === null) return undefined;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= 1 && n <= 50_000 ? n : undefined;
+  if ('booleanValue' in v) return v.booleanValue === true;
+  if ('stringValue' in v) return typeof v.stringValue === 'string' ? v.stringValue : '';
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> } | undefined)?.fields;
+    if (!fields || typeof fields !== 'object') return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, child] of Object.entries(fields)) {
+      out[k] = decodeFsValue(child);
+    }
+    return out;
+  }
+  return undefined;
 }
 
-function readFsStr(val: unknown): string {
-  if (!val || typeof val !== 'object') return '';
-  const raw = (val as Record<string, unknown>).stringValue;
-  return typeof raw === 'string' ? raw : '';
-}
-
-/** Parses a Firestore REST v1 document response for `config/menuOverrides` (`items` + `customItems`). */
+/** Firestore REST v1 adapter: decodes `config/menuOverrides` and validates via the shared contract. */
 export function parseFirestoreMenuConfig(doc: unknown): MenuConfigData {
   if (!doc || typeof doc !== 'object') return { items: {}, customItems: {} };
   const fields = (doc as Record<string, unknown>).fields as Record<string, unknown> | undefined;
-
-  const items: MenuOverridesMap = {};
-  const itemsVal = fields?.items as { mapValue?: { fields?: Record<string, unknown> } } | undefined;
-  const itemFields = itemsVal?.mapValue?.fields;
-  if (itemFields && typeof itemFields === 'object') {
-    for (const [itemId, entryVal] of Object.entries(itemFields)) {
-      const f = (entryVal as { mapValue?: { fields?: Record<string, unknown> } } | undefined)?.mapValue?.fields;
-      if (!f || typeof f !== 'object') continue;
-      const ov: MenuItemOverride = {};
-      if ((f.outOfStock as { booleanValue?: unknown } | undefined)?.booleanValue === true) {
-        ov.outOfStock = true;
-      }
-      const price = readFsInt(f.price);
-      if (price !== undefined) ov.price = price;
-      const vpFields = (f.variantPrices as { mapValue?: { fields?: Record<string, unknown> } } | undefined)?.mapValue?.fields;
-      if (vpFields && typeof vpFields === 'object') {
-        const vp: Record<string, number> = {};
-        for (const [label, vVal] of Object.entries(vpFields)) {
-          const p = readFsInt(vVal);
-          if (p !== undefined) vp[label] = p;
-        }
-        if (Object.keys(vp).length > 0) ov.variantPrices = vp;
-      }
-      if (ov.outOfStock || ov.price !== undefined || ov.variantPrices !== undefined) {
-        items[itemId] = ov;
-      }
-    }
-  }
-
-  const customItems: CustomMenuItemsMap = {};
-  const customVal = fields?.customItems as { mapValue?: { fields?: Record<string, unknown> } } | undefined;
-  const customFields = customVal?.mapValue?.fields;
-  if (customFields && typeof customFields === 'object') {
-    for (const [itemId, entryVal] of Object.entries(customFields)) {
-      const f = (entryVal as { mapValue?: { fields?: Record<string, unknown> } } | undefined)?.mapValue?.fields;
-      if (!f || typeof f !== 'object') continue;
-      const name = readFsStr(f.name).trim();
-      const sectionId = readFsStr(f.sectionId).trim();
-      const price = readFsInt(f.price);
-      if (name.length < 2 || !VALID_SECTION_IDS.has(sectionId) || price === undefined) continue;
-      const entry: CustomMenuItem = {
-        id: itemId,
-        name,
-        description: readFsStr(f.description).trim(),
-        price,
-        sectionId,
-      };
-      const createdAt = readFsStr(f.createdAt);
-      if (createdAt) entry.createdAt = createdAt;
-      const updatedAt = readFsStr(f.updatedAt);
-      if (updatedAt) entry.updatedAt = updatedAt;
-      if (sectionId === 'drinks') {
-        const sg = readFsStr(f.subGroupId).trim();
-        entry.subGroupId = VALID_DRINK_SUBGROUPS.has(sg) ? sg : 'header_coolers';
-      }
-      const img = readFsStr(f.imageDataUrl).trim();
-      if (img && IMAGE_DATA_URL_RE.test(img)) {
-        entry.imageDataUrl = img;
-      }
-      if ((f.outOfStock as { booleanValue?: unknown } | undefined)?.booleanValue === true) {
-        entry.outOfStock = true;
-      }
-      customItems[itemId] = entry;
-    }
-  }
-
-  return { items, customItems };
+  if (!fields || typeof fields !== 'object') return { items: {}, customItems: {} };
+  const items = decodeFsValue(fields.items);
+  const customItems = decodeFsValue(fields.customItems);
+  return normalizeMenuConfigData({
+    ...(items && typeof items === 'object' ? { items: items as Record<string, unknown> } : {}),
+    ...(customItems && typeof customItems === 'object' ? { customItems: customItems as Record<string, unknown> } : {}),
+  });
 }
 
 /** Parses a Firestore REST v1 document response for `config/menuOverrides`. */

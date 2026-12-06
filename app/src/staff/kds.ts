@@ -1,13 +1,12 @@
-// The live kitchen board. Orders come
-// from the kds_orders mirror in real time, with one getActiveOrders call on
-// open; if the listener fails the board polls every 10 s instead.
+// The live kitchen board. Feed state lives in kds-feed.ts; this module owns
+// the DOM board, print/cancel dialogs, wake lock, and audio chime.
 import { cart } from '../kiosk/cart.ts';
 import { openFeeSheet } from '../kiosk/fee-sheet.ts';
 import { peso, sameFeeList, type OrderFee } from '../kiosk/fees.ts';
-import { callFn, firebaseDb } from '../kiosk/firebase.ts';
+import { firebaseDb } from '../kiosk/firebase.ts';
 import { glyph, type IconName } from '../kiosk/icons.ts';
+import { staffCall } from './call.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
-import { peekCache, writeCache } from './cache.ts';
 import {
   KDS_LIMIT,
   KDS_LOOKBACK_MS,
@@ -20,26 +19,18 @@ import {
   isDelayed,
   itemsTotalOf,
   kdsOrderFromDoc,
-  kdsSnapshotSignature,
   kdsTabTitle,
-  mergeKdsOrders,
   numText,
   qtyOf,
-  shouldReconnectOnVisible,
-  shouldSkipUnchangedLiveSnapshot,
   type KdsOrder,
   type TypeFilter,
 } from './kds-data.ts';
+import { createKdsFeed, type KdsFeedSnapshot } from './kds-feed.ts';
 import { renderKdsColumnList, type KdsColumnDef, type KdsColumnStatus } from './kds-view.ts';
-import { fnError, isAuthCode, isAuthErrorText, logout, type Staff } from './session.ts';
+import { logout, type Staff } from './session.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { ERROR, INK, INK_SOFT, PLATE, SUCCESS, cameFromApp, esc, go, icon, showDialog, staffSnack } from './ui.ts';
 
-const POLL_MS = 20_000;
-const RECONNECT_MS = 60_000;
-const INITIAL_FALLBACK_MS = 4_000;
-const CACHE_FALLBACK_MS = 8_000;
-const LOOKBACK_REFRESH_MS = 6 * 60 * 60 * 1000;
 const CANCEL_REASONS = ['Item Out of Stock', 'Customer Requested Cancellation', 'Duplicate / Test Order', 'Store Closing / Capacity'];
 
 const COLUMNS: KdsColumnDef[] = [
@@ -50,18 +41,6 @@ const COLUMNS: KdsColumnDef[] = [
 ];
 
 export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () => void {
-  let polled: KdsOrder[] = [];
-  let polledFresh = false;
-  let live: KdsOrder[] | null = null;
-  let orders: KdsOrder[] = [];
-  let isLive = false;
-  let fromCache = false;
-  let isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  let connecting = false;
-  let loading = false;
-  let error: string | null = null;
-  let truncated = false;
-  let scanned = 0;
   let typeFilter: TypeFilter = 'ALL';
   let query = '';
   let showCompleted = false;
@@ -71,12 +50,6 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
   let tab = 0;
   const checked = new Set<string>();
   const updating = new Set<string>();
-  let unsub: (() => void) | null = null;
-  let pollTimer = 0;
-  let reconnectTimer = 0;
-  let initialFallbackTimer = 0;
-  let cacheFallbackTimer = 0;
-  let lookbackTimer = 0;
   let searchTimer = 0;
   let scrollTarget: number | null = null;
   let scrollUnlockTimer = 0;
@@ -85,17 +58,12 @@ export function mountKds(root: HTMLElement, getStaff: () => Staff | null): () =>
   const baseTitle = document.title || 'Luna Live Operations';
   let detachBackgroundListeners: (() => void) | null = null;
   let activePrintCleanup: (() => void) | null = null;
-  let fetchInFlight = false;
-  let fetchSeq = 0;
-  let liveSignature = '';
-  let hiddenAt = document.hidden ? Date.now() : 0;
   // Markup last written to the header and banner; an unchanged feed must not
   // re-create those buttons (it drops focus and eats taps meant for them).
   let barHtml: string | null = null;
   let bannerHtml: string | null = null;
-  let authHalted = false;
+  let lastOrdersVersion = 0;
   let disposed = false;
-  let lastCacheWriteAt: number | null = null;
 
   const back = cameFromApp();
   root.innerHTML = `<div class="staff-shell staff-shell--locked">
@@ -113,95 +81,13 @@ ${staffNav('kds', getStaff())}
   const board = root.querySelector<HTMLElement>('[data-board]')!;
   const wideMq = matchMedia('(min-width: 960px)');
 
-  // ---- data ----
-
-  function publish() {
-    const all = mergeKdsOrders(live ?? [], polled, polledFresh);
-    const visible = showCompleted ? all : all.filter((o) => !isClosedKdsStatus(o.status));
-    const activeIds = new Set(all.map((o) => String(o.id ?? '')));
-    for (const key of checked) {
-      const sep = key.lastIndexOf('_');
-      const orderId = sep > 0 ? key.slice(0, sep) : key;
-      if (!activeIds.has(orderId)) checked.delete(key);
-    }
-    checkNewOrders(visible);
-    orders = visible;
-    const cacheNow = Date.now();
-    if (lastCacheWriteAt === null || cacheNow - lastCacheWriteAt >= 2_000) {
-      writeCache('kds-board', orders);
-      lastCacheWriteAt = cacheNow;
-    }
-    loading = false;
-    renderAll();
-  }
-
-  function checkNewOrders(fresh: KdsOrder[]) {
-    const ids = new Set(fresh.filter((o) => o.status === 'Pending').map((o) => String(o.id ?? o.orderNumber)));
-    document.title = kdsTabTitle(ids.size, baseTitle);
-    if (initialDone) {
-      const arrivals = [...ids].filter((id) => !knownPending.has(id)).length;
-      if (arrivals) {
-        playOrderChime();
-        staffSnack(`New order received (${arrivals} incoming)`, PLATE);
-      }
-    }
-    knownPending = ids;
-    initialDone = true;
-  }
-
-  async function fetchActive(silent = false, force = false) {
-    if (authHalted || !getStaff()) return;
-    if (silent && !force && fetchInFlight) return;
-    const seq = ++fetchSeq;
-    fetchInFlight = true;
-    if (!silent) loading = true;
-    error = null;
-    renderBar();
-    renderBanner();
-    try {
-      const data = await callFn<{ success?: boolean; orders?: KdsOrder[]; message?: string; truncated?: boolean; scanned?: number }>('getActiveOrders', { includeCompleted: showCompleted });
-      if (disposed || seq !== fetchSeq) return;
-      if (data.success === true) {
-        polled = data.orders ?? [];
-        polledFresh = true;
-        if (!isLive || fromCache) {
-          live = null;
-          liveSignature = '';
-        }
-        // The callable reports when its scan budget stopped before the board
-        // was full; without surfacing it a partial board looks complete.
-        truncated = data.truncated === true;
-        scanned = typeof data.scanned === 'number' && Number.isFinite(data.scanned) ? data.scanned : 0;
-        publish();
-      } else {
-        error = data.message ?? 'Failed to load active orders.';
-        loading = false;
-        renderAll();
-      }
-    } catch (e) {
-      if (disposed || seq !== fetchSeq) return;
-      const fe = fnError(e);
-      if (fe && isAuthCode(fe.code)) {
-        haltOnAuthError(`Staff session expired or unauthorized (${fe.code}). Please sign in again.`);
-        return;
-      }
-      error = fe
-        ? `Could not load live orders: ${fe.message}`
-        : 'Connection error while loading live orders. Tap RETRY to sync.';
-      loading = false;
-      renderAll();
-    } finally {
-      if (seq === fetchSeq) fetchInFlight = false;
-    }
-  }
-
   function acquireWakeLock() {
-    if (disposed || authHalted || document.hidden || wakeLock) return;
+    if (disposed || snap.authHalted || document.hidden || wakeLock) return;
     const wl = (navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void>; addEventListener?: (t: string, fn: () => void) => void }> } }).wakeLock;
     if (!wl?.request) return;
     void wl.request('screen').then(
       (sentinel) => {
-        if (disposed || authHalted || document.hidden) {
+        if (disposed || snap.authHalted || document.hidden) {
           void sentinel.release().catch(() => {});
           return;
         }
@@ -220,31 +106,10 @@ ${staffNav('kds', getStaff())}
     if (current) void current.release().catch(() => {});
   }
 
-  function ensureFallbackTimers() {
-    pollTimer ||= window.setInterval(() => {
-      if (!document.hidden && !isOffline && getStaff()) void fetchActive(true);
-    }, POLL_MS);
-    reconnectTimer ||= window.setInterval(() => {
-      if (!disposed && !isOffline && (!isLive || fromCache) && !connecting && getStaff()) void startLiveListener();
-    }, RECONNECT_MS);
-  }
-
-  function stopBackgroundActivity() {
-    unsub?.();
-    unsub = null;
-    clearTimeout(initialFallbackTimer);
-    initialFallbackTimer = 0;
-    clearTimeout(cacheFallbackTimer);
-    cacheFallbackTimer = 0;
+  function stopUiActivity() {
     clearTimeout(searchTimer);
     searchTimer = 0;
     clearScrollLock();
-    clearInterval(pollTimer);
-    pollTimer = 0;
-    clearInterval(reconnectTimer);
-    reconnectTimer = 0;
-    clearInterval(lookbackTimer);
-    lookbackTimer = 0;
     clearInterval(clock);
     clock = 0;
     releaseWakeLock();
@@ -255,65 +120,13 @@ ${staffNav('kds', getStaff())}
     document.title = baseTitle;
   }
 
-  function haltOnAuthError(message: string) {
-    authHalted = true;
-    fetchSeq++;
-    fetchInFlight = false;
-    stopBackgroundActivity();
-    connecting = false;
-    isLive = false;
-    loading = false;
-    error = message;
-    if (!disposed) renderAll();
-  }
-
-  function fallBackToPolling() {
-    unsub?.();
-    unsub = null;
-    liveSignature = '';
-    // Drop the retained live snapshot: publish() merges live over polled, so
-    // keeping it would pin every ticket to the status it had when the listener
-    // died and hide changes other staff make while polling is in charge.
-    live = null;
-    polledFresh = false;
-    clearTimeout(initialFallbackTimer);
-    initialFallbackTimer = 0;
-    clearTimeout(cacheFallbackTimer);
-    cacheFallbackTimer = 0;
-    connecting = false;
-    isLive = false;
-    if (disposed || authHalted) return;
-    renderBar();
-    if (!polled.length) void fetchActive(true);
-    ensureFallbackTimers();
-  }
-
-  async function startLiveListener(silent = false) {
-    if (disposed || authHalted || connecting) return;
-    if (!silent) {
-      connecting = true;
-      renderBar();
-    }
-    clearTimeout(initialFallbackTimer);
-    initialFallbackTimer = window.setTimeout(() => {
-      initialFallbackTimer = 0;
-      if (disposed || authHalted || (isLive && !fromCache)) return;
-      clearTimeout(cacheFallbackTimer);
-      cacheFallbackTimer = 0;
-      connecting = false;
-      live = null;
-      liveSignature = '';
-      renderBar();
-      if (!polled.length && getStaff()) void fetchActive(true);
-      ensureFallbackTimers();
-    }, INITIAL_FALLBACK_MS);
-    try {
+  const feed = createKdsFeed({
+    isSignedIn: () => Boolean(getStaff()),
+    initialOffline: typeof navigator !== 'undefined' && navigator.onLine === false,
+    initialHidden: document.hidden,
+    onHalt: stopUiActivity,
+    listen: async (onEvent, onError) => {
       const [db, fs] = await Promise.all([firebaseDb(), import('firebase/firestore')]);
-      if (disposed || authHalted) {
-        connecting = false;
-        return;
-      }
-      unsub?.();
       const q = fs.query(
         fs.collection(db, 'kds_orders'),
         fs.where('ts', '>=', fs.Timestamp.fromMillis(Date.now() - KDS_LOOKBACK_MS)),
@@ -321,158 +134,109 @@ ${staffNav('kds', getStaff())}
         fs.limit(KDS_LIMIT),
       );
       const toDate = (ts: unknown) => (ts instanceof fs.Timestamp ? ts.toDate() : null);
-      unsub = fs.onSnapshot(
+      return fs.onSnapshot(
         q,
         { includeMetadataChanges: true },
-        (snap) => {
-          if (disposed || authHalted) return;
-          connecting = false;
-          const wasLive = isLive;
-          isLive = true;
-          fromCache = snap.metadata.fromCache;
-          if (!fromCache) {
-            clearTimeout(initialFallbackTimer);
-            initialFallbackTimer = 0;
-            clearTimeout(cacheFallbackTimer);
-            cacheFallbackTimer = 0;
-            clearInterval(pollTimer);
-            pollTimer = 0;
-            clearInterval(reconnectTimer);
-            reconnectTimer = 0;
-            fetchSeq++;
-            fetchInFlight = false;
-            // A fresh server snapshot supersedes any prior polling error or
-            // fallback-scan truncation warning, even if the listener had
-            // previously delivered a cached snapshot (`wasLive === true`).
-            error = null;
-            truncated = snap.docs.length >= KDS_LIMIT;
-            scanned = snap.docs.length;
-          } else if (!isOffline && !pollTimer && !cacheFallbackTimer) {
-            // Firestore keeps onSnapshot open (without firing its error callback)
-            // when a tablet's WebChannel stalls in cache-only mode. Fall back to
-            // callable polling if a server snapshot does not arrive shortly.
-            cacheFallbackTimer = window.setTimeout(() => {
-              cacheFallbackTimer = 0;
-              if (disposed || authHalted || !fromCache || isOffline || !getStaff()) return;
-              live = null;
-              liveSignature = '';
-              void fetchActive(true);
-              ensureFallbackTimers();
-            }, CACHE_FALLBACK_MS);
-          }
-          if (fromCache && polledFresh) {
-            if (!fetchInFlight) loading = false;
-            renderBar();
-            renderBanner();
-            return;
-          }
-          if (
-            wasLive &&
-            live !== null &&
-            !polledFresh &&
-            polled.length === 0 &&
-            typeof snap.docChanges === 'function' &&
-            snap.docChanges().length === 0
-          ) {
-            if (!fetchInFlight) loading = false;
-            renderBar();
-            renderBanner();
-            return;
-          }
-          const nextLive = snap.docs.map((d) => kdsOrderFromDoc(d.id, d.data(), toDate));
-          const nextSignature = kdsSnapshotSignature(nextLive);
-          // includeMetadataChanges makes the listener fire for cache/server
-          // flips that leave the documents untouched. Rebuilding every card for
-          // those steals scroll position and burns the tablet's CPU, so only the
-          // feed indicator is redrawn.
-          const unchanged = shouldSkipUnchangedLiveSnapshot(
-            wasLive,
-            nextSignature,
-            liveSignature,
-            polled.length,
-            fromCache,
-            polledFresh,
-          );
-          if (unchanged) {
-            if (!fetchInFlight) loading = false;
-            renderBar();
-            renderBanner();
-            return;
-          }
-          liveSignature = nextSignature;
-          polled = [];
-          polledFresh = false;
-          live = nextLive;
-          publish();
+        (firestoreSnap) => {
+          const hasDocChanges = typeof firestoreSnap.docChanges === 'function'
+            ? firestoreSnap.docChanges().length > 0
+            : undefined;
+          onEvent({
+            orders: firestoreSnap.docs.map((d) => kdsOrderFromDoc(d.id, d.data(), toDate)),
+            fromCache: firestoreSnap.metadata.fromCache,
+            docCount: firestoreSnap.docs.length,
+            ...(hasDocChanges !== undefined ? { hasDocChanges } : {}),
+          });
         },
-        (err) => {
-          if (disposed || authHalted) return;
-          const code = typeof (err as { code?: unknown })?.code === 'string'
-            ? String((err as { code: string }).code).replace(/^firestore\//, '')
-            : '';
-          if (isAuthCode(code)) {
-            haltOnAuthError(`Staff session expired or unauthorized (${code}). Please sign in again.`);
-            return;
-          }
-          fallBackToPolling();
-        },
+        (err) => onError(err as { code?: unknown }),
       );
-    } catch {
-      fallBackToPolling();
+    },
+  });
+
+  let snap: KdsFeedSnapshot = feed.getSnapshot();
+
+  function checkNewOrders(fresh: KdsOrder[]) {
+    const ids = new Set(fresh.filter((o) => o.status === 'Pending').map((o) => String(o.id ?? o.orderNumber)));
+    document.title = kdsTabTitle(ids.size, baseTitle);
+    if (initialDone) {
+      const arrivals = [...ids].filter((id) => !knownPending.has(id)).length;
+      if (arrivals) {
+        playOrderChime();
+        staffSnack(`New order received (${arrivals} incoming)`, PLATE);
+      }
     }
+    knownPending = ids;
+    initialDone = true;
   }
 
-  async function startFeeds() {
-    loading = true;
+  feed.subscribe((nextSnap) => {
+    const prevOrdersVersion = lastOrdersVersion;
+    const prevAuthHalted = snap.authHalted;
+    snap = nextSnap;
+    if (nextSnap.ordersVersion !== prevOrdersVersion) {
+      lastOrdersVersion = nextSnap.ordersVersion;
+      const activeIds = new Set(nextSnap.allOrders.map((o) => String(o.id ?? '')));
+      for (const key of checked) {
+        const sep = key.lastIndexOf('_');
+        const orderId = sep > 0 ? key.slice(0, sep) : key;
+        if (!activeIds.has(orderId)) checked.delete(key);
+      }
+      checkNewOrders(nextSnap.orders);
+      renderAll();
+      return;
+    }
+    if (nextSnap.authHalted !== prevAuthHalted) {
+      renderAll();
+      return;
+    }
     renderBar();
-    await startLiveListener();
-    if (disposed || authHalted) return;
-    lookbackTimer ||= window.setInterval(() => {
-      if (!disposed && isLive && getStaff()) void startLiveListener(true);
-    }, LOOKBACK_REFRESH_MS);
-  }
+    renderBanner();
+  });
 
   async function updateStatus(orderId: string, status: string, cancellationReason?: string) {
-    if (disposed || authHalted || updating.has(orderId)) return;
+    if (disposed || snap.authHalted || updating.has(orderId)) return;
     updating.add(orderId);
     renderBoard();
     try {
-      const data = await callFn<{ success?: boolean; message?: string; changed?: boolean }>('updateOrderStatus', {
-        orderId,
-        status,
-        ...(cancellationReason ? { cancellationReason } : {}),
-      });
+      const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean }>(
+        'updateOrderStatus',
+        {
+          orderId,
+          status,
+          ...(cancellationReason ? { cancellationReason } : {}),
+        },
+        { logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
+      );
       if (disposed) return;
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          updating.delete(orderId);
+          const msg = 'Staff session expired. Sign in again to update orders.';
+          feed.haltAuth(msg);
+          staffSnack(msg, ERROR);
+          return;
+        }
+        staffSnack(res.message, ERROR);
+        return;
+      }
+      const data = res.data;
       if (data.success === true) {
-        // A duplicate tap (two tablets, or a resync after the board moved) is
-        // not an update: say what happened instead of claiming a change.
         if (data.changed === false) staffSnack(`Order already ${status}`, INK_SOFT);
         else staffSnack(`Order updated: ${status}`, SUCCESS);
-        if (!isLive || fromCache || data.changed === false) await fetchActive(true, true);
+        if (!snap.isLive || snap.fromCache || data.changed === false) await feed.sync({ silent: true, force: true });
       } else {
         staffSnack(`Error: ${data.message}`, ERROR);
       }
-    } catch (e) {
-      if (disposed) return;
-      const err = fnError(e);
-      if (err && isAuthCode(err.code)) {
-        updating.delete(orderId);
-        const msg = 'Staff session expired. Sign in again to update orders.';
-        haltOnAuthError(msg);
-        staffSnack(msg, ERROR);
-      } else {
-        staffSnack(err?.message || 'Failed to update status. Connection error.', ERROR);
-      }
     } finally {
       updating.delete(orderId);
-      if (!disposed && !authHalted) renderBoard();
+      if (!disposed && !snap.authHalted) renderBoard();
     }
   }
 
   /** Opens the fee sheet for one order and saves what staff leave in it. */
   async function editFees(o: KdsOrder) {
     const orderId = String(o.id ?? '');
-    if (!orderId || disposed || authHalted || updating.has(orderId)) return;
+    if (!orderId || disposed || snap.authHalted || updating.has(orderId)) return;
     const current = feesOf(o);
     const next = await openFeeSheet({
       fees: current,
@@ -485,38 +249,43 @@ ${staffNav('kds', getStaff())}
   }
 
   async function saveFees(orderId: string, fees: OrderFee[]) {
-    if (disposed || authHalted || updating.has(orderId)) return;
+    if (disposed || snap.authHalted || updating.has(orderId)) return;
     updating.add(orderId);
     renderBoard();
     try {
-      const data = await callFn<{ success?: boolean; message?: string; changed?: boolean; totalAmount?: number }>('updateOrderFees', {
-        orderId,
-        fees: fees.map((f) => ({ label: f.label, amount: f.amount })),
-      });
+      const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean; totalAmount?: number }>(
+        'updateOrderFees',
+        {
+          orderId,
+          fees: fees.map((f) => ({ label: f.label, amount: f.amount })),
+        },
+        { logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
+      );
       if (disposed) return;
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          updating.delete(orderId);
+          const msg = 'Staff session expired. Sign in again to change fees.';
+          feed.haltAuth(msg);
+          staffSnack(msg, ERROR);
+          return;
+        }
+        staffSnack(res.message, ERROR);
+        return;
+      }
+      const data = res.data;
       if (data.success === true) {
         staffSnack(
           fees.length ? `Fees saved · new total ${peso(data.totalAmount ?? 0)}` : 'Fees cleared',
           SUCCESS,
         );
-        if (!isLive || fromCache || data.changed === false) await fetchActive(true, true);
+        if (!snap.isLive || snap.fromCache || data.changed === false) await feed.sync({ silent: true, force: true });
       } else {
         staffSnack(`Error: ${data.message}`, ERROR);
       }
-    } catch (e) {
-      if (disposed) return;
-      const err = fnError(e);
-      if (err && isAuthCode(err.code)) {
-        updating.delete(orderId);
-        const msg = 'Staff session expired. Sign in again to change fees.';
-        haltOnAuthError(msg);
-        staffSnack(msg, ERROR);
-      } else {
-        staffSnack(err?.message || 'Failed to save fees. Connection error.', ERROR);
-      }
     } finally {
       updating.delete(orderId);
-      if (!disposed && !authHalted) renderBoard();
+      if (!disposed && !snap.authHalted) renderBoard();
     }
   }
 
@@ -547,19 +316,19 @@ ${staffNav('kds', getStaff())}
   // ---- rendering ----
 
   function feedState() {
-    if (isOffline) return { color: ERROR, short: 'Offline', long: 'Offline (cached)', label: 'Connection offline, showing cached orders' };
-    if (isLive && fromCache) return { color: '#B45309', short: 'Cached', long: 'Reconnecting (cached)', label: 'Reconnecting to live orders, showing cached data' };
-    if (isLive) return { color: SUCCESS, short: 'Live', long: 'Live', label: 'Orders update live' };
-    if (connecting) return { color: INK_SOFT, short: 'Connecting', long: 'Connecting…', label: 'Connecting to live orders' };
+    if (snap.mode === 'offline') return { color: ERROR, short: 'Offline', long: 'Offline (cached)', label: 'Connection offline, showing cached orders' };
+    if (snap.mode === 'cached') return { color: '#B45309', short: 'Cached', long: 'Reconnecting (cached)', label: 'Reconnecting to live orders, showing cached data' };
+    if (snap.mode === 'live') return { color: SUCCESS, short: 'Live', long: 'Live', label: 'Orders update live' };
+    if (snap.mode === 'connecting') return { color: INK_SOFT, short: 'Connecting', long: 'Connecting…', label: 'Connecting to live orders' };
     return { color: '#B45309', short: '10s', long: 'Auto-sync every 10s', label: 'Live updates unavailable, refreshing every 10 seconds' };
   }
 
   function renderBar() {
     const staff = getStaff();
-    const feed = feedState();
+    const feedInfo = feedState();
     const admin = staff?.isAdmin ?? false;
     const spin = '<span class="kbar__spin" aria-hidden="true"></span>';
-    const sync = `<button type="button" class="kbar__ib kbar__ib--sync" data-act="sync" title="Sync Orders Now" aria-label="Sync Orders Now"${loading || authHalted ? ' disabled' : ''}>${loading ? spin : icon('sync_rounded')}</button>`;
+    const sync = `<button type="button" class="kbar__ib kbar__ib--sync" data-act="sync" title="Sync Orders Now" aria-label="Sync Orders Now"${snap.loading || snap.authHalted ? ' disabled' : ''}>${snap.loading ? spin : icon('sync_rounded')}</button>`;
     const html = `
   ${back ? `<button type="button" class="kbar__back" data-act="back" aria-label="Back" title="Back">${icon('arrow_back')}</button>` : ''}
   <div class="kbar__title${back ? '' : ' kbar__title--solo'}">
@@ -567,8 +336,8 @@ ${staffNav('kds', getStaff())}
     <div class="kbar__text">
       <h1 class="kbar__name"><span class="kbar__long">LUNA LIVE OPERATIONS</span><span class="kbar__short">LIVE KDS</span></h1>
       <div class="kbar__status">
-        <span class="kbar__dot${isLive && !fromCache && !isOffline ? ' is-live' : ''}" style="background:${feed.color}"></span>
-        <span class="kbar__feed mb" role="status" aria-label="${esc(feed.label)}"><span class="kbar__long">Purok 5 Kiosk · ${esc(feed.long)}</span><span class="kbar__short">${esc(feed.short)}</span></span>
+        <span class="kbar__dot${snap.mode === 'live' ? ' is-live' : ''}" style="background:${feedInfo.color}"></span>
+        <span class="kbar__feed mb" role="status" aria-label="${esc(feedInfo.label)}"><span class="kbar__long">Purok 5 Kiosk · ${esc(feedInfo.long)}</span><span class="kbar__short">${esc(feedInfo.short)}</span></span>
         <span class="kbar__role${admin ? ' kbar__role--admin' : ''}">${admin ? 'ADMIN' : 'STAFF'}</span>
       </div>
     </div>
@@ -612,24 +381,24 @@ ${staffNav('kds', getStaff())}
 
   function renderBanner() {
     let html = '';
-    if (error !== null) {
-      const auth = authHalted || isAuthErrorText(error);
+    if (snap.error !== null) {
+      const auth = snap.authHalted;
       html = `
-  <div class="kerr" role="alert">${icon('warning_amber_rounded')}<span class="kerr__text">${esc(error)}</span>
+  <div class="kerr" role="alert">${icon('warning_amber_rounded')}<span class="kerr__text">${esc(snap.error)}</span>
     ${auth ? '<button type="button" class="kerr__btn kerr__btn--auth" data-act="signin">SIGN IN</button>' : ''}
-    ${authHalted ? '' : '<button type="button" class="kerr__btn" data-act="retry">RETRY</button>'}
+    ${snap.authHalted ? '' : '<button type="button" class="kerr__btn" data-act="retry">RETRY</button>'}
   </div>`;
-    } else if (isOffline || (isLive && fromCache)) {
-      const msg = isOffline
+    } else if (snap.mode === 'offline' || snap.mode === 'cached') {
+      const msg = snap.mode === 'offline'
         ? 'Connection offline — showing cached orders. New orders will sync when back online.'
         : 'Reconnecting to live feed — showing cached orders.';
       html = `
   <div class="kerr kerr--warn" role="status">${icon('warning_amber_rounded')}<span class="kerr__text">${esc(msg)}</span>
     <button type="button" class="kerr__btn" data-act="retry">SYNC</button>
   </div>`;
-    } else if (truncated) {
+    } else if (snap.truncated) {
       html = `
-  <div class="kerr kerr--warn" role="status">${icon('warning_amber_rounded')}<span class="kerr__text">Partial board — the order scan stopped after ${scanned} orders, so older active orders may be missing.</span>
+  <div class="kerr kerr--warn" role="status">${icon('warning_amber_rounded')}<span class="kerr__text">Partial board — the order scan stopped after ${snap.scanned} orders, so older active orders may be missing.</span>
     <button type="button" class="kerr__btn" data-act="retry">SYNC</button>
   </div>`;
     }
@@ -639,11 +408,11 @@ ${staffNav('kds', getStaff())}
   }
 
   function list(col: KdsColumnDef, rows: KdsOrder[]): string {
-    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted });
+    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted: snap.authHalted });
   }
 
   function buckets() {
-    const filtered = filterOrders(orders, typeFilter, query);
+    const filtered = filterOrders(snap.orders, typeFilter, query);
     return {
       Pending: filtered.filter((o) => o.status === 'Pending'),
       Preparing: filtered.filter((o) => o.status === 'Preparing'),
@@ -734,8 +503,7 @@ ${staffNav('kds', getStaff())}
     tab = i;
     if (tab === 3 && !showCompleted) {
       showCompleted = true;
-      publish();
-      if (!isLive || fromCache) void fetchActive(false);
+      feed.setShowCompleted(true);
     } else {
       syncTabs();
     }
@@ -779,7 +547,7 @@ ${staffNav('kds', getStaff())}
 
   // ---- dialogs and menus ----
 
-  const byId = (id: string) => orders.find((o) => String(o.id ?? '') === id);
+  const byId = (id: string) => snap.orders.find((o) => String(o.id ?? '') === id);
 
   function ticket(o: KdsOrder) {
     const num = o.orderNumber ?? o.id;
@@ -918,16 +686,14 @@ ${staffNav('kds', getStaff())}
       if (cameFromApp() && history.length > 1) history.back();
       else go('/staff/dashboard');
     } else if (act === 'sync') {
-      void fetchActive();
-      if ((!unsub || fromCache) && !connecting) void startLiveListener();
+      feed.retry();
     }
     else if (act === 'sound') toggleSound();
     else if (act === 'exit') exit();
     else if (act === 'menu') openMenu(t);
     else if (act === 'history') {
       showCompleted = !showCompleted;
-      publish();
-      if (showCompleted && (!isLive || fromCache)) void fetchActive(false);
+      feed.setShowCompleted(showCompleted);
     } else if (act === 'clear') {
       clearTimeout(searchTimer);
       query = '';
@@ -935,8 +701,7 @@ ${staffNav('kds', getStaff())}
       syncControls();
       renderBoard();
     } else if (act === 'retry') {
-      void fetchActive();
-      if ((!unsub || fromCache) && !connecting) void startLiveListener();
+      feed.retry();
     }
     else if (act === 'signin') void logout();
     else if (t.dataset.filter) {
@@ -1030,42 +795,19 @@ ${staffNav('kds', getStaff())}
 
   const onVisibilityChange = () => {
     if (disposed) return;
-    if (document.hidden) {
-      hiddenAt = Date.now();
-      return;
-    }
-    const hiddenMs = hiddenAt > 0 ? Math.max(0, Date.now() - hiddenAt) : 0;
-    hiddenAt = 0;
+    feed.setHidden(document.hidden);
+    if (document.hidden) return;
     now = Date.now();
     refreshElapsedTimes();
     acquireWakeLock();
-    if (!isOffline && getStaff()) {
-      if (!isLive || fromCache) void fetchActive(true);
-      if (shouldReconnectOnVisible({ isOffline, isLive, fromCache, connecting, hiddenMs })) {
-        void startLiveListener();
-      }
-    }
   };
   const onOnline = () => {
-    isOffline = false;
     if (disposed) return;
-    renderBar();
-    renderBanner();
-    if ((!isLive || fromCache) && getStaff()) {
-      void fetchActive(true);
-      if (!connecting) void startLiveListener();
-    }
+    feed.setOffline(false);
   };
   const onOffline = () => {
-    isOffline = true;
-    connecting = false;
-    clearTimeout(initialFallbackTimer);
-    initialFallbackTimer = 0;
-    clearTimeout(cacheFallbackTimer);
-    cacheFallbackTimer = 0;
     if (disposed) return;
-    renderBar();
-    renderBanner();
+    feed.setOffline(true);
   };
   const onFirstGesture = () => {
     unlockAudio();
@@ -1099,19 +841,13 @@ ${staffNav('kds', getStaff())}
   renderControls();
   renderAll();
   acquireWakeLock();
-  const cached = peekCache<KdsOrder[]>('kds-board');
-  if (cached?.length) {
-    polled = cached;
-    polledFresh = false;
-    publish();
-  }
-  void startFeeds();
+  void feed.open();
 
   return () => {
     disposed = true;
-    writeCache('kds-board', orders);
+    feed.dispose();
     unbindNav();
-    stopBackgroundActivity();
+    stopUiActivity();
     root.removeEventListener('click', onRootClick);
     root.removeEventListener('keydown', onRootKeydown);
   };

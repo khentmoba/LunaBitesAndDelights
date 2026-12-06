@@ -2,11 +2,11 @@
 // sheet the menu's "Staff console" item opens. Loaded only for staff.
 import './console.css';
 import { cart } from '../kiosk/cart.ts';
-import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { snack } from '../kiosk/snackbar.ts';
-import { fnError, isAuthCode, logout } from './session.ts';
-import { ERROR, esc, go, icon, PLATE, showDialog, SUCCESS, WARNING } from './ui.ts';
+import { triggerTelegramSummary } from './nav.ts';
+import { logout } from './session.ts';
+import { ERROR, esc, go, icon, PLATE, showDialog, SUCCESS } from './ui.ts';
 
 const ORANGE = '#FF9800';
 const PURPLE = '#9C27B0';
@@ -45,31 +45,22 @@ export function openStaffConsole(onLogout: () => void): void {
   async function sendReport() {
     generating = true;
     render();
-    try {
-      const data = await callFn<{ success?: boolean; message?: string }>('triggerManualReport', {}, 30);
-      if (!d.isConnected) return;
-      if (data.success === true) {
+    let authExpired = false;
+    const sent = await triggerTelegramSummary(() => d.isConnected, {
+      errorPrefix: 'CRASH',
+      onAuthExpired: () => {
+        authExpired = true;
         d.close();
-        snack('SALES REPORT SENT TO TELEGRAM!', { color: SUCCESS });
-      } else {
-        generating = false;
-        render();
-        snack(`ERROR: ${data.message ?? 'No message'}`, { color: WARNING });
-      }
-    } catch (e) {
-      if (!d.isConnected) return;
-      const fe = fnError(e);
-      if (fe && isAuthCode(fe.code)) {
-        d.close();
-        void logout();
         onLogout();
-        snack(`Staff session expired (${fe.code}). Please sign in again.`, { color: ERROR });
-        return;
-      }
-      generating = false;
-      render();
-      snack(`CRASH: ${fe ? fe.message : String(e).split('\n')[0]}`, { color: ERROR });
+      },
+    });
+    if (!d.isConnected || authExpired) return;
+    if (sent) {
+      d.close();
+      return;
     }
+    generating = false;
+    render();
   }
 
   d.addEventListener('click', (ev) => {

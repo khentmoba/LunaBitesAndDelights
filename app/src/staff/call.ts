@@ -1,0 +1,72 @@
+// Deep staff callable seam: owns error classification, session-expiry teardown,
+// and user-facing failure messages for every authenticated staff action.
+import { callFn } from '../kiosk/firebase.ts';
+import { fnError, isAuthCode, logout } from './session.ts';
+
+export type StaffCallFailure =
+  | { ok: false; kind: 'auth'; code: string; message: string }
+  | { ok: false; kind: 'rejected'; code: string; message: string }
+  | { ok: false; kind: 'offline'; message: string };
+
+export type StaffCallResult<T> = { ok: true; data: T } | StaffCallFailure;
+
+export interface StaffCallOptions {
+  timeoutSecs?: number;
+  prefix?: string;
+  offline?: string;
+  /** Ends the staff session automatically when kind === 'auth'. Defaults to true. */
+  logoutOnAuth?: boolean;
+}
+
+export interface StaffCallDeps {
+  invoke?: <T = Record<string, unknown>>(name: string, params?: object, timeoutSecs?: number) => Promise<T>;
+  onAuthExpired?: () => void | Promise<void>;
+}
+
+export type StaffCaller = <T = Record<string, unknown>>(
+  name: string,
+  params?: object,
+  options?: StaffCallOptions,
+) => Promise<StaffCallResult<T>>;
+
+export function classifyStaffError(
+  err: unknown,
+  options: Pick<StaffCallOptions, 'prefix' | 'offline' | 'logoutOnAuth'> = {},
+  onAuthExpired: () => void | Promise<void> = () => logout(),
+): StaffCallFailure {
+  const fe = fnError(err);
+  if (!fe) {
+    const fallback = options.offline ?? String(err).split('\n')[0] ?? 'Connection error';
+    return { ok: false, kind: 'offline', message: fallback };
+  }
+  if (isAuthCode(fe.code)) {
+    if (options.logoutOnAuth !== false) void onAuthExpired();
+    return {
+      ok: false,
+      kind: 'auth',
+      code: fe.code,
+      message: `Staff session expired (${fe.code}). Please sign in again.`,
+    };
+  }
+  const message = options.prefix ? `${options.prefix}: ${fe.message}` : fe.message;
+  return { ok: false, kind: 'rejected', code: fe.code, message };
+}
+
+export function createStaffCaller(deps: StaffCallDeps = {}): StaffCaller {
+  const invoke = deps.invoke ?? callFn;
+  const onAuthExpired = deps.onAuthExpired ?? (() => logout());
+  return async function staffCallImpl<T = Record<string, unknown>>(
+    name: string,
+    params: object = {},
+    options: StaffCallOptions = {},
+  ): Promise<StaffCallResult<T>> {
+    try {
+      const data = await invoke<T>(name, params, options.timeoutSecs);
+      return { ok: true, data };
+    } catch (err) {
+      return classifyStaffError(err, options, onAuthExpired);
+    }
+  };
+}
+
+export const staffCall: StaffCaller = createStaffCaller();

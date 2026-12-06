@@ -168,3 +168,22 @@ export async function fetchMapImage(url: string, timeoutMs = 3000): Promise<Buff
     clearTimeout(timer);
   }
 }
+
+/** Formats the Telegram MarkdownV2 payment confirmation (or refund-review) alert. */
+export function formatPaymentConfirmedMessage(
+  data: Record<string, any>,
+  fallbackOrderLabel: string,
+  paidAtPht: string,
+): string {
+  const wasCancelled = data.status === 'Cancelled';
+  return [
+    wasCancelled ? `⚠️ *PAYMENT RECEIVED FOR CANCELLED ORDER*` : `✅ *PAYMENT CONFIRMED*`,
+    `📄 *Order:* ${escapeMd(String(data.orderId || fallbackOrderLabel))}`,
+    `👤 *Customer:* ${escapeMd(String(data.customerName || ''))}`,
+    `💰 *Amount:* \u20B1${escapeMd(String(data.totalAmount || 0))}`,
+    `💳 *Payment:* GCash via PayMongo`,
+    `📦 *Type:* ${escapeMd(String(data.type || ''))}`,
+    `🕐 *Paid at:* ${escapeMd(paidAtPht)}`,
+    ...(wasCancelled ? [`🚨 *Action needed:* Order was already Cancelled — do not prepare; review for refund\\.`] : []),
+  ].join('\n');
+}

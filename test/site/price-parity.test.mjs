@@ -76,3 +76,27 @@ test('GENERATED_MENU_CATALOG matches app/src/data/menu.ts', () => {
     }
   }
 });
+
+test('menu-config-contract stays in parity with functions/src/menu/overrides.ts', async () => {
+  const { readFileSync } = await import('node:fs');
+  const clientContract = await import('../../app/src/kiosk/menu-config-contract.ts');
+  const serverSrc = readFileSync(new URL('../../functions/src/menu/overrides.ts', import.meta.url), 'utf8');
+  const parseNum = (name) => {
+    const m = serverSrc.match(new RegExp(`export const ${name} = ([\\d_]+);`));
+    assert.ok(m, `Missing ${name} in functions/src/menu/overrides.ts`);
+    return Number(m[1].replace(/_/g, ''));
+  };
+  const parseList = (name) => {
+    const m = serverSrc.match(new RegExp(`export const ${name} = \\[([\\s\\S]*?)\\] as const;`));
+    assert.ok(m, `Missing ${name} in functions/src/menu/overrides.ts`);
+    return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+  };
+  assert.equal(clientContract.MAX_MENU_PRICE, parseNum('MAX_MENU_PRICE'));
+  assert.equal(clientContract.MAX_IMAGE_DATA_URL_CHARS, parseNum('MAX_IMAGE_DATA_URL_CHARS'));
+  assert.ok(
+    clientContract.CLIENT_IMAGE_COMPRESS_TARGET_CHARS <= parseNum('MAX_IMAGE_DATA_URL_CHARS'),
+    'client image compression target must not exceed server validation cap',
+  );
+  assert.deepEqual([...clientContract.MENU_SECTION_IDS], parseList('MENU_SECTION_IDS'));
+  assert.deepEqual([...clientContract.DRINK_SUBGROUP_IDS], parseList('DRINK_SUBGROUP_IDS'));
+});

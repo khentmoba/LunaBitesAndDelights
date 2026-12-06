@@ -1,8 +1,8 @@
 import { cart } from '../kiosk/cart.ts';
-import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { snack } from '../kiosk/snackbar.ts';
-import { fnError, isAuthCode, logout, type Staff } from './session.ts';
+import { staffCall } from './call.ts';
+import { logout, type Staff } from './session.ts';
 import { ERROR, esc, go, icon, SUCCESS, WARNING } from './ui.ts';
 
 export type StaffSection = 'kds' | 'dashboard' | 'menu' | 'reports' | 'notes';
@@ -89,28 +89,30 @@ export function syncTelegramBusy(scope: ParentNode, busy: boolean): void {
   if (live) live.textContent = busy ? 'Sending daily summary to Telegram...' : '';
 }
 
-export async function triggerTelegramSummary(isAlive: () => boolean): Promise<boolean> {
+export async function triggerTelegramSummary(
+  isAlive: () => boolean,
+  opts?: { onAuthExpired?: () => void; errorPrefix?: string },
+): Promise<boolean> {
   if (telegramSummaryInFlight) return false;
   telegramSummaryInFlight = true;
   paintTelegramBusy(true);
   try {
-    const data = await callFn<{ success?: boolean; message?: string }>('triggerManualReport', {}, 30);
+    const res = await staffCall<{ success?: boolean; message?: string }>('triggerManualReport', {}, { timeoutSecs: 30 });
     if (!isAlive()) return false;
-    if (data.success === true) {
+    if (!res.ok) {
+      if (res.kind === 'auth') {
+        opts?.onAuthExpired?.();
+        snack(res.message, { color: ERROR });
+        return false;
+      }
+      snack(`${opts?.errorPrefix ?? 'ERROR'}: ${res.message}`, { color: ERROR });
+      return false;
+    }
+    if (res.data.success === true) {
       snack('SALES REPORT SENT TO TELEGRAM!', { color: SUCCESS });
       return true;
     }
-    snack(`ERROR: ${data.message ?? 'No message'}`, { color: WARNING });
-    return false;
-  } catch (err) {
-    if (!isAlive()) return false;
-    const fe = fnError(err);
-    if (fe && isAuthCode(fe.code)) {
-      void logout();
-      snack(`Staff session expired (${fe.code}). Please sign in again.`, { color: ERROR });
-      return false;
-    }
-    snack(`ERROR: ${fe ? fe.message : String(err).split('\n')[0]}`, { color: ERROR });
+    snack(`ERROR: ${res.data.message ?? 'No message'}`, { color: WARNING });
     return false;
   } finally {
     telegramSummaryInFlight = false;

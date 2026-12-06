@@ -1,9 +1,9 @@
 import { $ } from '../kiosk/dom.ts';
-import { callFn } from '../kiosk/firebase.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { peekCache, writeCache } from './cache.ts';
+import { staffCall } from './call.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
-import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
+import { type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
 
 export type NoteCategory = 'bug' | 'idea' | 'menu';
@@ -166,52 +166,49 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
     }
     error = null;
     render();
-    try {
-      const res = await callFn<{
-        success?: boolean;
-        error?: string;
-        notes?: CustomerNote[];
-        counts?: { open?: number; done?: number; total?: number };
-      }>('getCustomerFeedback', {
-        status: filter,
-        limit: 200,
-      });
-      if (disposed || seq !== fetchSeq) return;
-      if (res.success === false) {
-        loading = false;
-        error = res.error || 'Could not load customer notes.';
-        render();
-        return;
-      }
-      notes = Array.isArray(res.notes) ? res.notes : [];
-      if (res.counts && typeof res.counts.open === 'number' && typeof res.counts.done === 'number') {
-        counts = {
-          open: res.counts.open,
-          done: res.counts.done,
-          total: typeof res.counts.total === 'number' ? res.counts.total : res.counts.open + res.counts.done,
-        };
-      } else if (filter === 'all') {
-        const open = notes.filter((n) => n.status === 'open').length;
-        counts = { open, done: notes.length - open, total: notes.length };
-      } else if (filter === 'open') {
-        counts = { open: notes.length, done: counts.done, total: notes.length + counts.done };
-      } else {
-        counts = { open: counts.open, done: notes.length, total: counts.open + notes.length };
-      }
-      writeCache(`notes:${filter}`, { notes, counts });
+    const res = await staffCall<{
+      success?: boolean;
+      error?: string;
+      notes?: CustomerNote[];
+      counts?: { open?: number; done?: number; total?: number };
+    }>(
+      'getCustomerFeedback',
+      { status: filter, limit: 200 },
+      { prefix: 'Could not load customer notes', offline: 'Could not load customer notes. Check your connection.' },
+    );
+    if (disposed || seq !== fetchSeq) return;
+    if (!res.ok) {
+      if (res.kind === 'auth') return;
       loading = false;
+      error = res.message;
       render();
-    } catch (err) {
-      if (disposed || seq !== fetchSeq) return;
-      const fe = fnError(err);
-      if (fe && isAuthCode(fe.code)) {
-        void logout();
-        return;
-      }
-      loading = false;
-      error = staffErrorMessage(err, 'Could not load customer notes', 'Could not load customer notes. Check your connection.');
-      render();
+      return;
     }
+    const payload = res.data;
+    if (payload.success === false) {
+      loading = false;
+      error = payload.error || 'Could not load customer notes.';
+      render();
+      return;
+    }
+    notes = Array.isArray(payload.notes) ? payload.notes : [];
+    if (payload.counts && typeof payload.counts.open === 'number' && typeof payload.counts.done === 'number') {
+      counts = {
+        open: payload.counts.open,
+        done: payload.counts.done,
+        total: typeof payload.counts.total === 'number' ? payload.counts.total : payload.counts.open + payload.counts.done,
+      };
+    } else if (filter === 'all') {
+      const open = notes.filter((n) => n.status === 'open').length;
+      counts = { open, done: notes.length - open, total: notes.length };
+    } else if (filter === 'open') {
+      counts = { open: notes.length, done: counts.done, total: notes.length + counts.done };
+    } else {
+      counts = { open: counts.open, done: notes.length, total: counts.open + notes.length };
+    }
+    writeCache(`notes:${filter}`, { notes, counts });
+    loading = false;
+    render();
   }
 
   async function toggleNote(noteId: string, nextStatus: NoteStatus) {
@@ -219,33 +216,31 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
     const seq = fetchSeq;
     busyIds.add(noteId);
     render();
-    try {
-      await callFn('updateFeedbackStatus', { noteId, status: nextStatus });
-      if (disposed) return;
-      busyIds.delete(noteId);
-      const { next, shouldRefetch } = applyNoteToggleState(
-        { filter, notes, counts },
-        noteId,
-        nextStatus,
-        seq !== fetchSeq,
-      );
-      notes = next.notes;
-      counts = next.counts;
+    const res = await staffCall(
+      'updateFeedbackStatus',
+      { noteId, status: nextStatus },
+      { prefix: 'Could not update note', offline: 'Could not update note. Check your connection.' },
+    );
+    if (disposed) return;
+    busyIds.delete(noteId);
+    if (!res.ok) {
+      if (res.kind === 'auth') return;
       render();
-      if (!shouldRefetch) writeCache(`notes:${filter}`, { notes, counts });
-      snack(nextStatus === 'done' ? 'Note marked done' : 'Note reopened', { color: 'var(--success)' });
-      if (shouldRefetch) void fetchNotes();
-    } catch (err) {
-      if (disposed) return;
-      busyIds.delete(noteId);
-      const fe = fnError(err);
-      if (fe && isAuthCode(fe.code)) {
-        void logout();
-        return;
-      }
-      render();
-      snack(staffErrorMessage(err, 'Could not update note', 'Could not update note. Check your connection.'), { color: 'var(--error)' });
+      snack(res.message, { color: 'var(--error)' });
+      return;
     }
+    const { next, shouldRefetch } = applyNoteToggleState(
+      { filter, notes, counts },
+      noteId,
+      nextStatus,
+      seq !== fetchSeq,
+    );
+    notes = next.notes;
+    counts = next.counts;
+    render();
+    if (!shouldRefetch) writeCache(`notes:${filter}`, { notes, counts });
+    snack(nextStatus === 'done' ? 'Note marked done' : 'Note reopened', { color: 'var(--success)' });
+    if (shouldRefetch) void fetchNotes();
   }
 
   function onRootClick(ev: Event) {

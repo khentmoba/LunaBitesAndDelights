@@ -436,6 +436,48 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
   return value;
 }
 
+/** Applies a validated out-of-stock or price mutation to a live custom menu item. */
+export function applyCustomMenuOverrideMutation(
+  currentCustom: CustomMenuItemsMap,
+  rawItemId: string,
+  input: Record<string, unknown>,
+  updatedAt: string,
+): { itemId: string; nextCustom: CustomMenuItemsMap } {
+  const existing = currentCustom[rawItemId];
+  let touched = false;
+  let outOfStock = existing.outOfStock ?? false;
+  let price = existing.price;
+  if (Object.prototype.hasOwnProperty.call(input, 'outOfStock')) {
+    if (typeof input.outOfStock !== 'boolean') {
+      throw new HttpsError('invalid-argument', 'outOfStock must be a boolean');
+    }
+    outOfStock = input.outOfStock;
+    touched = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'price')) {
+    const parsed = Number(input.price);
+    if (!isValidPrice(parsed)) {
+      throw new HttpsError('invalid-argument', `Price must be a whole peso amount between 1 and ${MAX_MENU_PRICE}`);
+    }
+    price = parsed;
+    touched = true;
+  }
+  if (!touched) {
+    throw new HttpsError('invalid-argument', 'No override changes provided');
+  }
+  const updated: CustomMenuItem = {
+    ...existing,
+    price,
+    updatedAt,
+    ...(outOfStock ? { outOfStock: true } : {}),
+  };
+  if (!outOfStock) delete updated.outOfStock;
+  return {
+    itemId: rawItemId,
+    nextCustom: { ...currentCustom, [rawItemId]: updated },
+  };
+}
+
 /** Staff/admin callable to toggle out-of-stock or update live item/variant prices. */
 export const updateMenuOverride = onCall(async (request) => {
   const updatedBy = requireStaff(request);
@@ -453,46 +495,15 @@ export const updateMenuOverride = onCall(async (request) => {
       : null;
     const rawItemId = typeof d?.itemId === 'string' ? d.itemId.trim() : '';
 
-    if (rawItemId && Object.prototype.hasOwnProperty.call(currentCustom, rawItemId)) {
-      const existing = currentCustom[rawItemId];
-      let touched = false;
-      let outOfStock = existing.outOfStock ?? false;
-      let price = existing.price;
-      if (Object.prototype.hasOwnProperty.call(d!, 'outOfStock')) {
-        if (typeof d!.outOfStock !== 'boolean') {
-          throw new HttpsError('invalid-argument', 'outOfStock must be a boolean');
-        }
-        outOfStock = d!.outOfStock;
-        touched = true;
-      }
-      if (Object.prototype.hasOwnProperty.call(d!, 'price')) {
-        const parsed = Number(d!.price);
-        if (!isValidPrice(parsed)) {
-          throw new HttpsError('invalid-argument', `Price must be a whole peso amount between 1 and ${MAX_MENU_PRICE}`);
-        }
-        price = parsed;
-        touched = true;
-      }
-      if (!touched) {
-        throw new HttpsError('invalid-argument', 'No override changes provided');
-      }
-      const nextCustom: CustomMenuItemsMap = {
-        ...currentCustom,
-        [rawItemId]: {
-          ...existing,
-          price,
-          updatedAt,
-          ...(outOfStock ? { outOfStock: true } : { outOfStock: undefined }),
-        },
-      };
-      if (!outOfStock) delete nextCustom[rawItemId].outOfStock;
+    if (rawItemId && d && Object.prototype.hasOwnProperty.call(currentCustom, rawItemId)) {
+      const { itemId, nextCustom } = applyCustomMenuOverrideMutation(currentCustom, rawItemId, d, updatedAt);
       tx.set(ref, {
         items: currentItems,
         customItems: nextCustom,
         updatedAt,
         updatedBy,
       });
-      return { itemId: rawItemId, items: currentItems, customItems: nextCustom };
+      return { itemId, items: currentItems, customItems: nextCustom };
     }
 
     const { itemId, nextItems } = applyMenuOverrideMutation(currentItems, request.data);

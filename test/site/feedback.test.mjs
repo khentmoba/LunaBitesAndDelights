@@ -147,7 +147,12 @@ test('mountNotes removes its click listener on cleanup and renders server counts
   const fnCalls = [];
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (context.parentURL?.includes('app/src/staff/notes.ts')) {
+      if (context.parentURL?.includes('app/src/staff/notes.ts') && specifier === './call.ts') {
+        const q = context.parentURL.includes('?') ? context.parentURL.slice(context.parentURL.indexOf('?')) : '';
+        const r = next(specifier, context);
+        return q && !r.url.includes('?') ? { ...r, url: r.url + q } : r;
+      }
+      if (context.parentURL?.includes('app/src/staff/notes.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://notes-firebase', shortCircuit: true };
         if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://notes-snackbar', shortCircuit: true };
       }
@@ -249,7 +254,12 @@ test('mountNotes surfaces success:false errors and preserves cross-tab counts wh
 
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (context.parentURL?.includes('app/src/staff/notes.ts')) {
+      if (context.parentURL?.includes('app/src/staff/notes.ts') && specifier === './call.ts') {
+        const q = context.parentURL.includes('?') ? context.parentURL.slice(context.parentURL.indexOf('?')) : '';
+        const r = next(specifier, context);
+        return q && !r.url.includes('?') ? { ...r, url: r.url + q } : r;
+      }
+      if (context.parentURL?.includes('app/src/staff/notes.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://notes-edge-firebase', shortCircuit: true };
         if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://notes-edge-snackbar', shortCircuit: true };
       }

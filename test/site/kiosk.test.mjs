@@ -697,3 +697,84 @@ test('resolveStaffCheckoutSync defers staff updates while checkout submission is
   assert.equal(resolveStaffCheckoutSync(true, false, true), 'defer');
   assert.equal(resolveStaffCheckoutSync(true, true, true), 'defer');
 });
+
+test('submitCheckoutOrder classifies validation, menu resync, retry, GCash handoff, and placed receipt without JSDOM', async () => {
+  const { submitCheckoutOrder } = await import('../../app/src/kiosk/checkout-submit.ts');
+  const { menuItems } = await import('../../app/src/data/menu.ts');
+  const sampleItem = [...menuItems.values()][0];
+  const baseInput = {
+    items: [{ id: sampleItem.id, menuItemId: sampleItem.id, name: sampleItem.name, variant: '', price: sampleItem.price, quantity: 1 }],
+    orderType: 'Pickup',
+    paymentMethod: 'Cash',
+    rawName: 'Ana Reyes',
+    rawPhone: '09171234567',
+    rawAddress: '',
+    lat: null,
+    lng: null,
+    distance: 0,
+    isStaff: false,
+    fees: [],
+    total: sampleItem.price,
+    cartKey: 'k1',
+    pendingDocId: null,
+    pendingNumber: null,
+    pendingCart: null,
+    idempotencyKey: null,
+    catalogItems: [...menuItems.values()],
+  };
+
+  // Invalid phone returns focus + touchPhone without calling submitOrder.
+  let called = 0;
+  const invalid = await submitCheckoutOrder(
+    { ...baseInput, rawPhone: '0917' },
+    { submitOrder: async () => { called++; return { docId: 'x', telegramSent: true }; } },
+  );
+  assert.equal(invalid.kind, 'invalid');
+  assert.equal(invalid.focus, 'phone');
+  assert.equal(invalid.touchPhone, true);
+  assert.equal(called, 0);
+
+  // Cash order returns placed with server-authoritative items & total.
+  const placed = await submitCheckoutOrder(baseInput, {
+    generateIdempotencyKey: () => 'idem123',
+    submitOrder: async () => ({
+      docId: 'ord_1',
+      orderId: 'LU-101',
+      statusToken: 'tok_1',
+      totalAmount: sampleItem.price + 10,
+      items: [{ name: sampleItem.name, variant: '', price: sampleItem.price + 10, quantity: 1 }],
+      telegramSent: true,
+    }),
+  });
+  assert.equal(placed.kind, 'placed');
+  assert.equal(placed.receipt.orderNumber, 'LU-101');
+  assert.equal(placed.receipt.total, sampleItem.price + 10);
+  assert.equal(placed.receipt.docId, 'ord_1');
+
+  // Shopper GCash order returns needs-payment with PendingPayment handoff.
+  const gcash = await submitCheckoutOrder(
+    { ...baseInput, paymentMethod: 'GCash' },
+    {
+      generateIdempotencyKey: () => 'idem456',
+      submitOrder: async () => ({ docId: 'ord_2', orderId: 'LU-102', totalAmount: sampleItem.price, telegramSent: true }),
+    },
+  );
+  assert.equal(gcash.kind, 'needs-payment');
+  assert.equal(gcash.pending.orderDocId, 'ord_2');
+
+  // already-exists clears pending state and asks the shopper to retry.
+  const conflict = await submitCheckoutOrder(baseInput, {
+    submitOrder: async () => ({ docId: null, telegramSent: false, errorCode: 'already-exists' }),
+  });
+  assert.equal(conflict.kind, 'retry');
+  assert.equal(conflict.clearPending, true);
+
+  // failed-precondition triggers live menu resync and returns cart-refreshed when item went OOS.
+  const resynced = await submitCheckoutOrder(baseInput, {
+    submitOrder: async () => ({ docId: null, telegramSent: false, errorCode: 'failed-precondition' }),
+    loadMenuConfig: async () => ({ items: { [sampleItem.id]: { outOfStock: true } }, customItems: {} }),
+  });
+  assert.equal(resynced.kind, 'cart-refreshed');
+  assert.equal(resynced.updatedItems.length, 0);
+  assert.equal(resynced.clearPending, true);
+});

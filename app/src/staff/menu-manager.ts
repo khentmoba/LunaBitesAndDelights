@@ -1,6 +1,9 @@
 import { menuSections, type MenuItem } from '../data/menu.ts';
 import { $, itemThumb, itemThumbAvif } from '../kiosk/dom.ts';
-import { callFn } from '../kiosk/firebase.ts';
+import {
+  CLIENT_IMAGE_COMPRESS_TARGET_CHARS,
+  MAX_MENU_PRICE,
+} from '../kiosk/menu-config-contract.ts';
 import {
   customItemToMenuItem,
   fetchMenuConfig,
@@ -10,8 +13,9 @@ import {
 } from '../kiosk/menu-overrides.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { peekCache, writeCache } from './cache.ts';
+import { classifyStaffError, staffCall } from './call.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
-import { fnError, isAuthCode, logout, staffErrorMessage, type Staff } from './session.ts';
+import { type Staff } from './session.ts';
 import { esc, go, icon } from './ui.ts';
 
 export type MenuFilterMode = 'all' | 'added' | 'oos' | 'custom';
@@ -24,8 +28,8 @@ export interface CatalogEntry {
   subGroupId?: string;
 }
 
-export const MAX_PESO = 50_000;
-export const MAX_IMAGE_DATA_URL_CHARS = 42_000;
+export const MAX_PESO = MAX_MENU_PRICE;
+export const MAX_IMAGE_DATA_URL_CHARS = CLIENT_IMAGE_COMPRESS_TARGET_CHARS;
 
 export const DRINK_SUBGROUP_OPTIONS: readonly { id: string; label: string }[] = [
   { id: 'header_coolers', label: 'Coolers' },
@@ -517,7 +521,10 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       hasCachedMenu = true;
     } catch (e) {
       if (disposed || seq !== fetchSeq) return;
-      error = staffErrorMessage(e, 'Could not load menu overrides', 'Could not load live menu settings. Tap refresh to retry.');
+      error = classifyStaffError(e, {
+        prefix: 'Could not load menu overrides',
+        offline: 'Could not load live menu settings. Tap refresh to retry.',
+      }).message;
     }
     if (disposed || seq !== fetchSeq) return;
     loading = false;
@@ -535,20 +542,29 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     error = null;
     renderList();
     try {
-      const res = await callFn<{
+      const res = await staffCall<{
         success?: boolean;
         items?: MenuOverridesMap;
         customItems?: CustomMenuItemsMap;
-      }>('updateMenuOverride', {
-        itemId,
-        ...payload,
-      });
+      }>(
+        'updateMenuOverride',
+        { itemId, ...payload },
+        { prefix: 'Could not save menu change', offline: 'Could not save menu change. Please try again.' },
+      );
       if (disposed) return;
-      if (res.success === true && res.items) {
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          snack(res.message, { color: '#B3261E', seconds: 4 });
+          return;
+        }
+        error = res.message;
+        return;
+      }
+      if (res.data.success === true && res.data.items) {
         fetchSeq++;
-        overrides = res.items;
-        if (res.customItems) {
-          customItems = res.customItems;
+        overrides = res.data.items;
+        if (res.data.customItems) {
+          customItems = res.data.customItems;
           rebuildCatalog();
         }
         writeCache('menu-config', { items: overrides, customItems });
@@ -557,15 +573,6 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       } else {
         error = 'Could not save menu change. Please try again.';
       }
-    } catch (e) {
-      if (disposed) return;
-      const fe = fnError(e);
-      if (fe && isAuthCode(fe.code)) {
-        void logout();
-        snack('Staff session expired. Please sign in again.', { color: '#B3261E', seconds: 4 });
-        return;
-      }
-      error = staffErrorMessage(e, 'Could not save menu change', 'Could not save menu change. Please try again.');
     } finally {
       busyIds.delete(itemId);
       if (!disposed) render();
@@ -599,17 +606,28 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         description: formDescription.trim(),
         imageDataUrl: formImageDataUrl || null,
       };
-      const res = await callFn<{
+      const res = await staffCall<{
         success?: boolean;
         item?: CustomMenuItem;
         items?: MenuOverridesMap;
         customItems?: CustomMenuItemsMap;
-      }>('saveCustomMenuItem', payload);
+      }>('saveCustomMenuItem', payload, {
+        prefix: 'Could not save item',
+        offline: 'Could not save item. Please check the fields and try again.',
+      });
       if (disposed) return;
-      if (res.success === true && res.customItems) {
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          snack(res.message, { color: '#B3261E', seconds: 4 });
+          return;
+        }
+        formError = res.message;
+        return;
+      }
+      if (res.data.success === true && res.data.customItems) {
         fetchSeq++;
-        if (res.items) overrides = res.items;
-        customItems = res.customItems;
+        if (res.data.items) overrides = res.data.items;
+        customItems = res.data.customItems;
         rebuildCatalog();
         writeCache('menu-config', { items: overrides, customItems });
         hasCachedMenu = true;
@@ -620,15 +638,6 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       } else {
         formError = 'Could not save custom item. Please try again.';
       }
-    } catch (e) {
-      if (disposed) return;
-      const fe = fnError(e);
-      if (fe && isAuthCode(fe.code)) {
-        void logout();
-        snack('Staff session expired. Please sign in again.', { color: '#B3261E', seconds: 4 });
-        return;
-      }
-      formError = staffErrorMessage(e, 'Could not save item', 'Could not save item. Please check the fields and try again.');
     } finally {
       formSaving = false;
       if (!disposed) renderEditor();
@@ -644,16 +653,27 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     error = null;
     renderList();
     try {
-      const res = await callFn<{
+      const res = await staffCall<{
         success?: boolean;
         items?: MenuOverridesMap;
         customItems?: CustomMenuItemsMap;
-      }>('deleteCustomMenuItem', { itemId });
+      }>('deleteCustomMenuItem', { itemId }, {
+        prefix: 'Could not delete item',
+        offline: 'Could not delete item. Please try again.',
+      });
       if (disposed) return;
-      if (res.success === true && res.customItems) {
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          snack(res.message, { color: '#B3261E', seconds: 4 });
+          return;
+        }
+        error = res.message;
+        return;
+      }
+      if (res.data.success === true && res.data.customItems) {
         fetchSeq++;
-        if (res.items) overrides = res.items;
-        customItems = res.customItems;
+        if (res.data.items) overrides = res.data.items;
+        customItems = res.data.customItems;
         if (editingId === itemId) closeForm();
         rebuildCatalog();
         writeCache('menu-config', { items: overrides, customItems });
@@ -662,15 +682,6 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       } else {
         error = 'Could not delete custom item. Please try again.';
       }
-    } catch (e) {
-      if (disposed) return;
-      const fe = fnError(e);
-      if (fe && isAuthCode(fe.code)) {
-        void logout();
-        snack('Staff session expired. Please sign in again.', { color: '#B3261E', seconds: 4 });
-        return;
-      }
-      error = staffErrorMessage(e, 'Could not delete item', 'Could not delete item. Please try again.');
     } finally {
       busyIds.delete(itemId);
       if (!disposed) render();

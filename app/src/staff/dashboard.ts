@@ -2,13 +2,13 @@
 // kitchen and walk-in shortcuts, quick actions and the latest orders.
 import { cart } from '../kiosk/cart.ts';
 import { $ } from '../kiosk/dom.ts';
-import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { localStamp, phtDateLabel } from '../kiosk/order.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { peekCache, writeCache } from './cache.ts';
+import { staffCall } from './call.ts';
 import { bindStaffNav, isTelegramSummaryInFlight, staffNav, triggerTelegramSummary } from './nav.ts';
-import { fnError, isAuthCode, isAuthErrorText, logout, staffErrorMessage, type Staff } from './session.ts';
+import { logout, type Staff } from './session.ts';
 import { diagonals, esc, go, icon, int, showDialog } from './ui.ts';
 
 interface Tile {
@@ -67,6 +67,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   let loading = false;
   let sheetLoading = false;
   let error: string | null = null;
+  let errorIsAuth = false;
   let stats: DashboardPayload['stats'] = { revenue: 0, count: 0, avg: 0, items: 0 };
   let orders: Tile[] = [];
   let hasCachedData = false;
@@ -83,67 +84,70 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const seq = ++fetchSeq;
     loading = !hasCachedData;
     error = null;
+    errorIsAuth = false;
     allOrders = null;
     render();
-    try {
-      const [analyticsRes, ordersRes] = await Promise.allSettled([
-        callFn<Record<string, unknown>>('getSalesAnalytics'),
-        callFn<{ success?: boolean; orders?: Record<string, unknown>[] }>('getActiveOrders', {
-          includeCompleted: true,
-          limit: 10,
-          summaryOnly: true,
-        }),
-      ]);
-      if (disposed || seq !== fetchSeq) return;
-      const authFailure = [analyticsRes, ordersRes].find(
-        (r): r is PromiseRejectedResult => r.status === 'rejected' && isAuthCode(fnError(r.reason)?.code ?? ''),
-      );
-      if (authFailure) {
-        error = staffErrorMessage(authFailure.reason, 'Could not load dashboard data', 'Error connecting to server. Tap RETRY to sync.');
-      } else {
-        let hasFreshData = false;
-        const res = ordersRes.status === 'fulfilled' ? ordersRes.value : null;
-        const raw = res?.orders ?? [];
-        if (analyticsRes.status === 'fulfilled') {
-          const analytics = analyticsRes.value;
-          let items = int(analytics.totalItemsSold);
-          if (items === 0 && raw.length) {
-            const today = phtDateLabel(new Date());
-            for (const o of raw) {
-              if (o.status === 'Cancelled') continue;
-              if (String(o.paymentMethod ?? '').toLowerCase() === 'gcash' && o.paymentStatus !== 'PAID') continue;
-              const ts = new Date(String(o.timestamp ?? ''));
-              if (!Number.isNaN(ts.getTime()) && phtDateLabel(ts) === today) items += int(o.itemsCount);
-            }
+    const offlineMsg = 'Error connecting to server. Tap RETRY to sync.';
+    const [analyticsRes, ordersRes] = await Promise.all([
+      staffCall<Record<string, unknown>>('getSalesAnalytics', {}, {
+        prefix: 'Could not load sales analytics',
+        offline: offlineMsg,
+      }),
+      staffCall<{ success?: boolean; orders?: Record<string, unknown>[] }>(
+        'getActiveOrders',
+        { includeCompleted: true, limit: 10, summaryOnly: true },
+        { prefix: 'Could not load recent orders', offline: offlineMsg },
+      ),
+    ]);
+    if (disposed || seq !== fetchSeq) return;
+    const authFailure = !analyticsRes.ok && analyticsRes.kind === 'auth'
+      ? analyticsRes
+      : !ordersRes.ok && ordersRes.kind === 'auth'
+        ? ordersRes
+        : null;
+    if (authFailure) {
+      error = authFailure.message;
+      errorIsAuth = true;
+    } else {
+      let hasFreshData = false;
+      const res = ordersRes.ok ? ordersRes.data : null;
+      const raw = res?.orders ?? [];
+      if (analyticsRes.ok) {
+        const analytics = analyticsRes.data;
+        let items = int(analytics.totalItemsSold);
+        if (items === 0 && raw.length) {
+          const today = phtDateLabel(new Date());
+          for (const o of raw) {
+            if (o.status === 'Cancelled') continue;
+            if (String(o.paymentMethod ?? '').toLowerCase() === 'gcash' && o.paymentStatus !== 'PAID') continue;
+            const ts = new Date(String(o.timestamp ?? ''));
+            if (!Number.isNaN(ts.getTime()) && phtDateLabel(ts) === today) items += int(o.itemsCount);
           }
-          if (analytics.success === true) {
-            stats = { revenue: int(analytics.totalRevenue), count: int(analytics.orderCount), avg: int(analytics.averageOrderValue), items };
-            hasFreshData = true;
-          } else {
-            error = typeof analytics.message === 'string' && analytics.message ? analytics.message : 'Could not load sales analytics.';
-          }
+        }
+        if (analytics.success === true) {
+          stats = { revenue: int(analytics.totalRevenue), count: int(analytics.orderCount), avg: int(analytics.averageOrderValue), items };
+          hasFreshData = true;
         } else {
-          error = staffErrorMessage(analyticsRes.reason, 'Could not load sales analytics', 'Error connecting to server. Tap RETRY to sync.');
+          error = typeof analytics.message === 'string' && analytics.message ? analytics.message : 'Could not load sales analytics.';
         }
-
-        if (res) {
-          if (res.success === true) {
-            orders = raw.map(tileFrom);
-            hasFreshData = true;
-          } else if (error === null) {
-            error = 'Could not load recent orders.';
-          }
-        } else if (ordersRes.status === 'rejected' && error === null) {
-          error = staffErrorMessage(ordersRes.reason, 'Could not load recent orders', 'Error connecting to server. Tap RETRY to sync.');
-        }
-        if (hasFreshData) {
-          writeCache(DASHBOARD_CACHE_KEY, { stats, orders });
-          hasCachedData = true;
-        }
+      } else {
+        error = analyticsRes.message;
       }
-    } catch (e) {
-      if (disposed || seq !== fetchSeq) return;
-      error = staffErrorMessage(e, 'Could not load dashboard data', 'Error connecting to server. Tap RETRY to sync.');
+
+      if (res) {
+        if (res.success === true) {
+          orders = raw.map(tileFrom);
+          hasFreshData = true;
+        } else if (error === null) {
+          error = 'Could not load recent orders.';
+        }
+      } else if (!ordersRes.ok && error === null) {
+        error = ordersRes.message;
+      }
+      if (hasFreshData) {
+        writeCache(DASHBOARD_CACHE_KEY, { stats, orders });
+        hasCachedData = true;
+      }
     }
     if (seq !== fetchSeq) return;
     loading = false;
@@ -156,7 +160,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
 
   function render() {
     const staff = getStaff();
-    const auth = error !== null && isAuthErrorText(error);
+    const auth = error !== null && errorIsAuth;
     const recent = orders.slice(0, 10);
     const sendingReport = isTelegramSummaryInFlight();
     const activeAct = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('button[data-act]')?.dataset.act ?? null;
@@ -230,25 +234,18 @@ ${
     try {
       let list = allOrders ?? orders;
       if (allOrders === null && orders.length >= 10) {
-        try {
-          const res = await callFn<{ success?: boolean; orders?: Record<string, unknown>[] }>('getActiveOrders', {
-            includeCompleted: true,
-            limit: 50,
-            summaryOnly: true,
-          });
-          if (disposed || seq !== fetchSeq || !getStaff()) return;
-          if (res.success === true && Array.isArray(res.orders)) {
-            allOrders = res.orders.map(tileFrom);
-            list = allOrders;
-          }
-        } catch (e) {
-          if (disposed || seq !== fetchSeq || !getStaff()) return;
-          const fe = fnError(e);
-          if (fe && isAuthCode(fe.code)) {
-            void logout();
-            return;
-          }
+        const res = await staffCall<{ success?: boolean; orders?: Record<string, unknown>[] }>('getActiveOrders', {
+          includeCompleted: true,
+          limit: 50,
+          summaryOnly: true,
+        });
+        if (disposed || seq !== fetchSeq || !getStaff()) return;
+        if (!res.ok) {
+          if (res.kind === 'auth') return;
           // Fall back to the already-loaded recent orders if the expanded fetch fails.
+        } else if (res.data.success === true && Array.isArray(res.data.orders)) {
+          allOrders = res.data.orders.map(tileFrom);
+          list = allOrders;
         }
       }
       const d = showDialog(

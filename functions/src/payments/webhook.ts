@@ -12,10 +12,10 @@ import {
   paidPaymentAmountCentavos,
   hasFailedPayment,
   firstPaymentId,
-  markOrderPaidOnce,
   markOrderPaymentFailed,
   recordPaymentException,
 } from './paymongo';
+import { settleVerifiedPaidSession } from './settlement';
 
 export { resolveOrderDocId };
 
@@ -180,32 +180,16 @@ export const paymongoWebhook = onRequest(
           return;
         }
         const orderRef = getFirestore().collection('orders').doc(paid.docId);
-        const paymentId = firstPaymentId(session.payments);
-        let refusal: { reason: string; expectedCentavos?: number } | null = null;
-        const paidResult = await markOrderPaidOnce(
+        const outcome = await settleVerifiedPaidSession({
           orderRef,
-          paymentId,
-          refNumber,
+          orderDocId: paid.docId,
           sessionId,
-          paid.paidCentavos,
-          { onRefusal: (info) => { refusal = info; } },
-        );
-        if (paidResult.transitioned) {
+          payments: session.payments,
+          referenceNumber: refNumber,
+          source: 'webhook',
+        });
+        if (outcome.status === 'applied') {
           logger.info(`Order ${paid.docId} marked as PAID via verified webhook`);
-        } else if (!paidResult.alreadyPaid) {
-          const refInfo = refusal as { reason: string; expectedCentavos?: number } | null;
-          await recordPaymentException(getFirestore(), {
-            sessionId,
-            paymentId,
-            orderDocId: paid.docId,
-            referenceNumber: refNumber,
-            paidCentavos: paid.paidCentavos,
-            expectedCentavos: refInfo?.expectedCentavos ?? null,
-            reason: refInfo?.reason || 'mark_order_paid_refused',
-            source: 'webhook',
-          }).catch((err) => {
-            logger.error(`Failed to persist payment exception for order ${paid.docId}`, err);
-          });
         }
       }
 

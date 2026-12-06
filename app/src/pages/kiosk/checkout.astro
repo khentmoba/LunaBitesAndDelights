@@ -261,12 +261,11 @@ import { openFeeSheet } from '../../kiosk/fee-sheet';
 import { feesTotal, normalizeFeeList, type OrderFee } from '../../kiosk/fees';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
-import { DRAFT, PENDING, RECEIPT, load, resolveStaffCheckoutSync, save, type CheckoutDraft, type PendingPayment, type Receipt } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, load, resolveStaffCheckoutSync, save, type CheckoutDraft } from '../../kiosk/handoff';
 import { menuItems } from '../../data/menu';
-import { fetchMenuConfig, syncCartWithOverrides } from '../../kiosk/menu-overrides';
+import { submitCheckoutOrder } from '../../kiosk/checkout-submit';
 import {
-  STORE, inspectPhone, localStamp, newIdempotencyKey, orderItems, orderNumberFor, phtDateLabel, placeOrder, rejectionFor, statusesFor,
-  validateName, validatePhone, type Order, type OrderType, type PaymentMethod,
+  STORE, inspectPhone, orderItems, type OrderType, type PaymentMethod,
 } from '../../kiosk/order';
 import { snack } from '../../kiosk/snackbar';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
@@ -558,159 +557,79 @@ form.addEventListener('submit', (e) => {
 });
 
 async function submit() {
-  const items = [...cart.items()];
-  if (items.length === 0) {
-    snack('Your order slip is empty. Please add items first.', { color: PINK });
-    return;
-  }
-  const delivery = draft.orderType === 'Delivery';
-  const name = nameInput.value.trim() || (isStaff ? (draft.orderType === 'Walk-In' ? 'Walk-in Customer' : 'Customer') : '');
-  const phone = phoneInput.value.trim() || (isStaff ? 'N/A' : '');
-  const address = delivery ? addressInput.value.trim() : draft.orderType;
-
-  const nameError = isStaff ? null : validateName(name);
-  const phoneValidationError = isStaff ? null : validatePhone(phone);
-  if (!isStaff && phoneValidationError) {
-    phoneTouched = true;
-    renderPhoneState(false);
-  }
-  let error = (nameError ?? phoneValidationError) ?? rejectionFor(name, items.length, phone);
-  if (!error && delivery && address.length === 0) error = 'Please pin your delivery address on the map.';
-  if (error) {
-    if (nameError) nameInput.focus();
-    else if (phoneValidationError) phoneInput.focus();
-    snack(error, { color: PINK });
-    return;
-  }
-
   loading = true;
   renderForm();
 
-  let total = orderTotal();
-  const fees = effectiveFees();
-  const now = new Date();
-  const timeStr = localStamp(now);
-  const submitAsStaff = isStaff;
-  const statuses = statusesFor(submitAsStaff, draft.paymentMethod);
-  let docId = draft.pendingDocId;
-  let orderNumber = draft.pendingNumber ?? orderNumberFor(now);
-  let telegramSent = true;
-
-  const order: Order = {
-    orderId: orderNumber,
-    items: orderItems(items),
-    totalAmount: total,
-    timestamp: now,
-    dateLabel: phtDateLabel(now),
-    type: draft.orderType,
-    entryType: statuses.entryType,
-    customerName: name,
-    customerPhone: phone,
-    customerAddress: address.slice(0, 300),
-    lat: delivery ? draft.lat : null,
-    lng: delivery ? draft.lng : null,
-    deliveryFee: 0,
-    totalDistance: delivery ? draft.distance : 0,
+  const outcome = await submitCheckoutOrder({
+    items: [...cart.items()],
+    orderType: draft.orderType,
     paymentMethod: draft.paymentMethod,
-    paymentStatus: statuses.paymentStatus,
-    status: statuses.status,
-    ...(fees.length ? { fees } : {}),
-  };
-
-  let errorCode: string | undefined;
-  let errorMessage: string | undefined;
-  let serverItems: import('../../kiosk/order').OrderItem[] | undefined;
-  let serverFees: OrderFee[] = fees;
-  let statusToken: string | undefined;
-  if (docId === null || draft.paymentMethod !== 'GCash' || submitAsStaff) {
-    const key = cartKey();
-    if (!draft.idempotencyKey || draft.pendingCart !== key) {
-      draft.idempotencyKey = newIdempotencyKey();
-      draft.pendingCart = key;
+    rawName: nameInput.value,
+    rawPhone: phoneInput.value,
+    rawAddress: addressInput.value,
+    lat: draft.lat,
+    lng: draft.lng,
+    distance: draft.distance,
+    isStaff,
+    fees: effectiveFees(),
+    total: orderTotal(),
+    cartKey: cartKey(),
+    pendingDocId: draft.pendingDocId,
+    pendingNumber: draft.pendingNumber,
+    pendingCart: draft.pendingCart ?? null,
+    idempotencyKey: draft.idempotencyKey ?? null,
+    catalogItems: [...menuItems.values()],
+    onIdempotencyKey: (key, ck) => {
+      draft.idempotencyKey = key;
+      draft.pendingCart = ck;
       persist();
-    }
-    const result = await placeOrder(order, draft.idempotencyKey);
-    docId = result.docId;
-    telegramSent = result.telegramSent;
-    errorCode = result.errorCode;
-    errorMessage = result.errorMessage;
-    if (result.orderId) orderNumber = result.orderId;
-    if (result.statusToken) statusToken = result.statusToken;
-    if (typeof result.totalAmount === 'number') total = result.totalAmount;
-    serverItems = result.items;
-    if (result.fees) serverFees = result.fees;
-  }
+    },
+  });
 
   loading = false;
   renderForm();
 
-  if (docId === null) {
+  if (outcome.kind === 'invalid') {
+    if (outcome.touchPhone) {
+      phoneTouched = true;
+      renderPhoneState(false);
+    }
+    if (outcome.focus === 'name') nameInput.focus();
+    else if (outcome.focus === 'phone') phoneInput.focus();
+    snack(outcome.message, { color: PINK });
+    return;
+  }
+
+  if (outcome.kind === 'cart-refreshed' || outcome.kind === 'retry') {
     if (pendingStaff !== null) {
       const deferred = pendingStaff;
       pendingStaff = null;
       syncStaff(deferred);
     }
-    if (errorCode === 'failed-precondition' || errorCode === 'invalid-argument') {
-      const liveConfig = await fetchMenuConfig(fetch, undefined, { bypassCache: true }).catch(() => null);
-      if (liveConfig) {
-        const synced = syncCartWithOverrides(cart.items(), [...menuItems.values()], liveConfig.items, liveConfig.customItems);
-        if (synced.removedNames.length > 0 || synced.priceChangedCount > 0 || synced.renamedCount > 0) {
-          cart.replace(synced.updated);
-          clearPending();
-          persist();
-          const msg = synced.removedNames.length > 0
-            ? `Removed out-of-stock item(s): ${synced.removedNames.join(', ')}. Please review your cart and tap again.`
-            : 'Menu prices updated — your cart has been refreshed. Please review and tap again.';
-          snack(msg, { color: ERROR, seconds: 6 });
-          return;
-        }
-      }
-      if (errorCode === 'failed-precondition' && errorMessage) {
-        snack(errorMessage, { color: ERROR, seconds: 6 });
-        return;
-      }
+    if (outcome.kind === 'cart-refreshed') {
+      cart.replace(outcome.updatedItems);
     }
-    if (errorCode === 'already-exists') {
+    if (outcome.clearPending) {
       clearPending();
       persist();
-      snack('Your order changed since the last attempt. Please tap again to submit.', { color: ERROR, seconds: 6 });
-    } else if (errorCode === 'resource-exhausted') {
-      snack('Too many orders submitted right now. Please wait a moment and try again.', { color: ERROR, seconds: 6 });
-    } else if (errorCode === 'invalid-argument') {
-      snack('Please check your name, phone number, and delivery address (max 300 characters) and try again.', { color: ERROR, seconds: 6 });
-    } else {
-      snack('We could not save your order. Please check the connection and try again.', { color: ERROR, seconds: 6 });
     }
+    snack(outcome.message, { color: ERROR, seconds: 6 });
     return;
   }
 
-  // The callable re-prices every line against the server menu; use those prices
-  // so the receipt's line items always add up to the server-authoritative total.
-  const receiptItems = serverItems?.length ? serverItems : order.items;
-  const receipt: Receipt = {
-    orderNumber, customerName: name, customerAddress: address, customerPhone: phone,
-    items: receiptItems, total, timeStr, isWalkIn: order.type === 'Walk-In', orderType: order.type, telegramSent,
-    ...(serverFees.length ? { fees: serverFees } : {}),
-    ...(docId && statusToken ? { docId, statusToken } : {}),
-  };
-
-  if (order.paymentMethod === 'GCash' && !submitAsStaff) {
-    draft.pendingDocId = docId;
-    draft.pendingNumber = orderNumber;
-    draft.pendingCart = cartKey();
+  if (outcome.kind === 'needs-payment') {
+    draft.pendingDocId = outcome.docId;
+    draft.pendingNumber = outcome.orderNumber;
+    draft.pendingCart = outcome.cartKey;
     persist();
-    const pending: PendingPayment = {
-      orderDocId: docId, orderId: orderNumber, amount: total, items: receiptItems,
-      customerName: name, customerPhone: phone, receipt,
-    };
-    save(PENDING, pending);
+    save(PENDING, outcome.pending);
     location.assign('/kiosk/gcash');
     return;
   }
 
   cart.clear();
   save(DRAFT, null);
-  save(RECEIPT, receipt);
+  save(RECEIPT, outcome.receipt);
   location.replace('/kiosk/receipt');
 }
 
