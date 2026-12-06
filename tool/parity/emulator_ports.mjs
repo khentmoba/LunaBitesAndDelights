@@ -5,7 +5,7 @@
 // actually started.
 
 /** Ports the current emulator run is listening on, or firebase.json's defaults. */
-export function emulatorPorts() {
+function emulatorPorts() {
   return {
     auth: Number(process.env.LUNA_EMULATOR_AUTH_PORT ?? 9099),
     firestore: Number(process.env.LUNA_EMULATOR_FIRESTORE_PORT ?? 8080),

@@ -8,14 +8,13 @@
 //
 // Chrome runs --headless=new with audio muted; no window is opened.
 
-import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './parity/emulator_ports.mjs';
+import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -23,12 +22,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
 
-const args = Object.fromEntries(
-  process.argv.slice(2).map((a) => {
-    const [k, ...v] = a.split('=');
-    return [k.replace(/^--/, ''), v.join('=') || true];
-  }),
-);
+const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
 const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -81,67 +75,7 @@ for (let i = 0; i < 3; i += 1) {
   });
 }
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.webp': 'image/webp',
-  '.avif': 'image/avif',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-  '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json',
-  '.txt': 'text/plain',
-};
-const server = createServer((req, res) => {
-  const { pathname } = new URL(req.url, 'http://x');
-  const p = normalize(decodeURIComponent(pathname)).replace(/^[\\/]+/, '');
-  let file = join(siteDir, p);
-  if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
-  if (!existsSync(file) && existsSync(`${file}.html`)) file = `${file}.html`;
-  if (!existsSync(file)) {
-    res.writeHead(404);
-    res.end();
-    return;
-  }
-  const raw = readFileSync(file);
-  const body = REWRITTEN_TYPES.has(extname(file)) ? Buffer.from(rewriteEmulatorPorts(raw.toString('utf8')), 'utf8') : raw;
-  res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Content-Length': body.length });
-  res.end(body);
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const port = server.address().port;
-
-async function cdp(wsUrl) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((r, j) => {
-    ws.onopen = r;
-    ws.onerror = j;
-  });
-  let id = 0;
-  const pending = new Map();
-  const listeners = new Set();
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id && pending.has(m.id)) {
-      const { r, j } = pending.get(m.id);
-      pending.delete(m.id);
-      if (m.error) j(new Error(JSON.stringify(m.error)));
-      else r(m.result);
-    } else if (m.method) {
-      for (const fn of listeners) fn(m);
-    }
-  };
-  const send = (method, params = {}) =>
-    new Promise((r, j) => {
-      const n = ++id;
-      pending.set(n, { r, j });
-      ws.send(JSON.stringify({ id: n, method, params }));
-    });
-  return { send, on: (fn) => (listeners.add(fn), () => listeners.delete(fn)) };
-}
+const { server, port } = await startEmulatorSiteServer(siteDir);
 
 const SCREENS = [
   { nav: 'Overview', path: '/staff/dashboard', root: '.dash .stat', active: '/staff/dashboard', blush: true },

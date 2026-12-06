@@ -20,14 +20,13 @@
 // Chrome runs --headless=new with audio muted; no window is opened and the
 // browser is killed before the process exits.
 
-import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './parity/emulator_ports.mjs';
+import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -35,12 +34,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
 
-const args = Object.fromEntries(
-  process.argv.slice(2).map((a) => {
-    const [k, ...v] = a.split('=');
-    return [k.replace(/^--/, ''), v.join('=') || true];
-  }),
-);
+const args = parseCliArgs();
 const label = args.label ?? 'after';
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
@@ -72,7 +66,6 @@ const emulatorBuild =
 if (!emulatorBuild) {
   throw new Error(`${siteDir} is not an emulator build; run PUBLIC_FIREBASE_EMULATORS=1 npm --prefix app run build first`);
 }
-if (!existsSync(siteDir)) throw new Error(`No built site at ${siteDir}: pass --site=<dir> or build first`);
 
 initializeApp({ projectId: process.env.GCLOUD_PROJECT });
 const db = getFirestore();
@@ -129,21 +122,6 @@ for (let i = 0; i < 3; i += 1) {
   });
 }
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.webp': 'image/webp',
-  '.avif': 'image/avif',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-  '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json',
-  '.txt': 'text/plain',
-};
-
 /** The firebase.json cache headers that matter for a staff navigation. */
 function cacheFor(pathname) {
   if (pathname.startsWith('/_astro/')) return 'public, max-age=31536000, immutable';
@@ -152,57 +130,9 @@ function cacheFor(pathname) {
   return 'no-cache';
 }
 
-const server = createServer((req, res) => {
-  const { pathname } = new URL(req.url, 'http://x');
-  const p = normalize(decodeURIComponent(pathname)).replace(/^[\\/]+/, '');
-  let file = join(siteDir, p);
-  if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
-  if (!existsSync(file) && existsSync(`${file}.html`)) file = `${file}.html`;
-  if (!existsSync(file)) {
-    res.writeHead(404);
-    res.end();
-    return;
-  }
-  const raw = readFileSync(file);
-  const body = REWRITTEN_TYPES.has(extname(file)) ? Buffer.from(rewriteEmulatorPorts(raw.toString('utf8')), 'utf8') : raw;
-  res.writeHead(200, {
-    'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
-    'Content-Length': body.length,
-    'Cache-Control': cacheFor(pathname),
-  });
-  res.end(body);
+const { server, port } = await startEmulatorSiteServer(siteDir, {
+  headersFor: (pathname) => ({ 'Cache-Control': cacheFor(pathname) }),
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const port = server.address().port;
-
-async function cdp(wsUrl) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((r, j) => {
-    ws.onopen = r;
-    ws.onerror = j;
-  });
-  let id = 0;
-  const pending = new Map();
-  const listeners = new Set();
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id && pending.has(m.id)) {
-      const { r, j } = pending.get(m.id);
-      pending.delete(m.id);
-      if (m.error) j(new Error(JSON.stringify(m.error)));
-      else r(m.result);
-    } else if (m.method) {
-      for (const fn of listeners) fn(m);
-    }
-  };
-  const send = (method, params = {}) =>
-    new Promise((r, j) => {
-      const n = ++id;
-      pending.set(n, { r, j });
-      ws.send(JSON.stringify({ id: n, method, params }));
-    });
-  return { ws, send, on: (fn) => (listeners.add(fn), () => listeners.delete(fn)) };
-}
 
 // Each staff destination: the nav label to click and the selector its content
 // paints. `blankMs` uses the shell, `contentMs` uses the screen body.
@@ -319,8 +249,6 @@ try {
   async function measureNav(d, phase, round) {
     bytes = 0;
     docs = 0;
-    // Stamp the click in sessionStorage so the timer survives a full reload.
-    await evaluate(`sessionStorage.setItem('probe:t0', String(Date.now())), true`);
     const clicked = await evaluate(
       `(() => { const a = document.querySelector('.snav__link[href="${d.path}"]'); if (!a) return false; a.click(); return true; })()`,
     );

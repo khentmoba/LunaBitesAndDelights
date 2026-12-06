@@ -1,10 +1,6 @@
 // Small DOM helpers shared by the staff screens.
-import { glyph, type IconName } from '../kiosk/icons.ts';
 import { snack } from '../kiosk/snackbar.ts';
-export { esc } from '../kiosk/dom.ts';
-
-/** A Material icon glyph span. */
-export const icon = (name: IconName, cls = ''): string => `<span class="icon${cls ? ` ${cls}` : ''}" aria-hidden="true">${glyph(name)}</span>`;
+export { esc, icon } from '../kiosk/dom.ts';
 
 /** The staff SnackBar: square, coloured, white 13px bold text, 3 s. */
 export const staffSnack = (message: string, color: string, seconds = 3): void => snack(message, { color, seconds, square: true });

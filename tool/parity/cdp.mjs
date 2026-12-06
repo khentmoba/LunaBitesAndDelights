@@ -1,0 +1,107 @@
+// Shared Chrome DevTools Protocol client, CLI flag parser, and emulator static
+// site server for E2E and parity scripts in tool/.
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, normalize } from 'node:path';
+import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './emulator_ports.mjs';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.wasm': 'application/wasm',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain',
+  '.bin': 'application/octet-stream',
+};
+
+/** Parses `--key=value` and `--flag` CLI args into a plain object. */
+export function parseCliArgs(argv = process.argv.slice(2)) {
+  return Object.fromEntries(
+    argv.map((a) => {
+      const [k, ...v] = a.split('=');
+      return [k.replace(/^--/, ''), v.join('=') || true];
+    }),
+  );
+}
+
+/** Opens a JSON-RPC WebSocket session to a Chrome DevTools target. */
+export async function connectCdp(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((r, j) => {
+    ws.onopen = r;
+    ws.onerror = j;
+  });
+  let id = 0;
+  const pending = new Map();
+  const listeners = new Set();
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id && pending.has(m.id)) {
+      const { r, j } = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) j(new Error(JSON.stringify(m.error)));
+      else r(m.result);
+    } else if (m.method) {
+      for (const fn of listeners) fn(m);
+    }
+  };
+  const send = (method, params = {}) =>
+    new Promise((r, j) => {
+      const n = ++id;
+      pending.set(n, { r, j });
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+  return { ws, send, on: (fn) => (listeners.add(fn), () => listeners.delete(fn)) };
+}
+
+/**
+ * Serves a built static site on an ephemeral localhost port, rewriting baked-in
+ * emulator ports to this run's `LUNA_EMULATOR_*_PORT` values.
+ */
+export async function startEmulatorSiteServer(siteDir, { fallback404 = false, headersFor = null } = {}) {
+  const server = createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://x');
+    const p = normalize(decodeURIComponent(pathname)).replace(/^[\\/]+/, '');
+    let file = join(siteDir, p);
+    if (!file.startsWith(siteDir)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
+    if (!existsSync(file) && existsSync(`${file}.html`)) file = `${file}.html`;
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      if (fallback404 && existsSync(join(siteDir, '404.html'))) {
+        res.writeHead(404, { 'Content-Type': MIME['.html'] });
+        res.end(readFileSync(join(siteDir, '404.html')));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const ext = extname(file);
+    const raw = readFileSync(file);
+    const body = REWRITTEN_TYPES.has(ext) ? Buffer.from(rewriteEmulatorPorts(raw.toString('utf8')), 'utf8') : raw;
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      'Content-Length': body.length,
+      ...(headersFor ? headersFor(pathname) : {}),
+    });
+    res.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { server, port: server.address().port };
+}

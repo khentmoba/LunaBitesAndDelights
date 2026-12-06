@@ -3,8 +3,8 @@
 // Local CLI: node tool/check_pr_proof.mjs --body-file <path> [--base origin/main]
 // When CHANGED_FILES is unset, local git diff + staged + untracked files are collected automatically.
 //
-// UI change (lib/ except services and models, web/, app/public/, app/src/ pages/layouts/components or .astro/.css/.scss/.html/.svg): needs an inline image and a docs/evidence/ reference.
-// Backend/logic change (functions/src/, lib/services/, app/src/ pure-logic files, config/tooling/workflows, rules): needs a docs/evidence/ reference.
+// UI change (app/public/, app/src/ pages/layouts/components or .astro/.css/.scss/.html/.svg): needs an inline image and a docs/evidence/ reference.
+// Backend/logic change (functions/src/, app/src/ pure-logic files, config/tooling/workflows, rules): needs a docs/evidence/ reference.
 // Attribution check: rejects Co-authored-by trailers and AI model/harness attribution in PR_BODY.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -15,7 +15,7 @@ const ATTRIBUTION_RE =
 
 export function checkPrProof({ body = '', files = [] } = {}) {
   const isUiFile = (file) =>
-    (/^(lib|web|app\/public)\//.test(file) && !/^lib\/(services|models)\//.test(file)) ||
+    /^app\/public\//.test(file) ||
     /^app\/src\/(pages|layouts|components)\//.test(file) ||
     (/^app\/src\//.test(file) && /\.(astro|css|scss|html|svg)$/i.test(file));
   const isUI = files.some(isUiFile);
@@ -23,7 +23,7 @@ export function checkPrProof({ body = '', files = [] } = {}) {
   // or the proof gate itself, so they require backend-grade evidence too.
   const isBackend = files.some(
     (file) =>
-      /^(functions\/src\/|functions\/package(?:-lock)?\.json$|lib\/services\/|firestore\.rules$|storage\.rules$|firebase\.json$|firestore\.indexes\.json$|tool\/|app\/astro\.config\.mjs$|app\/package(?:-lock)?\.json$|package(?:-lock)?\.json$|\.github\/workflows\/)/.test(
+      /^(functions\/src\/|functions\/package(?:-lock)?\.json$|firestore\.rules$|storage\.rules$|firebase\.json$|firestore\.indexes\.json$|tool\/|app\/astro\.config\.mjs$|app\/package(?:-lock)?\.json$|package(?:-lock)?\.json$|\.github\/workflows\/)/.test(
         file,
       ) ||
       (/^app\/src\//.test(file) && !isUiFile(file)),

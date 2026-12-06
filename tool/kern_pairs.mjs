@@ -13,13 +13,13 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-export const kernPages = ['build/app/index.html', 'build/app/menu/index.html'];
+const kernPages = ['build/app/index.html', 'build/app/menu/index.html'];
 export const kernPairsFile = join(root, 'tool', 'fonts', 'bricolage-kern-pairs.json');
 
 /// Text that can be painted: body text (noscript included, since it renders
 /// without script) plus CSS `content:` strings. Case variants cover
 /// `text-transform`; whitespace is collapsed the way the page lays it out.
-export function renderedStrings(html) {
+function renderedStrings(html) {
   const doc = new JSDOM(html).window.document;
   doc.querySelectorAll('script, style').forEach((el) => el.remove());
   doc.querySelectorAll('noscript').forEach((el) => el.replaceWith(doc.createTextNode(` ${el.textContent} `)));

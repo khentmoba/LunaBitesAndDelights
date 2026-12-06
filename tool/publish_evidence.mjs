@@ -19,9 +19,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BRANCH = 'evidence';
 const REPO = 'https://github.com/khentmoba/LunaBitesAndDelights';
 
-export const url = (path) => `${REPO}/blob/${BRANCH}/${path}?raw=true`;
+const url = (path) => `${REPO}/blob/${BRANCH}/${path}?raw=true`;
 
-export function targetPath(file) {
+function targetPath(file) {
   const rel = relative(root, file).split('\\').join('/');
   return rel.startsWith('docs/evidence/') ? rel : `docs/evidence/${basename(file)}`;
 }

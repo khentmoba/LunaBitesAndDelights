@@ -202,19 +202,10 @@ export function isCheckoutSessionReusable(result: CheckoutSessionFetchResult): b
   return true;
 }
 
-/** Fetches the authoritative checkout session and its payments from PayMongo. */
-export async function fetchCheckoutSession(
-  sessionId: string,
-  auth: string,
-): Promise<VerifiedCheckoutSession | null> {
-  const result = await fetchCheckoutSessionDetailed(sessionId, auth);
-  return result.status === 'ok' ? result.session : null;
-}
-
 /** PayMongo checkout session statuses derived from session payments. */
 export async function fetchSessionPayments(sessionId: string, auth: string): Promise<any[] | null> {
-  const session = await fetchCheckoutSession(sessionId, auth);
-  return session ? session.payments : null;
+  const result = await fetchCheckoutSessionDetailed(sessionId, auth);
+  return result.status === 'ok' ? result.session.payments : null;
 }
 
 export function hasPaidPayment(payments: any[] | null): boolean {
