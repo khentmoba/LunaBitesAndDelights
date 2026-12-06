@@ -127,6 +127,15 @@ export async function applyOrderFees(
     if (String(current.status ?? '') === 'Cancelled') {
       throw new HttpsError('failed-precondition', 'Cannot change the fees of a cancelled order');
     }
+    if (
+      String(current.paymentMethod ?? '').toLowerCase() === 'gcash' &&
+      String(current.paymentStatus ?? '') !== 'PAID'
+    ) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Cannot change fees on an unpaid GCash order until payment finishes',
+      );
+    }
     const totals = orderTotals(current.items, fees);
     if (totals.totalAmount > MAX_ORDER_TOTAL) {
       throw new HttpsError('invalid-argument', 'Order total is too large');

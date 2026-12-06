@@ -271,6 +271,54 @@ export function formatPaymentConfirmedMessage(
   ].join('\n');
 }
 
+export const PAYMENT_EXCEPTIONS_COLLECTION = 'paymentExceptions';
+
+export interface PaymentExceptionRecord {
+  sessionId: string;
+  paymentId?: string;
+  orderDocId?: string;
+  referenceNumber?: string;
+  paidCentavos?: number | null;
+  expectedCentavos?: number | null;
+  reason: string;
+  source: 'webhook' | 'verify_callable' | 'checkout_reuse';
+}
+
+/**
+ * Persists a verified paid PayMongo session that could not be attached to an
+ * order so staff/ops have a durable reconciliation queue instead of a log-only drop.
+ */
+export async function recordPaymentException(
+  db: Pick<FirebaseFirestore.Firestore, 'collection'>,
+  entry: PaymentExceptionRecord,
+): Promise<void> {
+  if (typeof db.collection !== 'function') return;
+  const docId = String(entry.sessionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) || 'unknown';
+  const nowIso = new Date().toISOString();
+  await db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(docId).set(
+    {
+      sessionId: entry.sessionId,
+      paymentId: entry.paymentId ? String(entry.paymentId).slice(0, 128) : '',
+      orderDocId: entry.orderDocId ? String(entry.orderDocId).slice(0, 128) : '',
+      referenceNumber: entry.referenceNumber ? String(entry.referenceNumber).slice(0, 128) : '',
+      paidCentavos: entry.paidCentavos ?? null,
+      expectedCentavos: entry.expectedCentavos ?? null,
+      reason: String(entry.reason).slice(0, 300),
+      source: entry.source,
+      status: 'OPEN',
+      lastSeenAt: nowIso,
+    },
+    { merge: true },
+  );
+}
+
+/** Expected PayMongo checkout total in PHP: prefers verifiedTotal (food-only) over totalAmount. */
+export function expectedPaidAmountPhp(orderData: Record<string, any>): number {
+  const verified = Number(orderData.verifiedTotal);
+  if (Number.isFinite(verified) && verified > 0) return verified;
+  return Number(orderData.totalAmount);
+}
+
 /**
  * Atomically transitions an order to PAID once so webhook and client polling
  * cannot double-transition. Telegram confirmation and refund-review alerts are
@@ -282,15 +330,19 @@ export async function markOrderPaidOnce(
   _fallbackOrderLabel = '',
   expectedSessionId?: string,
   paidAmountCentavos?: number,
+  opts?: { onRefusal?: (info: { reason: string; expectedCentavos?: number }) => void },
 ): Promise<{ transitioned: boolean; alreadyPaid: boolean }> {
   const db = getFirestore();
+  let refusalInfo: { reason: string; expectedCentavos?: number } | null = null;
 
-  return db.runTransaction(async (tx) => {
+  const outcome = await db.runTransaction(async (tx) => {
+    refusalInfo = null;
     const snap = await tx.get(orderRef);
     if (!snap.exists) {
       // A verified payment whose order reference resolves to nothing is the one
       // rejection this function used to make silently.
       logger.warn(`Refusing to mark order ${orderRef.id} PAID: order document does not exist`);
+      refusalInfo = { reason: 'order_not_found' };
       return { transitioned: false, alreadyPaid: false };
     }
     const data = snap.data()!;
@@ -299,14 +351,19 @@ export async function markOrderPaidOnce(
     }
     if (expectedSessionId && !hasMatchingCheckoutSession(data, expectedSessionId)) {
       logger.warn(`Refusing to mark order ${orderRef.id} PAID: checkout session mismatch`);
+      refusalInfo = { reason: 'session_mismatch' };
       return { transitioned: false, alreadyPaid: false };
     }
     if (paidAmountCentavos !== undefined) {
-      const expectedCentavos = Math.round(Number(data.totalAmount) * 100);
+      const expectedCentavos = Math.round(expectedPaidAmountPhp(data) * 100);
       if (!Number.isFinite(expectedCentavos) || expectedCentavos <= 0 || paidAmountCentavos !== expectedCentavos) {
         logger.warn(
           `Refusing to mark order ${orderRef.id} PAID: amount mismatch (paid=${paidAmountCentavos}, expected=${expectedCentavos})`,
         );
+        refusalInfo = {
+          reason: `amount_mismatch (paid=${paidAmountCentavos}, expected=${expectedCentavos})`,
+          expectedCentavos: Number.isFinite(expectedCentavos) ? expectedCentavos : undefined,
+        };
         return { transitioned: false, alreadyPaid: false };
       }
     }
@@ -328,4 +385,8 @@ export async function markOrderPaidOnce(
     }
     return { transitioned: true, alreadyPaid: false };
   });
+  if (refusalInfo && opts?.onRefusal) {
+    opts.onRefusal(refusalInfo);
+  }
+  return outcome;
 }

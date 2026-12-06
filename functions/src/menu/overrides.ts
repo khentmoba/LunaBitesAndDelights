@@ -485,15 +485,29 @@ export function applyDeleteCustomMenuItem(
   return { itemId, nextCustomItems };
 }
 
-/** Loads live menu overrides and custom items from Firestore (`config/menuOverrides`). */
-export async function loadMenuConfig(db = getFirestore()): Promise<MenuConfigState> {
+export const MENU_CONFIG_CACHE_TTL_MS = 30_000;
+const menuConfigCacheByDb = new WeakMap<object, { value: MenuConfigState; expiresAt: number }>();
+
+/** Invalidates the in-memory menu config cache for the given Firestore instance. */
+export function invalidateMenuConfigCache(db: object = getFirestore()): void {
+  menuConfigCacheByDb.delete(db);
+}
+
+/** Loads live menu overrides and custom items from Firestore (`config/menuOverrides`) with a short bounded TTL cache. */
+export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): Promise<MenuConfigState> {
+  const cached = menuConfigCacheByDb.get(db);
+  if (cached && nowMs < cached.expiresAt) {
+    return cached.value;
+  }
   const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
-  if (!snap.exists) return { items: {}, customItems: {} };
-  const data = snap.data();
-  return {
-    items: normalizeMenuOverrides(data?.items),
-    customItems: normalizeCustomMenuItems(data?.customItems),
-  };
+  const value: MenuConfigState = !snap.exists
+    ? { items: {}, customItems: {} }
+    : {
+        items: normalizeMenuOverrides(snap.data()?.items),
+        customItems: normalizeCustomMenuItems(snap.data()?.customItems),
+      };
+  menuConfigCacheByDb.set(db, { value, expiresAt: nowMs + MENU_CONFIG_CACHE_TTL_MS });
+  return value;
 }
 
 /** Loads current live menu overrides directly from Firestore (`config/menuOverrides`). */
@@ -570,6 +584,7 @@ export const updateMenuOverride = onCall(async (request) => {
     return { itemId, items: nextItems, customItems: currentCustom };
   });
 
+  invalidateMenuConfigCache(db);
   logger.info(`Menu override updated for ${result.itemId} by ${updatedBy}`);
   return {
     success: true,
@@ -603,6 +618,7 @@ export const saveCustomMenuItem = onCall(async (request) => {
     return { item, items: currentItems, customItems: nextCustomItems };
   });
 
+  invalidateMenuConfigCache(db);
   logger.info(`Custom menu item saved (${result.item.id}: ${result.item.name}) by ${updatedBy}`);
   return {
     success: true,
@@ -636,6 +652,7 @@ export const deleteCustomMenuItem = onCall(async (request) => {
     return { itemId, items: currentItems, customItems: nextCustomItems };
   });
 
+  invalidateMenuConfigCache(db);
   logger.info(`Custom menu item deleted (${result.itemId}) by ${updatedBy}`);
   return {
     success: true,

@@ -508,7 +508,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     error = null;
     renderControls();
     try {
-      const loaded = await fetchMenuConfig();
+      const loaded = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
       if (disposed || seq !== fetchSeq) return;
       overrides = loaded.items;
       customItems = loaded.customItems;
@@ -545,6 +545,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       });
       if (disposed) return;
       if (res.success === true && res.items) {
+        fetchSeq++;
         overrides = res.items;
         if (res.customItems) {
           customItems = res.customItems;
@@ -606,9 +607,12 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       }>('saveCustomMenuItem', payload);
       if (disposed) return;
       if (res.success === true && res.customItems) {
+        fetchSeq++;
         if (res.items) overrides = res.items;
         customItems = res.customItems;
         rebuildCatalog();
+        writeCache('menu-config', { items: overrides, customItems });
+        hasCachedMenu = true;
         const wasEdit = Boolean(editingId);
         closeForm();
         render();
@@ -647,10 +651,13 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       }>('deleteCustomMenuItem', { itemId });
       if (disposed) return;
       if (res.success === true && res.customItems) {
+        fetchSeq++;
         if (res.items) overrides = res.items;
         customItems = res.customItems;
         if (editingId === itemId) closeForm();
         rebuildCatalog();
+        writeCache('menu-config', { items: overrides, customItems });
+        hasCachedMenu = true;
         snack(`${existing.name} removed from menu`, { color: '#1E7A3C', seconds: 3 });
       } else {
         error = 'Could not delete custom item. Please try again.';
@@ -705,14 +712,21 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   const ac = new AbortController();
   const { signal } = ac;
+  let searchTimer = 0;
 
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value;
     clearBtn.hidden = searchQuery.length === 0;
-    renderList();
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => {
+      searchTimer = 0;
+      if (!disposed) renderList();
+    }, 120);
   }, { signal });
 
   clearBtn.addEventListener('click', () => {
+    window.clearTimeout(searchTimer);
+    searchTimer = 0;
     searchQuery = '';
     searchInput.value = '';
     clearBtn.hidden = true;
@@ -884,6 +898,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   void loadOverrides();
   return () => {
     disposed = true;
+    window.clearTimeout(searchTimer);
     unbindNav();
     ac.abort();
   };

@@ -12,16 +12,18 @@
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp, FieldPath } = require('firebase-admin/firestore');
 const { contributionOf, emptyDay, applyToDay } = require('../lib/reporting/daily_stats');
+const { phtDateLabel } = require('../lib/util');
 const { isOrderVisibleInKds } = require('../lib/orders/kds');
 const { kdsMirrorDoc, KDS_MIRROR_TTL_MS } = require('../lib/orders/derived');
 
 const KDS_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const ORDERS_PAGE_SIZE = 1000;
 
-async function backfill(db, { apply = false, log = console.log } = {}) {
+async function backfill(db, { apply = false, skipToday = false, log = console.log } = {}) {
   const days = new Map();
   const recent = [];
   const cutoff = Date.now() - KDS_LOOKBACK_MS;
+  const todayLabel = skipToday ? phtDateLabel() : null;
   let ordersRead = 0;
   let lastDoc = null;
 
@@ -51,12 +53,14 @@ async function backfill(db, { apply = false, log = console.log } = {}) {
   }
 
   const existing = await db.collection('dailyStats').get();
-  const stale = existing.docs.filter((d) => !days.has(d.id));
+  const stale = existing.docs.filter((d) => !days.has(d.id) && d.id !== todayLabel);
+  if (todayLabel) days.delete(todayLabel);
 
   const summary = {
     mode: apply ? 'apply' : 'dry-run',
     ordersRead,
     dailyStatsDays: days.size,
+    ...(todayLabel ? { skippedTodayDate: todayLabel } : {}),
     staleDailyStatsDeleted: stale.length,
     kdsMirrorDocs: recent.length,
     revenue: [...days.values()].reduce((s, d) => s + d.revenue, 0),
@@ -85,7 +89,10 @@ module.exports = { backfill };
 
 if (require.main === module) {
   if (!getApps().length) initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'lunaexpress' });
-  backfill(getFirestore(), { apply: process.argv.includes('--apply') })
+  backfill(getFirestore(), {
+    apply: process.argv.includes('--apply'),
+    skipToday: !process.argv.includes('--include-today'),
+  })
     .then(() => process.exit(0))
     .catch((e) => { console.error(e); process.exit(1); });
 }

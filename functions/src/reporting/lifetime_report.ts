@@ -45,6 +45,8 @@ interface LifeTimeReportParams {
   endDate?: string;   // YYYY-MM-DD (optional, default: today)
 }
 
+const MAX_DAILY_STATS_DOCS = 3650;
+
 export const getLifetimeSalesReport = onCall(async (request) => {
   requireStaff(request);
   const db = getFirestore();
@@ -53,17 +55,15 @@ export const getLifetimeSalesReport = onCall(async (request) => {
     const dateRange = resolveReportDateRange(params, phtDateLabel());
     const { start: effectiveStart, end: effectiveEnd, isAllTime } = dateRange;
 
-    const statsRef = db.collection('dailyStats');
-    const statsQuery = isAllTime
-      ? statsRef
-      : statsRef.where('date', '>=', effectiveStart).where('date', '<=', effectiveEnd);
-    const [backfilled, statsSnap] = await Promise.all([
-      isDailyStatsBackfilled(db),
-      statsQuery.get(),
-    ]);
+    const backfilled = await isDailyStatsBackfilled(db);
     let days: Iterable<DayStats>;
     if (backfilled) {
-      // One small doc per trading day instead of every order.
+      // One small doc per trading day instead of every order, bounded to 10 years of daily docs.
+      const statsRef = db.collection('dailyStats');
+      const statsQuery = isAllTime
+        ? statsRef.orderBy('date', 'desc').limit(MAX_DAILY_STATS_DOCS)
+        : statsRef.where('date', '>=', effectiveStart).where('date', '<=', effectiveEnd).limit(MAX_DAILY_STATS_DOCS);
+      const statsSnap = await statsQuery.get();
       days = statsSnap.docs.map((d) => dayFromDoc(d.id, d.data()));
       logger.info(`Lifetime report ${effectiveStart}..${effectiveEnd} from ${statsSnap.size} dailyStats docs`);
     } else {

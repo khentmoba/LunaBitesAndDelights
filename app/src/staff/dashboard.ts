@@ -83,7 +83,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const seq = ++fetchSeq;
     loading = !hasCachedData;
     error = null;
-    if (!hasCachedData) allOrders = null;
+    allOrders = null;
     render();
     try {
       const [analyticsRes, ordersRes] = await Promise.allSettled([

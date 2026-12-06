@@ -159,9 +159,13 @@ export const projectOrder = (id: string, d: FirebaseFirestore.DocumentData) => {
 
 /** Kitchen-screen mirror doc: the same trimmed projection the callable returns, plus a queryable time. */
 export function kdsMirrorDoc(id: string, data: FirebaseFirestore.DocumentData) {
-  const ts = data.timestamp instanceof Timestamp
+  const baseTs = data.timestamp instanceof Timestamp
     ? data.timestamp
     : Timestamp.fromDate(new Date(toIsoTimestamp(data.timestamp)));
+  const paidAtMs = typeof data.paidAt === 'string' ? Date.parse(data.paidAt) : NaN;
+  const ts = Number.isFinite(paidAtMs) && paidAtMs > baseTs.toMillis()
+    ? Timestamp.fromMillis(paidAtMs)
+    : baseTs;
   return { ...projectOrder(id, data), ts };
 }
 
@@ -363,6 +367,40 @@ export async function fetchActiveOrders(
   // 7-day lookback so yesterday's active and history orders are never cut off
   const lookbackThreshold = new Date(nowMs - 7 * 24 * 60 * 60 * 1000);
   const useMirror = opts.useMirror ?? await isDailyStatsBackfilled(db);
+
+  // Fast path: active-only KDS queries use a single-field `status in [...]`
+  // query (no composite index needed), reading only live tickets instead of
+  // scanning up to 2,000 completed/cancelled orders in memory.
+  if (useMirror && !includeCompleted) {
+    let q = db.collection(KDS_COLLECTION)
+      .where('status', 'in', ['Pending', 'Preparing', 'Ready'])
+      .limit(MAX_SCAN_DOCS + 1);
+    if (summaryOnly) {
+      q = q.select(...SUMMARY_KDS_FIELDS);
+    }
+    const snapshot = await q.get();
+    const lookbackMs = lookbackThreshold.getTime();
+    const truncated = snapshot.docs.length > MAX_SCAN_DOCS;
+    const activeOrders = snapshot.docs
+      .slice(0, MAX_SCAN_DOCS)
+      .map((doc) => {
+        const data = doc.data();
+        const sortMs = Date.parse(toIsoTimestamp(data.ts ?? data.timestamp));
+        return {
+          hasMirrorTs: data.ts !== undefined,
+          sortMs: Number.isFinite(sortMs) ? sortMs : 0,
+          projected: summaryOnly
+            ? projectKdsMirrorSummary(doc.id, data)
+            : projectKdsMirrorOrder(doc.id, data),
+        };
+      })
+      .filter((entry) => !entry.hasMirrorTs || entry.sortMs >= lookbackMs)
+      .sort((a, b) => b.sortMs - a.sortMs)
+      .slice(0, maxDocs)
+      .map((entry) => entry.projected);
+    return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
+  }
+
   const orders: Record<string, any>[] = [];
   let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
   let scanned = 0;

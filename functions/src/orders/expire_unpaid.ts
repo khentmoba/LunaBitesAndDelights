@@ -8,15 +8,17 @@ const BATCH_LIMIT = 200;
 const MAX_PAGES = 10;
 const EXPIRE_CONCURRENCY = 10;
 
+const EXPIRABLE_PAYMENT_STATUSES = ['AWAITING_PAYMENT', 'PAYMENT_FAILED'] as const;
+
 /**
- * Returns true when an order is still awaiting GCash payment and its timestamp
- * is at least `STALE_UNPAID_AGE_MS` (24h) old.
+ * Returns true when an order is still awaiting or failed GCash payment and its
+ * timestamp is at least `STALE_UNPAID_AGE_MS` (24h) old.
  */
 export function isStaleUnpaidOrder(
   data: Record<string, any> | undefined,
   nowMs = Date.now(),
 ): boolean {
-  if (!data || data.paymentStatus !== 'AWAITING_PAYMENT') return false;
+  if (!data || !EXPIRABLE_PAYMENT_STATUSES.includes(data.paymentStatus)) return false;
   const iso = toIsoTimestamp(data.timestamp);
   const tsMs = Date.parse(iso);
   if (!Number.isFinite(tsMs) || tsMs <= 0) return false;
@@ -47,7 +49,7 @@ async function sweepExpiredOrders(
   for (let page = 0; page < maxPages; page++) {
     let q = db
       .collection('orders')
-      .where('paymentStatus', '==', 'AWAITING_PAYMENT')
+      .where('paymentStatus', 'in', [...EXPIRABLE_PAYMENT_STATUSES])
       .limit(batchLimit);
     if (lastDoc) q = q.startAfter(lastDoc);
     const snap = await q.get();
@@ -122,6 +124,8 @@ export const expireStaleUnpaidOrders = onSchedule(
     schedule: '0 3 * * *',
     timeZone: 'Asia/Manila',
     memory: '256MiB',
+    timeoutSeconds: 540,
+    maxInstances: 1,
   },
   async () => {
     const { expired, failed } = await expireStaleUnpaidBatch();

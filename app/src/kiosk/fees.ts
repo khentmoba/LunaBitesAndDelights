@@ -83,11 +83,17 @@ export function isOrderFee(v: unknown): v is OrderFee {
     && typeof f.amount === 'number' && Number.isInteger(f.amount) && f.amount >= 1 && f.amount <= MAX_FEE_AMOUNT;
 }
 
-/** Drops malformed lines instead of failing the whole order. */
+/** Drops malformed lines and lines that would exceed the total-fees cap instead of failing the whole order. */
 export function normalizeFeeList(raw: unknown): OrderFee[] {
   if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(isOrderFee)
-    .slice(0, MAX_FEE_LINES)
-    .map((f) => ({ label: cleanFeeLabel(f.label), amount: f.amount }));
+  const out: OrderFee[] = [];
+  let runningTotal = 0;
+  for (const entry of raw) {
+    if (out.length >= MAX_FEE_LINES) break;
+    if (!isOrderFee(entry)) continue;
+    if (runningTotal + entry.amount > MAX_FEES_TOTAL) continue;
+    runningTotal += entry.amount;
+    out.push({ label: cleanFeeLabel(entry.label), amount: entry.amount });
+  }
+  return out;
 }

@@ -231,7 +231,7 @@ export function newIdempotencyKey(): string {
 export async function placeOrder(
   order: Order,
   idempotencyKey?: string,
-): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string }> {
+): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string; errorMessage?: string }> {
   const { callFn } = await import('./firebase');
   try {
     const res = await callFn<{
@@ -241,6 +241,7 @@ export async function placeOrder(
       totalAmount?: number;
       items?: OrderItem[];
       fees?: OrderFee[];
+      telegramSent?: boolean;
     }>('placeOrder', {
       orderId: order.orderId,
       items: order.items,
@@ -258,7 +259,9 @@ export async function placeOrder(
     if (res.success === true && typeof res.docId === 'string' && res.docId) {
       return {
         docId: res.docId,
-        telegramSent: true,
+        // Kitchen Telegram alerts are delivered asynchronously by onOrderWritten + reconciler;
+        // honor an explicit `false` if the server ever reports a delivery failure.
+        telegramSent: res.telegramSent !== false,
         orderId: typeof res.orderId === 'string' && res.orderId ? res.orderId : order.orderId,
         totalAmount: typeof res.totalAmount === 'number' && Number.isFinite(res.totalAmount)
           ? res.totalAmount
@@ -272,7 +275,15 @@ export async function placeOrder(
     const code = typeof (e as { code?: unknown })?.code === 'string'
       ? String((e as { code?: unknown }).code).replace(/^functions\//, '')
       : '';
+    const message = typeof (e as { message?: unknown })?.message === 'string'
+      ? (e as { message: string }).message.trim()
+      : '';
     console.error(`Error placing order ${order.orderId}`, e);
-    return { docId: null, telegramSent: false, ...(code ? { errorCode: code } : {}) };
+    return {
+      docId: null,
+      telegramSent: false,
+      ...(code ? { errorCode: code } : {}),
+      ...(message ? { errorMessage: message } : {}),
+    };
   }
 }

@@ -262,6 +262,8 @@ import { feesTotal, normalizeFeeList, type OrderFee } from '../../kiosk/fees';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { DRAFT, PENDING, RECEIPT, load, resolveStaffCheckoutSync, save, type CheckoutDraft, type PendingPayment, type Receipt } from '../../kiosk/handoff';
+import { menuItems } from '../../data/menu';
+import { fetchMenuConfig, syncCartWithOverrides } from '../../kiosk/menu-overrides';
 import {
   STORE, inspectPhone, localStamp, newIdempotencyKey, orderItems, orderNumberFor, phtDateLabel, placeOrder, rejectionFor, statusesFor,
   validateName, validatePhone, type Order, type OrderType, type PaymentMethod,
@@ -616,6 +618,7 @@ async function submit() {
   };
 
   let errorCode: string | undefined;
+  let errorMessage: string | undefined;
   let serverItems: import('../../kiosk/order').OrderItem[] | undefined;
   let serverFees: OrderFee[] = fees;
   if (docId === null || draft.paymentMethod !== 'GCash' || submitAsStaff) {
@@ -629,6 +632,7 @@ async function submit() {
     docId = result.docId;
     telegramSent = result.telegramSent;
     errorCode = result.errorCode;
+    errorMessage = result.errorMessage;
     if (result.orderId) orderNumber = result.orderId;
     if (typeof result.totalAmount === 'number') total = result.totalAmount;
     serverItems = result.items;
@@ -643,6 +647,26 @@ async function submit() {
       const deferred = pendingStaff;
       pendingStaff = null;
       syncStaff(deferred);
+    }
+    if (errorCode === 'failed-precondition' || errorCode === 'invalid-argument') {
+      const liveConfig = await fetchMenuConfig(fetch, undefined, { bypassCache: true }).catch(() => null);
+      if (liveConfig) {
+        const synced = syncCartWithOverrides(cart.items(), [...menuItems.values()], liveConfig.items, liveConfig.customItems);
+        if (synced.removedNames.length > 0 || synced.priceChangedCount > 0 || synced.renamedCount > 0) {
+          cart.replace(synced.updated);
+          clearPending();
+          persist();
+          const msg = synced.removedNames.length > 0
+            ? `Removed out-of-stock item(s): ${synced.removedNames.join(', ')}. Please review your cart and tap again.`
+            : 'Menu prices updated — your cart has been refreshed. Please review and tap again.';
+          snack(msg, { color: ERROR, seconds: 6 });
+          return;
+        }
+      }
+      if (errorCode === 'failed-precondition' && errorMessage) {
+        snack(errorMessage, { color: ERROR, seconds: 6 });
+        return;
+      }
     }
     if (errorCode === 'already-exists') {
       clearPending();
