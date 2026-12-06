@@ -1085,8 +1085,9 @@ test('disposePendingLookups clears timers and aborts controllers, and kds locks 
 
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');
+  const kdsViewSrc = readFileSync(join(root, 'app/src/staff/kds-view.ts'), 'utf8');
   assert.match(kdsSrc, /loading \|\| authHalted \? ' disabled' : ''/);
-  assert.match(kdsSrc, /const locked = busy \|\| authHalted;/);
+  assert.match(kdsViewSrc, /const locked = busy \|\| ctx\.authHalted;/);
   assert.match(kdsSrc, /authHalted \? '' : '<button type="button" class="kerr__btn" data-act="retry">RETRY<\/button>'/);
 
   const mapSrc = readFileSync(join(root, 'app/src/pages/kiosk/map.astro'), 'utf8');

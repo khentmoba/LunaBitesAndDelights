@@ -4,6 +4,10 @@ import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
+  GENERATED_MENU_PRICES,
+  GENERATED_VARIANT_PRICES,
+} from '../menu/generated_catalog';
+import {
   buildCustomItemsByName,
   buildOverridesByName,
   loadMenuConfig,
@@ -57,62 +61,37 @@ export function parsePaymongoCheckoutResponse(
   return { sessionId, checkoutUrl };
 }
 
-// Server-side price list — single source of truth for payment verification.
-// MUST match app/src/data/menu.ts; test/site/price-parity.test.mjs fails when it
-// drifts. Name → allowed prices (variants/collisions).
+// Retired/renamed items kept valid for carts from cached clients.
+const LEGACY_MENU_PRICES: Record<string, number[]> = {
+  'Shawarma Wrap + Fries + Drinks': [128],
+  'Shawarma Burger + Shawarma Wrap + Drinks': [149],
+  'Shawarma Rice Bowl': [50],
+  'Lemon Yakult': [49],
+  'Lemon Yogurt': [49],
+  'Hotdog Sandwich': [69],
+  'Green Apple': [49],
+  'Sweet Orange': [49],
+  'Mixed Berries': [49],
+  'Four Seasons': [49],
+  'Combo 2 – Hotdog + Fries': [60],
+  'Super Combo 1 – Hotdog + Fries + Drink': [99],
+  'Super Combo 2 – Burger + Fries + Drink': [99],
+  'Ice Cream Halo-Halo': [65],
+  'Mango-Graham Ice Cream Overload': [65],
+  'Egg & Cheese': [95],
+};
+
+// Server-side price list — generated from app/src/data/menu.ts (`npm run sync:menu`)
+// merged over retired legacy aliases for cached clients.
 // #8: never trust client-supplied prices; they only pick name+variant+qty.
 const MENU_PRICES: Record<string, number[]> = {
-  'Shawarma Wrap': [99, 60], 'Shawarma All Meat': [80],
-  'Shawarma Burger': [95], 'Shawarma Fries': [99], 'Shawarma Nachos': [99],
-  'Shawarma Quesadilla': [99], 'Nachos & Fries Overload': [99, 150],
-  'Shawarma Wrap + Fries + Drinks': [128], 'Shawarma Burger + Shawarma Wrap + Drinks': [149],
-  'Combo 2 – Shawarma Wrap + Fries': [99],
-  'Super Combo 1 – Burger + Fries + Drink': [99],
-  'Super Combo 2 – Shawarma Wrap + Fries + Drink': [128],
-  'Combo 4 – Shawarma Wrap + Burger + Fries': [139],
-  'Combo 6 – Shawarma Wrap + Shawarma Burger + Drink': [150],
-  'D1 – Fries + Drink': [55], 'D2 – Fries + Hotdog + Drink': [65],
-  'D3 – Fries + Hotdog + Cheesestick + Drink': [75],
-  'D4 – Fries + Hotdog + Cheesestick + Fried Siomai + Drink': [89],
-  'Ube Halo Ice Cream': [65], 'Mango Graham Ice Cream': [65],
-  'Choco Oreo Ice Cream': [65], 'Vanilla Cheese Ice Cream': [65], 'Luna Leche Flan': [20],
-  // Previous names/prices below remain valid for carts from cached clients.
-  'Shawarma Rice Bowl': [50], 'Lemon Yakult': [49], 'Lemon Yogurt': [49],
-  'Hotdog Sandwich': [69],
-  'Green Apple': [49], 'Sweet Orange': [49], 'Mixed Berries': [49], 'Four Seasons': [49],
-  'Buy 1 Take 1 French Fries': [50], 'Large Fries': [75], 'Bucket Fries': [99], 'Terra Fries': [150],
-  'Combo 1 – Burger + Fries': [60], 'Combo 2 – Hotdog + Fries': [60],
-  'Super Combo 1 – Hotdog + Fries + Drink': [99], 'Super Combo 2 – Burger + Fries + Drink': [99],
-  'Couple Snack Combo': [169], 'Combo Promo - Halo Halo + Fries + Shawarma Wrap': [149],
-  'Quesadilla': [75], 'Ice Cream Halo-Halo': [65],
-  'Mango-Graham Ice Cream Overload': [65], 'Leche Flan': [39],
-  'Purple Taro': [39], 'Cookies N Cream': [39], 'Dark Chocolate': [39], 'Black Forest': [39],
-  'Strawberry': [39], 'Rocky Road': [39], 'Choco Kisses': [39], '3 for ₱100 Coolers': [100],
-  'Classic Lemonade': [49], 'Blue Lemonade': [49], 'Lemon Strawberry': [49],
-  'Lemon Cucumber': [49],
-  'Cookies & Cream Overload': [65], 'Chocolate Oreo': [65], 'Strawberry Oreo': [65], 'Milo Oreo Float': [65],
-  'Milo Dinosaur': [65], 'Milo Float': [65], 'Cream Milo Float': [65], 'Milo Crunch': [65], 'Milo Oreo': [65],
-  'Coke Float': [49], 'Chuckie Float': [65], 'Cookies and Cream Float': [65],
-  'Cafe Latte': [49], 'Caramel Macchiato': [49],
-  'Ice Cappuccino': [49], 'Chocolate Coffee': [49],
-  'Burger Patty': [55], 'Ham & Cheese': [55], 'Cheese Burger': [65],
-  'Burger with Egg': [85], 'Cheese & Egg Burger': [95],
-  // Cached clients can still submit the previous name for this same ₱95 burger.
-  'Egg & Cheese': [95],
-  // Sulit Meals + Chicken Poppers.
-  'S1 – Hungarian Sausage': [99], 'S2 – Pork Tocino': [99], 'S3 – Shawarma Rice': [99],
-  'S4 – Jumbo Hotdog': [99], 'S5 – Korean Spam Musubi': [99], "Luna's Pork Sisig": [99],
-  'Korean Barbeque Poppers': [99], 'Korean Yangnyeom Poppers': [99],
-  'Lemon Glaze Poppers': [99], 'Teriyaki Gloss Poppers': [99],
-  'Creamy Cheese Poppers': [99], 'Mango Habanero Poppers': [99],
+  ...LEGACY_MENU_PRICES,
+  ...GENERATED_MENU_PRICES,
 };
 
 // Variant-specific price map for multi-price items so a client cannot pay
 // the lower variant price while labelling the order with the higher tier.
-const VARIANT_PRICES: Record<string, Record<string, number>> = {
-  'Shawarma Wrap': { 'Buy 1 Take 1': 99, 'Solo': 60 },
-  'Nachos & Fries Overload': { 'Buddy (1–2 pax)': 99, 'Barkada (3–5 pax)': 150 },
-};
+const VARIANT_PRICES: Record<string, Record<string, number>> = GENERATED_VARIANT_PRICES;
 
 export interface PricedItem {
   name: string;

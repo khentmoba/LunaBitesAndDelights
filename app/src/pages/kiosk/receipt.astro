@@ -21,6 +21,7 @@ import { glyph } from '../../kiosk/icons';
           <div class="rc-fit"><p class="rc-slip__brand" data-fit>LUNA BITES &amp; DELIGHTS</p></div>
           <div class="rc-badge"><div class="rc-fit"><p class="rc-badge__text" data-fit data-number></p></div></div>
         </div>
+        <section class="rc-track" data-status-tracker hidden aria-label="Order progress"></section>
         <div class="rc-slip__body">
           <dl class="rc-rows" data-rows></dl>
           <div class="rc-divider" aria-hidden="true"></div>
@@ -73,6 +74,30 @@ body { overflow: hidden; }
 .rc-badge__text { color: #fff; font-size: 16px; font-weight: 800; letter-spacing: 1px; line-height: 1.42; }
 
 .rc-slip__body { padding: 18px; }
+.rc-track { margin: 18px 18px 0; padding: 16px; border: 1.5px solid rgb(236 28 114 / .24); border-radius: var(--radius-lg); background: var(--blush-light); color: var(--ink); }
+.rc-track.is-done { border-color: rgb(30 122 60 / .35); background: #eef8f1; }
+.rc-track.is-cancelled { border-color: rgb(179 38 30 / .35); background: #fdecec; }
+.rc-track__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rc-track__title { margin: 0; font-size: 16px; font-weight: 800; letter-spacing: -.1px; line-height: 1.25; color: var(--ink); }
+.rc-track.is-done .rc-track__title { color: #165e2d; }
+.rc-track.is-cancelled .rc-track__title { color: var(--error); }
+.rc-track__refresh { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border: 1.5px solid var(--pink-ink); border-radius: var(--radius); background: #fff; color: var(--pink-ink); font-size: 13px; font-weight: 700; cursor: pointer; }
+.rc-track__refresh:hover:not(:disabled) { background: var(--pink-ink); color: #fff; }
+.rc-track__refresh:disabled { opacity: .6; cursor: progress; }
+.rc-track__refresh .icon { font-size: 18px; }
+.rc-track__detail { margin: 6px 0 14px; font-size: 13.5px; font-weight: 500; line-height: 1.45; color: var(--ink-soft); }
+.rc-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.rc-step { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px; border-radius: var(--radius); border: 1px solid rgb(179 14 82 / .18); background: #fff; color: var(--ink-muted); text-align: center; }
+.rc-step__dot { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--blush-light); color: var(--pink-ink); }
+.rc-step__dot .icon { font-size: 18px; }
+.rc-step__label { font-size: 12px; font-weight: 700; line-height: 1.2; }
+.rc-step.is-reached { border-color: rgb(217 21 102 / .35); color: var(--ink); }
+.rc-step.is-current { border-color: var(--plate); background: var(--plate); color: #fff; }
+.rc-step.is-current .rc-step__dot { background: rgb(255 255 255 / .2); color: #fff; }
+.rc-track.is-done .rc-step.is-reached { border-color: rgb(30 122 60 / .35); }
+.rc-track.is-done .rc-step.is-current { border-color: #1e7a3c; background: #1e7a3c; color: #fff; }
+.rc-track__meta { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+@media (min-width: 600px) { .rc-track { margin: 24px 32px 0; padding: 18px 20px; } }
 .rc-rows { margin: 0; }
 .rc-row { display: flex; align-items: flex-start; }
 .rc-row + .rc-row { margin-top: 12px; }
@@ -162,6 +187,7 @@ import { fitLabels } from '../../kiosk/fit';
 import { RECEIPT, load, save, validReceipt } from '../../kiosk/handoff';
 import { glyph } from '../../kiosk/icons';
 import { watchInactivity } from '../../kiosk/inactivity';
+import { mountReceiptStatus } from '../../kiosk/receipt-status';
 import { snack } from '../../kiosk/snackbar';
 
 const loaded: unknown = load(RECEIPT);
@@ -217,9 +243,30 @@ if (!r) {
     save(RECEIPT, { ...r, telegramSent: true });
   }
 
+  let disposeStatus: (() => void) | null = null;
+  const armStatus = () => {
+    if (disposeStatus || r.isWalkIn || !r.docId || !r.statusToken) return;
+    disposeStatus = mountReceiptStatus($('[data-status-tracker]'), {
+      docId: r.docId,
+      statusToken: r.statusToken,
+      orderType: r.orderType,
+    });
+  };
+  armStatus();
+
   $('[data-again]').addEventListener('click', () => {
+    disposeStatus?.();
+    disposeStatus = null;
     save(RECEIPT, null);
     location.replace('/kiosk/menu');
+  });
+
+  window.addEventListener('pagehide', () => {
+    disposeStatus?.();
+    disposeStatus = null;
+  });
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) armStatus();
   });
 
   mountReceiptFeedback($('[data-feedback]'), r.orderNumber);

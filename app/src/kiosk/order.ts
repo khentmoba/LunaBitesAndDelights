@@ -231,13 +231,14 @@ export function newIdempotencyKey(): string {
 export async function placeOrder(
   order: Order,
   idempotencyKey?: string,
-): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string; errorMessage?: string }> {
+): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string; errorMessage?: string }> {
   const { callFn } = await import('./firebase');
   try {
     const res = await callFn<{
       success?: boolean;
       docId?: string;
       orderId?: string;
+      statusToken?: string;
       totalAmount?: number;
       items?: OrderItem[];
       fees?: OrderFee[];
@@ -263,6 +264,7 @@ export async function placeOrder(
         // honor an explicit `false` if the server ever reports a delivery failure.
         telegramSent: res.telegramSent !== false,
         orderId: typeof res.orderId === 'string' && res.orderId ? res.orderId : order.orderId,
+        ...(typeof res.statusToken === 'string' && res.statusToken ? { statusToken: res.statusToken } : {}),
         totalAmount: typeof res.totalAmount === 'number' && Number.isFinite(res.totalAmount)
           ? res.totalAmount
           : order.totalAmount,

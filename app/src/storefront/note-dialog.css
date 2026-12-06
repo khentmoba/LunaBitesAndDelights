@@ -1,0 +1,144 @@
+.foot__note {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  text-decoration-thickness: 1px;
+  cursor: pointer;
+}
+.foot__note:hover { color: var(--pink-ink); }
+.note-dlg {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: min(520px, calc(100vw - 24px));
+  max-width: 100%;
+  color: var(--ink);
+}
+.note-dlg::backdrop {
+  background: rgba(42, 15, 30, .52);
+  backdrop-filter: blur(2px);
+}
+.note-dlg__sheet {
+  background: #fff9e6;
+  border: 2px dashed rgba(179, 14, 82, .34);
+  border-radius: 10px;
+  padding: 22px 20px;
+  box-shadow: 0 24px 48px -18px rgba(42, 15, 30, .45);
+}
+.note-dlg__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.note-dlg__kicker {
+  font-size: .72rem;
+  font-weight: 800;
+  letter-spacing: .14em;
+  color: var(--pink-ink);
+}
+.note-dlg__title {
+  font-family: var(--hand);
+  font-size: 1.85rem;
+  font-weight: 600;
+  line-height: 1.05;
+  margin-top: 2px;
+}
+.note-dlg__close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.note-dlg__close:hover {
+  background: rgba(179, 14, 82, .1);
+  color: var(--ink);
+}
+.note-dlg__sub {
+  margin: 6px 0 14px;
+  font-size: .94rem;
+  color: var(--ink-soft);
+}
+.note-dlg__chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.note-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(179, 14, 82, .24);
+  background: #fff;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--print);
+}
+.note-chip:hover { border-color: var(--pink-ink); }
+.note-chip.is-active {
+  background: #ffe3ec;
+  border-color: var(--pink-plate);
+  box-shadow: inset 0 0 0 1px var(--pink-plate);
+}
+.note-chip__label { font-size: .82rem; font-weight: 800; line-height: 1.2; }
+.note-chip__sub { font-family: var(--hand); font-size: 1.05rem; line-height: 1.1; color: var(--ink-soft); }
+.note-dlg__field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.note-dlg__label { font-size: .84rem; font-weight: 700; }
+.note-dlg__label em { font-style: normal; font-weight: 400; color: var(--ink-soft); }
+.note-dlg__input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(179, 14, 82, .28);
+  background: #fff;
+  color: var(--ink);
+  font: 500 .95rem/1.45 var(--print);
+}
+.note-dlg__area { resize: vertical; min-height: 84px; }
+.note-dlg__count { align-self: flex-end; font-size: .75rem; color: var(--ink-soft); }
+.note-dlg__hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.note-dlg__err {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: #fdecec;
+  color: #b3261e;
+  font-size: .86rem;
+  font-weight: 650;
+}
+.note-dlg__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.note-dlg__send { border: 0; cursor: pointer; margin-left: 0; }
+.note-dlg__send:disabled { opacity: .65; cursor: progress; }
+.note-dlg__cancel {
+  border: 0;
+  background: transparent;
+  min-height: 44px;
+  padding: 0 12px;
+  font: 700 .9rem var(--print);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.note-dlg__cancel:hover { color: var(--ink); }
+.note-dlg__done { text-align: center; padding: 8px 4px; }
+.note-dlg__done-hand { font-family: var(--hand); font-size: 2rem; color: var(--pink-ink); }
+.note-dlg__done-msg { margin: 6px 0 16px; color: var(--ink-soft); }
+.note-dlg__done-btn { background: transparent; border: 0; cursor: pointer; font-family: var(--print); font-size: .95rem; }
+@media (max-width: 520px) { .note-dlg__chips { grid-template-columns: minmax(0, 1fr); } }
+@media print { .note-dlg { display: none; } }

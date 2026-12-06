@@ -1407,6 +1407,7 @@ test('shouldDeleteKdsMirror skips delete transactions for orders never visible i
 });
 
 test('buildStatusUpdate preserves an existing cancellationReason on duplicate Cancelled calls', () => {
+  const { FieldValue } = require('firebase-admin/firestore');
   const { buildStatusUpdate } = require('../lib/orders/kds');
   assert.equal(
     buildStatusUpdate({ status: 'Cancelled', cancellationReason: 'Payment session expired' }, 'Cancelled', 'Duplicate / Test Order'),
@@ -1415,12 +1416,12 @@ test('buildStatusUpdate preserves an existing cancellationReason on duplicate Ca
   );
   assert.deepEqual(
     buildStatusUpdate({ status: 'Cancelled' }, 'Cancelled', 'Customer Requested Cancellation'),
-    { status: 'Cancelled', cancellationReason: 'Customer Requested Cancellation' },
+    { status: 'Cancelled', cancellationReason: 'Customer Requested Cancellation', statusUpdatedAt: FieldValue.serverTimestamp() },
     'duplicate cancel may backfill a missing cancellationReason',
   );
   assert.deepEqual(
     buildStatusUpdate({ status: 'Pending' }, 'Cancelled', 'Item Out of Stock'),
-    { status: 'Cancelled', cancellationReason: 'Item Out of Stock' },
+    { status: 'Cancelled', cancellationReason: 'Item Out of Stock', statusUpdatedAt: FieldValue.serverTimestamp() },
   );
   assert.equal(buildStatusUpdate({ status: 'Preparing' }, 'Preparing', ''), null);
 });

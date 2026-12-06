@@ -1,25 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { menuSections } from '../../app/src/data/menu.ts';
+import {
+  GENERATED_MENU_CATALOG,
+  GENERATED_MENU_PRICES,
+  GENERATED_VARIANT_PRICES,
+} from '../../functions/src/menu/generated_catalog.ts';
 
-/// createCheckoutSession rejects any line whose name, variant or price is not in
-/// its own price list. These checks fail when that list drifts from the menu the
-/// kiosk charges from, so a price change in menu.ts cannot break online payment.
+/// functions/src/menu/generated_catalog.ts is generated from app/src/data/menu.ts
+/// via `npm run sync:menu` and imported by both create_checkout.ts and overrides.ts.
+/// These checks fail if menu.ts changes without re-running `npm run sync:menu`.
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const source = readFileSync(join(root, 'functions', 'src', 'payments', 'create_checkout.ts'), 'utf8');
-
-function objectLiteral(name) {
-  const match = source.match(new RegExp(`const ${name}: [^=]+= (\\{[\\s\\S]*?\\n\\});`));
-  assert.ok(match, `${name} not found in create_checkout.ts`);
-  return new Function(`return ${match[1]}`)();
-}
-
-const MENU_PRICES = objectLiteral('MENU_PRICES');
-const VARIANT_PRICES = objectLiteral('VARIANT_PRICES');
 const menuItems = menuSections.flatMap((s) => s.items).filter((i) => !i.isHeader);
 
 /** Every price the kiosk sheet can put on a line: base plus up to maxSelect flavour surcharges. */
@@ -40,12 +31,15 @@ function linePrices(item) {
   return [item.price];
 }
 
-test('the checkout price list knows every menu item at every price the kiosk can charge', () => {
+test('GENERATED_MENU_PRICES knows every menu item at every price the kiosk can charge', () => {
   for (const item of menuItems) {
-    const allowed = MENU_PRICES[item.name];
-    assert.ok(allowed, `"${item.name}" (${item.id}) is missing from MENU_PRICES in functions/src/payments/create_checkout.ts`);
+    const allowed = GENERATED_MENU_PRICES[item.name];
+    assert.ok(allowed, `"${item.name}" (${item.id}) is missing from GENERATED_MENU_PRICES — run \`npm run sync:menu\``);
     for (const price of linePrices(item)) {
-      assert.ok(allowed.includes(price), `"${item.name}" (${item.id}) can cost ₱${price}, but MENU_PRICES allows only ${allowed.join(', ')}`);
+      assert.ok(
+        allowed.includes(price),
+        `"${item.name}" (${item.id}) can cost ₱${price}, but GENERATED_MENU_PRICES allows only ${allowed.join(', ')} — run \`npm run sync:menu\``,
+      );
     }
   }
 });
@@ -53,30 +47,26 @@ test('the checkout price list knows every menu item at every price the kiosk can
 test('items whose variants cost different amounts pin each variant to its price', () => {
   for (const item of menuItems) {
     if (item.allowMultiSelect || !item.variants?.length) continue;
-    const pinned = VARIANT_PRICES[item.name];
+    const pinned = GENERATED_VARIANT_PRICES[item.name];
     if (new Set(item.variants.map((v) => v.price)).size > 1) {
-      assert.ok(pinned, `"${item.name}" (${item.id}) has variants at different prices but no VARIANT_PRICES entry`);
+      assert.ok(pinned, `"${item.name}" (${item.id}) has variants at different prices but no GENERATED_VARIANT_PRICES entry — run \`npm run sync:menu\``);
     }
     if (!pinned) continue;
     const fromMenu = Object.fromEntries(item.variants.map((v) => [v.label, v.price]));
-    assert.deepEqual(pinned, fromMenu, `VARIANT_PRICES["${item.name}"] does not match the menu's variants`);
+    assert.deepEqual(pinned, fromMenu, `GENERATED_VARIANT_PRICES["${item.name}"] does not match menu.ts — run \`npm run sync:menu\``);
   }
 });
 
-test('the parser reads the real price list', () => {
-  assert.ok(Object.keys(MENU_PRICES).length > 50);
-  assert.ok(Object.keys(VARIANT_PRICES).length > 0);
+test('the generated catalog covers the full menu', () => {
+  assert.ok(Object.keys(GENERATED_MENU_PRICES).length > 50);
+  assert.ok(Object.keys(GENERATED_VARIANT_PRICES).length > 0);
 });
 
-test('MENU_ITEM_CATALOG in functions/src/menu/overrides.ts matches app/src/data/menu.ts', () => {
-  const overridesSource = readFileSync(join(root, 'functions', 'src', 'menu', 'overrides.ts'), 'utf8');
-  const match = overridesSource.match(/export const MENU_ITEM_CATALOG: [^=]+= (\{[\s\S]*?\n\});/);
-  assert.ok(match, 'MENU_ITEM_CATALOG not found in functions/src/menu/overrides.ts');
-  const catalog = new Function(`return ${match[1]}`)();
-  assert.equal(Object.keys(catalog).length, menuItems.length, 'MENU_ITEM_CATALOG item count drifted from menu.ts');
+test('GENERATED_MENU_CATALOG matches app/src/data/menu.ts', () => {
+  assert.equal(Object.keys(GENERATED_MENU_CATALOG).length, menuItems.length, 'GENERATED_MENU_CATALOG item count drifted from menu.ts — run `npm run sync:menu`');
   for (const item of menuItems) {
-    const entry = catalog[item.id];
-    assert.ok(entry, `Missing "${item.id}" (${item.name}) in MENU_ITEM_CATALOG`);
+    const entry = GENERATED_MENU_CATALOG[item.id];
+    assert.ok(entry, `Missing "${item.id}" (${item.name}) in GENERATED_MENU_CATALOG — run \`npm run sync:menu\``);
     assert.equal(entry.name, item.name, `Name mismatch for ${item.id}`);
     if (item.variants?.length && !item.allowMultiSelect) {
       const expected = Object.fromEntries(item.variants.map((v) => [v.label, v.price]));

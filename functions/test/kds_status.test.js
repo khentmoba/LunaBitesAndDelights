@@ -3,6 +3,7 @@
 // response that claims otherwise makes the tablet resync against a stale view.
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
+const { FieldValue } = require('firebase-admin/firestore');
 const { applyOrderStatus, pageSizeForActiveOrders, MAX_SCAN_DOCS, buildKdsMirrorWrite, fetchActiveOrders } = require('../lib/orders/kds');
 const { isKdsMirrorUnchanged, kdsMirrorDoc, kdsMirrorWatermarkMs, shouldSyncKdsMirror } = require('../lib/orders/derived');
 
@@ -35,7 +36,7 @@ describe('applyOrderStatus', () => {
     const db = fakeDb({ status: 'Pending' });
     const outcome = await applyOrderStatus(db, orderRef, 'Preparing', '');
     assert.deepEqual(outcome, { changed: true, previousStatus: 'Pending' });
-    assert.deepEqual(db.writes, [{ status: 'Preparing' }]);
+    assert.deepEqual(db.writes, [{ status: 'Preparing', statusUpdatedAt: FieldValue.serverTimestamp() }]);
   });
 
   test('a duplicate tap writes nothing and reports no change', async () => {
@@ -54,7 +55,7 @@ describe('applyOrderStatus', () => {
     const db2 = fakeDb({ status: 'Cancelled' });
     const outcome2 = await applyOrderStatus(db2, orderRef, 'Cancelled', 'Item Out of Stock');
     assert.deepEqual(outcome2, { changed: true, previousStatus: 'Cancelled' });
-    assert.deepEqual(db2.writes, [{ status: 'Cancelled', cancellationReason: 'Item Out of Stock' }]);
+    assert.deepEqual(db2.writes, [{ status: 'Cancelled', cancellationReason: 'Item Out of Stock', statusUpdatedAt: FieldValue.serverTimestamp() }]);
   });
 
   test('rejects transitions the status machine does not allow', async () => {

@@ -11,6 +11,7 @@ export { triggerManualReport } from './reporting/manual_report';
 export { verifyStaff, updateStaffPin } from './auth/verify_staff';
 export { sendOrderNotification, reconcileOrderNotifications } from './orders/send_notification';
 export { placeOrder } from './orders/place_order';
+export { getOrderStatus } from './orders/order_status';
 export { getActiveOrders, updateOrderStatus } from './orders/kds';
 export { updateOrderFees } from './orders/fees';
 export { onOrderWritten } from './orders/derived';
