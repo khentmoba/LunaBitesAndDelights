@@ -9,6 +9,35 @@ import { logger } from 'firebase-functions';
 const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
 const DAILY_REPORT_CLAIM_TTL_MS = 5 * 60 * 1000;
 const DAILY_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SENT_CACHE_MAX_ENTRIES = 30;
+const sentDailyReportsByDb = new WeakMap<object, Map<string, number>>();
+
+function isSentInMemory(db: object, dateLabel: string, nowMs: number): boolean {
+  const cache = sentDailyReportsByDb.get(db);
+  if (!cache) return false;
+  const expiresAt = cache.get(dateLabel);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= nowMs) {
+    cache.delete(dateLabel);
+    return false;
+  }
+  return true;
+}
+
+function markSentInMemory(db: object, dateLabel: string, nowMs: number): void {
+  let cache = sentDailyReportsByDb.get(db);
+  if (!cache) {
+    cache = new Map<string, number>();
+    sentDailyReportsByDb.set(db, cache);
+  }
+  cache.set(dateLabel, nowMs + 24 * 60 * 60 * 1000);
+  if (cache.size > SENT_CACHE_MAX_ENTRIES) {
+    for (const [k, exp] of cache) {
+      if (exp <= nowMs || cache.size > SENT_CACHE_MAX_ENTRIES) cache.delete(k);
+      if (cache.size <= SENT_CACHE_MAX_ENTRIES) break;
+    }
+  }
+}
 
 /** Resolves the scheduled PHT day, even when a retry runs after midnight. */
 export function scheduledReportDate(scheduleTime?: string, eventTime?: string, now = new Date()): string {
@@ -72,6 +101,10 @@ export async function runDailySalesReport(
     if (status !== 'claimed') {
       return { status, deliveredChatIds: prevDelivered };
     }
+    if (existing?.status === 'sending' && isSentInMemory(db, dateLabel, nowMs)) {
+      tx.set(guardRef, { status: 'sent', sentAt: nowMs, lastError: null }, { merge: true });
+      return { status: 'already-sent', deliveredChatIds: prevDelivered };
+    }
     tx.set(guardRef, { status: 'sending', claimedAt: nowMs, expireAt }, { merge: true });
     return { status, deliveredChatIds: prevDelivered };
   });
@@ -126,6 +159,7 @@ export async function runDailySalesReport(
   }
 
   const allDelivered = Array.from(new Set([...deliveredChatIds, ...newlyDelivered]));
+  markSentInMemory(db, dateLabel, Date.now());
   const sentPayload = {
     status: 'sent',
     sentAt: Date.now(),

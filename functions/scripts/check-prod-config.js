@@ -163,36 +163,53 @@ async function main() {
     ? missingRequiredReferrers(browserKey)
     : [...REQUIRED_WEB_REFERRERS];
 
-  console.log(
-    JSON.stringify(
-      {
-        projectId: PROJECT_ID,
-        checkedAt: new Date().toISOString(),
-        secretManager: secrets,
-        firestoreRules: {
-          rulesetName: release.rulesetName,
-          updateTime: release.updateTime,
-          matchesRepoFirestoreRules: inSync,
-        },
-        compositeIndexes,
-        staffAuthSigning: {
-          function: 'verifyStaff',
-          serviceAccountEmail,
-          hasTokenCreatorRole: hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy),
-        },
-        firebaseAuth,
-        firebaseWebApiKey: {
-          uid: browserKey?.uid || null,
-          displayName: browserKey?.displayName || null,
-          allowedReferrers,
-          missingRequiredReferrers: missingReferrers,
-          allowsCanonicalHosts: Boolean(browserKey) && missingReferrers.length === 0,
-        },
-      },
-      null,
-      2,
-    ),
-  );
+  const report = {
+    projectId: PROJECT_ID,
+    checkedAt: new Date().toISOString(),
+    secretManager: secrets,
+    firestoreRules: {
+      rulesetName: release.rulesetName,
+      updateTime: release.updateTime,
+      matchesRepoFirestoreRules: inSync,
+    },
+    compositeIndexes,
+    staffAuthSigning: {
+      function: 'verifyStaff',
+      serviceAccountEmail,
+      hasTokenCreatorRole: hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy),
+    },
+    firebaseAuth,
+    firebaseWebApiKey: {
+      uid: browserKey?.uid || null,
+      displayName: browserKey?.displayName || null,
+      allowedReferrers,
+      missingRequiredReferrers: missingReferrers,
+      allowsCanonicalHosts: Boolean(browserKey) && missingReferrers.length === 0,
+    },
+  };
+  const health = evaluateProdConfigHealth(report);
+  console.log(JSON.stringify({ ...report, health }, null, 2));
+  if (process.argv.includes('--strict') && !health.ok) {
+    console.error(`Strict prod-config check failed:\n- ${health.issues.join('\n- ')}`);
+    process.exitCode = 1;
+  }
+}
+
+function evaluateProdConfigHealth(report) {
+  const issues = [];
+  if (!report?.firestoreRules?.matchesRepoFirestoreRules) {
+    issues.push('Firestore rules in production do not match repo firestore.rules');
+  }
+  if (!report?.staffAuthSigning?.hasTokenCreatorRole) {
+    issues.push('verifyStaff runtime service account is missing roles/iam.serviceAccountTokenCreator');
+  }
+  if (!report?.firebaseAuth?.initialized) {
+    issues.push('Firebase Auth Identity Platform config is not initialized');
+  }
+  if (!report?.firebaseWebApiKey?.allowsCanonicalHosts) {
+    issues.push(`Firebase browser API key missing required referrers: ${(report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', ')}`);
+  }
+  return { ok: issues.length === 0, issues };
 }
 
 if (require.main === module) {
@@ -204,6 +221,7 @@ if (require.main === module) {
 
 module.exports = {
   REQUIRED_WEB_REFERRERS,
+  evaluateProdConfigHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
   missingRequiredReferrers,

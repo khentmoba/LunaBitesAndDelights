@@ -151,7 +151,7 @@ export function redactUrlSecrets(text: string): string {
 }
 
 /** Safely fetches a static map image buffer with an abort timeout. Returns null on failure. */
-export async function fetchMapImage(url: string, timeoutMs = 6000): Promise<Buffer | null> {
+export async function fetchMapImage(url: string, timeoutMs = 3000): Promise<Buffer | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -648,9 +648,9 @@ export async function notifyOrderOnce(
   return { sent: true, alreadySent: false };
 }
 
-export const RECONCILE_LOOKBACK_MS = 2 * 60 * 60 * 1000;
+export const RECONCILE_LOOKBACK_MS = 6 * 60 * 60 * 1000;
 export const RECONCILE_MIN_AGE_MS = 30_000;
-export const RECONCILE_MAX_ATTEMPTS = 60;
+export const RECONCILE_MAX_ATTEMPTS = 72;
 const SETTLED_CACHE_MAX_ENTRIES = 500;
 
 const settledOrderNotifsByDb = new WeakMap<object, Map<string, number>>();
@@ -996,11 +996,11 @@ export async function runOrderNotificationReconciliation(
 
 export const reconcileOrderNotifications = onSchedule(
   {
-    schedule: 'every 2 minutes',
+    schedule: 'every 5 minutes',
     timeZone: 'Asia/Manila',
     memory: '256MiB',
     timeoutSeconds: 540,
-    // A long sweep must not overlap the next 2-minute run while a claim is live.
+    // A long sweep must not overlap the next run while a claim is live.
     maxInstances: 1,
     secrets: [telegramToken, telegramChatIds, googleMapsApiKey],
   },

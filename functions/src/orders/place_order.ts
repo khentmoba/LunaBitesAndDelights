@@ -217,18 +217,19 @@ export const placeOrder = onCall(async (request) => {
         };
         const currentHash = orderPayloadFingerprint(fpInput);
         const legacyHash = legacyOrderPayloadFingerprint(fpInput);
-        if (!matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
-          throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
+        if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
+          logger.info(`Order ${String(existing.orderId || '')} (${ref.id}) deduplicated via idempotencyKey`);
+          return {
+            success: true,
+            docId: ref.id,
+            orderId: String(existing.orderId || ''),
+            totalAmount: Number(existing.totalAmount ?? 0),
+            items: Array.isArray(existing.items) ? existing.items : candidateItems,
+            fees: normalizeStoredFees(existing.fees),
+          };
         }
-        logger.info(`Order ${String(existing.orderId || '')} (${ref.id}) deduplicated via idempotencyKey`);
-        return {
-          success: true,
-          docId: ref.id,
-          orderId: String(existing.orderId || ''),
-          totalAmount: Number(existing.totalAmount ?? 0),
-          items: Array.isArray(existing.items) ? existing.items : candidateItems,
-          fees: normalizeStoredFees(existing.fees),
-        };
+        // Do not reject yet: custom items resolved by menuItemId may canonicalize
+        // their name during validateAndPriceItems; let the transactional check decide.
       }
     }
   }

@@ -70,12 +70,18 @@ export const cart = {
   totalCount: (): number => items().reduce((s, i) => s + i.quantity, 0),
   totalPrice: (): number => items().reduce((s, i) => s + i.price * i.quantity, 0),
 
-  /** Same name and variant adds to the existing line (capped at MAX_ITEM_QTY). */
+  /** Same item identity (menuItemId, name, variant) adds to the existing line (capped at MAX_ITEM_QTY). */
   add(item: CartItem): void {
     const next = items().map((i) => ({ ...i }));
-    const existing = next.find((c) => c.name === item.name && c.variant === item.variant);
-    if (existing) existing.quantity = clampQty(existing.quantity + item.quantity);
-    else next.push({ ...item, quantity: clampQty(item.quantity) });
+    const existing = next.find(
+      (c) => (c.menuItemId ?? '') === (item.menuItemId ?? '') && c.name === item.name && c.variant === item.variant,
+    );
+    if (existing) {
+      existing.quantity = clampQty(existing.quantity + item.quantity);
+      existing.price = item.price;
+    } else {
+      next.push({ ...item, quantity: clampQty(item.quantity) });
+    }
     write(next);
   },
 

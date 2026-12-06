@@ -36,7 +36,7 @@ import { fnError, isAuthCode, isAuthErrorText, logout, type Staff } from './sess
 import { bindStaffNav, staffNav } from './nav.ts';
 import { ERROR, INK, INK_SOFT, PLATE, SUCCESS, cameFromApp, esc, go, icon, showDialog, staffSnack } from './ui.ts';
 
-const POLL_MS = 10_000;
+const POLL_MS = 20_000;
 const RECONNECT_MS = 60_000;
 const INITIAL_FALLBACK_MS = 4_000;
 const CACHE_FALLBACK_MS = 8_000;
@@ -347,8 +347,8 @@ ${staffNav('kds', getStaff())}
             // fallback-scan truncation warning, even if the listener had
             // previously delivered a cached snapshot (`wasLive === true`).
             error = null;
-            truncated = false;
-            scanned = 0;
+            truncated = snap.docs.length >= KDS_LIMIT;
+            scanned = snap.docs.length;
           } else if (!isOffline && !pollTimer && !cacheFallbackTimer) {
             // Firestore keeps onSnapshot open (without firing its error callback)
             // when a tablet's WebChannel stalls in cache-only mode. Fall back to

@@ -13,6 +13,7 @@ import {
   type MenuItemOverride,
 } from '../menu/overrides';
 import {
+  expectedPaidAmountPhp,
   fetchCheckoutSessionDetailed,
   firstPaymentId,
   hasPaidPayment,
@@ -24,6 +25,7 @@ import {
   requireOrderAccess,
   requireOrderDoc,
 } from './paymongo';
+import { feesTotalOf, normalizeStoredFees } from '../orders/fees';
 
 const PAYMONGO_API = 'https://api.paymongo.com/v2/checkout_sessions';
 const CHECKOUT_REUSE_MS = 45 * 60 * 1000;
@@ -146,20 +148,11 @@ export function validateAndPriceItems(
     if (quantity < 1) {
       throw new HttpsError('invalid-argument', 'Invalid quantity');
     }
-    const override = options?.overridesByName && Object.prototype.hasOwnProperty.call(options.overridesByName, name)
-      ? options.overridesByName[name]
-      : undefined;
-    if (options?.rejectOutOfStock && override?.outOfStock) {
-      throw new HttpsError('failed-precondition', `${name} is currently out of stock. Please remove it from your order.`);
-    }
-    const baseAllowed = Object.prototype.hasOwnProperty.call(MENU_PRICES, name)
-      ? MENU_PRICES[name]
-      : undefined;
     const rawMenuItemId = optStr(i?.menuItemId, 64);
-    const customById = !baseAllowed && rawMenuItemId && options?.customItemsById && Object.prototype.hasOwnProperty.call(options.customItemsById, rawMenuItemId)
+    const customById = rawMenuItemId && options?.customItemsById && Object.prototype.hasOwnProperty.call(options.customItemsById, rawMenuItemId)
       ? options.customItemsById[rawMenuItemId]
       : undefined;
-    const customByName = !baseAllowed && !customById && options?.customItemsByName && Object.prototype.hasOwnProperty.call(options.customItemsByName, name)
+    const customByName = !customById && options?.customItemsByName && Object.prototype.hasOwnProperty.call(options.customItemsByName, name)
       ? options.customItemsByName[name]
       : undefined;
     const customItem = customById ?? customByName;
@@ -179,6 +172,15 @@ export function validateAndPriceItems(
       total += lineTotal;
       return { name: customItem.name, variant, price, quantity, total: lineTotal };
     }
+    const override = options?.overridesByName && Object.prototype.hasOwnProperty.call(options.overridesByName, name)
+      ? options.overridesByName[name]
+      : undefined;
+    if (options?.rejectOutOfStock && override?.outOfStock) {
+      throw new HttpsError('failed-precondition', `${name} is currently out of stock. Please remove it from your order.`);
+    }
+    const baseAllowed = Object.prototype.hasOwnProperty.call(MENU_PRICES, name)
+      ? MENU_PRICES[name]
+      : undefined;
     if (!baseAllowed) {
       if (options?.trustServerPricedItems) {
         const price = Number(i?.price);
@@ -249,7 +251,7 @@ export async function reconcilePaidCheckoutSession(
   payments: any[],
   markPaid = markOrderPaidOnce,
 ): Promise<boolean> {
-  const expectedTotal = Number(orderData.totalAmount);
+  const expectedTotal = expectedPaidAmountPhp(orderData);
   if (!hasPaidPaymentForAmount(payments, expectedTotal)) return false;
   const paymentId = firstPaymentId(payments);
   const paidCentavos = paidPaymentAmountCentavos(payments);
@@ -378,6 +380,7 @@ export async function persistCheckoutSession(
         checkoutUrl: current.checkoutUrl,
       };
     }
+    const storedFeesTotal = feesTotalOf(normalizeStoredFees(current.fees));
     tx.set(orderRef, {
       checkoutSessionId: parsedCheckout.sessionId,
       checkoutSessionIds: mergedIds,
@@ -389,7 +392,7 @@ export async function persistCheckoutSession(
       checkoutCreatingAt: null,
       paymentMethod: 'GCash',
       paymentStatus: 'AWAITING_PAYMENT',
-      totalAmount: itemsTotal,
+      totalAmount: itemsTotal + storedFeesTotal,
       verifiedTotal: itemsTotal,
     }, { merge: true });
     return {
@@ -422,7 +425,10 @@ export const createCheckoutSession = onCall(
     }
 
     // The payment result must land on the order document the kiosk wrote.
-    const { orderRef, orderData } = await requireOrderDoc(orderDocId);
+    const [{ orderRef, orderData }, menuConfig] = await Promise.all([
+      requireOrderDoc(orderDocId),
+      loadMenuConfig(),
+    ]);
     requireOrderAccess(role, !!request.auth?.uid, orderDocId, orderData, {
       orderId,
       idempotencyKey: d.idempotencyKey,
@@ -430,7 +436,6 @@ export const createCheckoutSession = onCall(
     assertOrderCheckoutEligible(orderData);
 
     // Price strictly from the authoritative persisted order items, never client-supplied items.
-    const menuConfig = await loadMenuConfig();
     const overridesByName = buildOverridesByName(menuConfig.items);
     const customItemsByName = buildCustomItemsByName(menuConfig.customItems);
     const trustServerPricedItems = orderData.priceVerified === true;

@@ -1,7 +1,7 @@
 // Kiosk service worker: serves immutable bundles, fonts, and menu images
 // cache-first and kiosk HTML stale-while-revalidate for near-instant repeat
 // loads on slow mobile networks. Leaves luna-staff-* caches untouched.
-const CACHE = 'luna-kiosk-v1';
+const CACHE = 'luna-kiosk-v2';
 const MAX_ASSET_ENTRIES = 160;
 const MAX_NAV_ENTRIES = 12;
 
@@ -27,9 +27,13 @@ function isKioskNav(pathname) {
   return pathname === '/kiosk' || pathname.startsWith('/kiosk/');
 }
 
+function isHashedAsset(pathname) {
+  return pathname.startsWith('/_astro/');
+}
+
 function isStaticAsset(pathname) {
   return (
-    pathname.startsWith('/_astro/') ||
+    isHashedAsset(pathname) ||
     pathname.startsWith('/kiosk/fonts/') ||
     pathname.startsWith('/kiosk/images/') ||
     pathname.startsWith('/img/')
@@ -63,10 +67,20 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || url.origin !== location.origin) return;
 
   if (isStaticAsset(url.pathname)) {
+    const hashed = isHashedAsset(url.pathname);
     event.respondWith(
       caches.open(CACHE).then((cache) =>
         cache.match(req).then((hit) => {
-          if (hit) return hit;
+          if (hit) {
+            if (!hashed) {
+              event.waitUntil(
+                fetch(req)
+                  .then((res) => (isCacheableResponse(res) ? cacheAndPrune(req, res.clone(), false) : undefined))
+                  .catch(() => {}),
+              );
+            }
+            return hit;
+          }
           return fetch(req).then((res) => {
             if (isCacheableResponse(res)) {
               event.waitUntil(cacheAndPrune(req, res.clone(), false).catch(() => {}));
@@ -82,19 +96,19 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate' && isKioskNav(url.pathname)) {
     event.respondWith(
       caches.open(CACHE).then((cache) =>
-        cache.match(req).then((hit) => {
-          const net = fetch(req).then((res) => {
+        fetch(req)
+          .then((res) => {
             if (isCacheableResponse(res)) {
               event.waitUntil(cacheAndPrune(req, res.clone(), true).catch(() => {}));
             }
             return res;
-          });
-          if (hit) {
-            event.waitUntil(net.catch(() => {}));
-            return hit;
-          }
-          return net.catch(() => cache.match(req, { ignoreSearch: true }).then((fallback) => fallback ?? Response.error()));
-        }),
+          })
+          .catch(() =>
+            cache
+              .match(req)
+              .then((hit) => hit ?? cache.match(req, { ignoreSearch: true }))
+              .then((fallback) => fallback ?? Response.error()),
+          ),
       ),
     );
   }

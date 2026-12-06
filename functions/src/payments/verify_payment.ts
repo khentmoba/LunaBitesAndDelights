@@ -1,8 +1,10 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { ALNUM_DOC_ID, cleanStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
+  expectedPaidAmountPhp,
   paymongoAuthHeader,
   requireOrderDoc,
   fetchCheckoutSessionDetailed,
@@ -15,6 +17,7 @@ import {
   markOrderPaidOnce,
   markOrderPaymentFailed,
   hasMatchingCheckoutSession,
+  recordPaymentException,
   requireOrderAccess,
 } from './paymongo';
 
@@ -87,23 +90,46 @@ export const verifyCheckoutPayment = onCall(
 
     const payments = session.payments;
     if (hasPaidPayment(payments)) {
-      const expectedTotal = Number(orderData.totalAmount);
+      const expectedTotal = expectedPaidAmountPhp(orderData);
+      const paymentId = firstPaymentId(payments);
+      const paidCentavos = paidPaymentAmountCentavos(payments);
       if (!hasPaidPaymentForAmount(payments, expectedTotal)) {
         logger.warn(
           `Refusing verifyCheckoutPayment for ${orderDocId}: paid amount does not match order total ${expectedTotal}`,
         );
+        await recordPaymentException(getFirestore(), {
+          sessionId,
+          paymentId,
+          orderDocId,
+          referenceNumber: String(orderData.orderId || ''),
+          paidCentavos,
+          expectedCentavos: Number.isFinite(expectedTotal) ? Math.round(expectedTotal * 100) : null,
+          reason: `verify_amount_mismatch (paid=${paidCentavos}, expected=${Math.round(expectedTotal * 100)})`,
+          source: 'verify_callable',
+        }).catch(() => {});
         throw new HttpsError('failed-precondition', 'Paid amount does not match order total');
       }
-      const paymentId = firstPaymentId(payments);
-      const paidCentavos = paidPaymentAmountCentavos(payments);
-      const { transitioned, alreadyPaid } = await markOrderPaidOnce(
+      let refusal: { reason: string; expectedCentavos?: number } | null = null;
+      const paidResult = await markOrderPaidOnce(
         orderRef,
         paymentId,
         String(orderData.orderId || ''),
         sessionId,
         paidCentavos ?? undefined,
+        { onRefusal: (info) => { refusal = info; } },
       );
-      if (!transitioned && !alreadyPaid) {
+      if (!paidResult.transitioned && !paidResult.alreadyPaid) {
+        const refInfo = refusal as { reason: string; expectedCentavos?: number } | null;
+        await recordPaymentException(getFirestore(), {
+          sessionId,
+          paymentId,
+          orderDocId,
+          referenceNumber: String(orderData.orderId || ''),
+          paidCentavos,
+          expectedCentavos: refInfo?.expectedCentavos ?? null,
+          reason: refInfo?.reason || 'mark_order_paid_refused',
+          source: 'verify_callable',
+        }).catch(() => {});
         throw new HttpsError('failed-precondition', 'Unable to verify payment for order');
       }
       logger.info(`Order ${orderDocId} verified as PAID via callable`);

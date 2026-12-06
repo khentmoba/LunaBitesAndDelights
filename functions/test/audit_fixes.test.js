@@ -1,0 +1,361 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { applyOrderFees } = require('../lib/orders/fees');
+const { persistCheckoutSession, validateAndPriceItems } = require('../lib/payments/create_checkout');
+const {
+  expectedPaidAmountPhp,
+  markOrderPaidOnce,
+  PAYMENT_EXCEPTIONS_COLLECTION,
+  recordPaymentException,
+} = require('../lib/payments/paymongo');
+const { fetchActiveOrders, kdsMirrorDoc } = require('../lib/orders/kds');
+const { isStaleUnpaidOrder, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
+const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+const { pinIndexDocId } = require('../lib/auth/verify_staff');
+const { evaluateProdConfigHealth } = require('../scripts/check-prod-config');
+
+test('B2: applyOrderFees refuses unpaid GCash orders and allows paid GCash or Cash orders', async () => {
+  const makeDb = (docData) => {
+    let written = null;
+    const db = {
+      async runTransaction(fn) {
+        return fn({
+          get: async () => ({ exists: true, data: () => ({ ...docData }) }),
+          update: (_ref, patch) => { written = patch; },
+          set: () => {},
+        });
+      },
+    };
+    return { db, getWritten: () => written };
+  };
+
+  const unpaidGcash = makeDb({
+    status: 'Pending',
+    paymentMethod: 'GCash',
+    paymentStatus: 'AWAITING_PAYMENT',
+    items: [{ name: 'Shawarma Wrap', price: 99, quantity: 1 }],
+    totalAmount: 99,
+  });
+  await assert.rejects(
+    () => applyOrderFees(unpaidGcash.db, { id: 'ord_gcash_1' }, [{ label: 'Delivery fee', amount: 30 }], 'staff_1'),
+    (err) => err && err.code === 'failed-precondition',
+  );
+  assert.equal(unpaidGcash.getWritten(), null);
+
+  const paidGcash = makeDb({
+    status: 'Pending',
+    paymentMethod: 'GCash',
+    paymentStatus: 'PAID',
+    items: [{ name: 'Shawarma Wrap', price: 99, quantity: 1 }],
+    totalAmount: 99,
+  });
+  const outcome = await applyOrderFees(paidGcash.db, { id: 'ord_gcash_2' }, [{ label: 'Delivery fee', amount: 30 }], 'staff_1');
+  assert.equal(outcome.changed, true);
+  assert.equal(outcome.totals.totalAmount, 129);
+});
+
+test('B3: persistCheckoutSession preserves existing fees in totalAmount and expectedPaidAmountPhp prefers verifiedTotal', async () => {
+  let savedPatch = null;
+  const fakeDb = {
+    async runTransaction(fn) {
+      return fn({
+        get: async () => ({
+          exists: true,
+          data: () => ({
+            paymentMethod: 'GCash',
+            status: 'Pending',
+            paymentStatus: 'AWAITING_PAYMENT',
+            fees: [{ label: 'Delivery fee', amount: 40 }],
+          }),
+        }),
+        set: (_ref, patch) => { savedPatch = patch; },
+      });
+    },
+  };
+  await persistCheckoutSession(
+    fakeDb,
+    { id: 'ord_fee_gcash' },
+    { sessionId: 'cs_1234', checkoutUrl: 'https://checkout.paymongo.com/cs_1234' },
+    200,
+    1_700_000_000_000,
+  );
+  assert.equal(savedPatch.verifiedTotal, 200);
+  assert.equal(savedPatch.totalAmount, 240);
+  assert.equal(expectedPaidAmountPhp(savedPatch), 200);
+  assert.equal(expectedPaidAmountPhp({ totalAmount: 150 }), 150);
+});
+
+test('D1: recordPaymentException writes durable OPEN record and markOrderPaidOnce reports refusal details', async () => {
+  const written = new Map();
+  const fakeDb = {
+    collection(col) {
+      return {
+        doc(id) {
+          return {
+            async set(payload) {
+              written.set(`${col}/${id}`, payload);
+            },
+          };
+        },
+      };
+    },
+  };
+  await recordPaymentException(fakeDb, {
+    sessionId: 'cs_orphan_1',
+    paymentId: 'pay_99',
+    orderDocId: 'ord_missing',
+    referenceNumber: 'LU-123',
+    paidCentavos: 9900,
+    expectedCentavos: 12000,
+    reason: 'amount_mismatch',
+    source: 'webhook',
+  });
+  const saved = written.get(`${PAYMENT_EXCEPTIONS_COLLECTION}/cs_orphan_1`);
+  assert.ok(saved);
+  assert.equal(saved.status, 'OPEN');
+  assert.equal(saved.paidCentavos, 9900);
+  assert.equal(saved.source, 'webhook');
+
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  let refusal = null;
+  try {
+    firestoreMod.getFirestore = () => ({
+      runTransaction: (fn) => fn({
+        get: async () => ({
+          exists: true,
+          data: () => ({
+            paymentStatus: 'AWAITING_PAYMENT',
+            checkoutSessionId: 'cs_live',
+            totalAmount: 120,
+          }),
+        }),
+        set() {},
+      }),
+    });
+    const res = await markOrderPaidOnce(
+      { id: 'ord_mismatch' },
+      'pay_1',
+      '',
+      'cs_live',
+      9900,
+      { onRefusal: (info) => { refusal = info; } },
+    );
+    assert.deepEqual(res, { transitioned: false, alreadyPaid: false });
+    assert.ok(refusal);
+    assert.match(refusal.reason, /amount_mismatch/);
+    assert.equal(refusal.expectedCentavos, 12000);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
+  const whereCalls = [];
+  const fakeDb = {
+    collection() {
+      const q = {
+        where(field, op, val) {
+          whereCalls.push({ field, op, val });
+          return q;
+        },
+        limit() { return q; },
+        select() { return q; },
+        async get() {
+          return {
+            empty: false,
+            docs: [
+              {
+                id: 'ord_old',
+                data: () => ({
+                  orderNumber: 'LU-1',
+                  status: 'Pending',
+                  total: 99,
+                  timestamp: '2026-11-20T08:00:00.000Z',
+                }),
+              },
+              {
+                id: 'ord_new',
+                data: () => ({
+                  orderNumber: 'LU-2',
+                  status: 'Preparing',
+                  total: 150,
+                  timestamp: '2026-11-24T08:00:00.000Z',
+                }),
+              },
+            ],
+          };
+        },
+      };
+      return q;
+    },
+  };
+  const res = await fetchActiveOrders(fakeDb, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 50,
+    useMirror: true,
+    nowMs: Date.parse('2026-11-25T00:00:00.000Z'),
+  });
+  assert.deepEqual(whereCalls, [{ field: 'status', op: 'in', val: ['Pending', 'Preparing', 'Ready'] }]);
+  assert.deepEqual(res.orders.map((o) => o.id), ['ord_new', 'ord_old']);
+  assert.equal(res.truncated, false);
+
+  // Verify mirror `ts` filtering (7-day lookback) and `ts`-based sort order (late-paid GCash order).
+  const { Timestamp } = require('firebase-admin/firestore');
+  const nowMs = Date.parse('2026-11-25T12:00:00.000Z');
+  const tsDb = {
+    collection() {
+      const q = {
+        where() { return q; },
+        limit() { return q; },
+        select() { return q; },
+        async get() {
+          return {
+            empty: false,
+            docs: [
+              {
+                id: 'ord_stale_mirror',
+                data: () => ({
+                  orderNumber: 'LU-STALE',
+                  status: 'Pending',
+                  total: 99,
+                  timestamp: '2026-11-10T08:00:00.000Z',
+                  ts: Timestamp.fromDate(new Date('2026-11-10T08:00:00.000Z')),
+                }),
+              },
+              {
+                id: 'ord_late_paid',
+                data: () => ({
+                  orderNumber: 'LU-LATE',
+                  status: 'Pending',
+                  total: 99,
+                  timestamp: '2026-11-19T08:00:00.000Z',
+                  ts: Timestamp.fromDate(new Date('2026-11-25T11:00:00.000Z')),
+                }),
+              },
+              {
+                id: 'ord_normal',
+                data: () => ({
+                  orderNumber: 'LU-NORM',
+                  status: 'Preparing',
+                  total: 150,
+                  timestamp: '2026-11-24T08:00:00.000Z',
+                  ts: Timestamp.fromDate(new Date('2026-11-24T08:00:00.000Z')),
+                }),
+              },
+            ],
+          };
+        },
+      };
+      return q;
+    },
+  };
+  const tsRes = await fetchActiveOrders(tsDb, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 2,
+    useMirror: true,
+    nowMs,
+  });
+  assert.deepEqual(tsRes.orders.map((o) => o.id), ['ord_late_paid', 'ord_normal']);
+
+  const mirror = kdsMirrorDoc('ord_late_paid', {
+    orderId: 'LU-LATE',
+    timestamp: '2026-11-01T08:00:00.000Z',
+    paidAt: '2026-11-24T10:00:00.000Z',
+    paymentMethod: 'GCash',
+    paymentStatus: 'PAID',
+    status: 'Pending',
+    totalAmount: 99,
+    items: [],
+  });
+  assert.equal(mirror.ts.toDate().toISOString(), '2026-11-24T10:00:00.000Z');
+});
+
+test('B7: isStaleUnpaidOrder matches both AWAITING_PAYMENT and PAYMENT_FAILED past 24h', () => {
+  const now = Date.parse('2026-11-25T12:00:00.000Z');
+  const oldIso = new Date(now - STALE_UNPAID_AGE_MS - 1000).toISOString();
+  const freshIso = new Date(now - 60_000).toISOString();
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: oldIso }, now), true);
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', timestamp: oldIso }, now), true);
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', timestamp: freshIso }, now), false);
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAID', timestamp: oldIso }, now), false);
+});
+
+test('B5: validateAndPriceItems resolves custom items even when named like a retired legacy MENU_PRICES entry', () => {
+  const customItem = {
+    id: 'custom_flan_1',
+    name: 'Leche Flan',
+    description: 'Special batch',
+    price: 55,
+    sectionId: 'desserts',
+    createdAt: '2026-11-24T00:00:00.000Z',
+    updatedAt: '2026-11-24T00:00:00.000Z',
+  };
+  const priced = validateAndPriceItems(
+    [{ menuItemId: 'custom_flan_1', name: 'Leche Flan', variant: '', price: 55, quantity: 2 }],
+    {
+      overridesByName: { 'Leche Flan': { outOfStock: true } },
+      customItemsById: { custom_flan_1: customItem },
+      customItemsByName: { 'Leche Flan': customItem },
+      rejectOutOfStock: true,
+    },
+  );
+  assert.equal(priced.total, 110);
+  assert.equal(priced.items[0].price, 55);
+});
+
+test('C3: loadMenuConfig caches within TTL and invalidateMenuConfigCache forces a fresh read', async () => {
+  let reads = 0;
+  const fakeDb = {
+    collection() {
+      return {
+        doc() {
+          return {
+            async get() {
+              reads += 1;
+              return { exists: true, data: () => ({ items: {}, customItems: {} }) };
+            },
+          };
+        },
+      };
+    },
+  };
+  await loadMenuConfig(fakeDb, 1000);
+  await loadMenuConfig(fakeDb, 5000);
+  assert.equal(reads, 1);
+  invalidateMenuConfigCache(fakeDb);
+  await loadMenuConfig(fakeDb, 6000);
+  assert.equal(reads, 2);
+});
+
+test('B4 + C6: pinIndexDocId produces deterministic SHA-256 ids', () => {
+  const a = pinIndexDocId('1234');
+  const b = pinIndexDocId('1234');
+  const c = pinIndexDocId('5678');
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.match(a, /^[0-9a-f]{64}$/);
+});
+
+test('D5: evaluateProdConfigHealth flags drift and passes healthy prod reports', () => {
+  const healthy = evaluateProdConfigHealth({
+    firestoreRules: { matchesRepoFirestoreRules: true },
+    staffAuthSigning: { hasTokenCreatorRole: true },
+    firebaseAuth: { initialized: true },
+    firebaseWebApiKey: { allowsCanonicalHosts: true, missingRequiredReferrers: [] },
+  });
+  assert.equal(healthy.ok, true);
+  assert.deepEqual(healthy.issues, []);
+
+  const broken = evaluateProdConfigHealth({
+    firestoreRules: { matchesRepoFirestoreRules: false },
+    staffAuthSigning: { hasTokenCreatorRole: false },
+    firebaseAuth: { initialized: false },
+    firebaseWebApiKey: { allowsCanonicalHosts: false, missingRequiredReferrers: ['lunabitesanddelights.web.app/*'] },
+  });
+  assert.equal(broken.ok, false);
+  assert.equal(broken.issues.length, 4);
+});

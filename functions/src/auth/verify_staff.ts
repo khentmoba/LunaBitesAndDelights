@@ -48,6 +48,13 @@ const DUMMY_SCRYPT_HASH =
 const SEED_CHECK_TTL_MS = 5 * 60 * 1000;
 let staffSeededAt = 0;
 
+const PIN_INDEX_COLLECTION = 'staff_pin_index';
+
+/** Deterministic SHA-256 fingerprint of a staff PIN for O(1) lookup and atomic uniqueness. */
+export function pinIndexDocId(pin: string): string {
+  return crypto.createHash('sha256').update(`luna-staff-pin-v1:${pin}`).digest('hex');
+}
+
 export interface PinAccountEntry<T = any> {
   id: string;
   pinHash?: unknown;
@@ -153,17 +160,51 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     'Too many PIN login attempts. Please try again later.',
   );
 
-  const staffAccounts = await db.collection('staff_accounts')
-    .select('pinHash', 'username', 'role')
-    .limit(50)
-    .get();
-  const match = await findMatchingPinAccount(
-    pin,
-    staffAccounts.docs.map((doc) => {
-      const d = doc.data();
-      return { id: doc.id, pinHash: d.pinHash, payload: { id: doc.id, docRef: doc.ref, data: d } };
-    }),
-  );
+  const pinFp = pinIndexDocId(pin);
+  let match: { entry: PinAccountEntry<{ id: string; docRef: FirebaseFirestore.DocumentReference; data: Record<string, any> }>; result: 'ok' | 'ok-legacy' } | null = null;
+  let indexedHit = false;
+
+  // O(1) fast path via staff_pin_index; falls back to collection scan for legacy accounts.
+  const indexRef = db.collection(PIN_INDEX_COLLECTION).doc(pinFp);
+  const indexSnap = await indexRef.get();
+  if (indexSnap.exists) {
+    const staffDocId = typeof indexSnap.data()?.staffDocId === 'string' ? indexSnap.data()!.staffDocId : '';
+    if (staffDocId) {
+      const staffSnap = await db.collection('staff_accounts').doc(staffDocId).get();
+      if (staffSnap.exists) {
+        const d = staffSnap.data()!;
+        if (typeof d.pinHash === 'string' && d.pinHash.length > 0) {
+          const check = await verifyPasswordAsync(pin, d.pinHash);
+          if (check !== 'bad') {
+            match = {
+              entry: { id: staffSnap.id, pinHash: d.pinHash, payload: { id: staffSnap.id, docRef: staffSnap.ref, data: d } },
+              result: check,
+            };
+            indexedHit = true;
+          }
+        }
+      }
+    }
+    if (!indexedHit) {
+      await indexRef.delete().catch((err) => {
+        logger.warn(`Failed to prune stale staff_pin_index doc ${pinFp.slice(0, 8)}`, err);
+      });
+    }
+  }
+
+  if (!match) {
+    const staffAccounts = await db.collection('staff_accounts')
+      .select('pinHash', 'username', 'role')
+      .limit(50)
+      .get();
+    match = await findMatchingPinAccount(
+      pin,
+      staffAccounts.docs.map((doc) => {
+        const d = doc.data();
+        return { id: doc.id, pinHash: d.pinHash, payload: { id: doc.id, docRef: doc.ref, data: d } };
+      }),
+    );
+  }
 
   if (!match) {
     logger.info('Staff PIN login failed: bad PIN');
@@ -188,11 +229,35 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     logger.info(`Upgraded legacy staff PIN hash to scrypt for ${matchedUser.id}`);
   }
 
-  const [, , { role, customToken }] = await Promise.all([
+  const backfillPinIndex = async () => {
+    if (indexedHit || !matchedUser.docRef) return;
+    try {
+      await db.runTransaction(async (tx) => {
+        const freshStaff = await tx.get(matchedUser.docRef);
+        if (!freshStaff.exists) return;
+        const freshData = freshStaff.data()!;
+        if (freshData.pinHash !== matchedUser.data.pinHash && matchedPinResult !== 'ok-legacy') return;
+        const prevPinFp = typeof freshData.pinFingerprint === 'string' ? freshData.pinFingerprint : '';
+        tx.set(matchedUser.docRef, { pinFingerprint: pinFp }, { merge: true });
+        tx.set(indexRef, {
+          staffDocId: matchedUser.id,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (prevPinFp && prevPinFp !== pinFp) {
+          tx.delete(db.collection(PIN_INDEX_COLLECTION).doc(prevPinFp));
+        }
+      });
+    } catch (err) {
+      logger.warn(`Failed to backfill staff_pin_index for ${matchedUser.id}`, err);
+    }
+  };
+
+  const [, , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(pinRateKey),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
       : Promise.resolve(),
+    backfillPinIndex(),
     createStaffToken(matchedUser.id, matchedUser.data.role),
   ]);
   logger.info(`Staff PIN login successful for ${matchedUser.id} as ${role}`);
@@ -342,15 +407,64 @@ export const updateStaffPin = onCall(
     throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
   }
 
-  await clearLoginAttempts(updateRateKey);
-  const updatePayload: Record<string, any> = {
-    pinHash: await hashPasswordAsync(newPin),
-    updatedAt: FieldValue.serverTimestamp(),
-  };
-  if (pwCheck === 'ok-legacy') {
-    updatePayload.passwordHash = await hashPasswordAsync(currentPassword);
+  const newPinHash = await hashPasswordAsync(newPin);
+  const upgradedPasswordHash = pwCheck === 'ok-legacy' ? await hashPasswordAsync(currentPassword) : null;
+  const newPinFp = pinIndexDocId(newPin);
+  const newIndexRef = db.collection(PIN_INDEX_COLLECTION).doc(newPinFp);
+
+  try {
+    await db.runTransaction(async (tx) => {
+      const [freshStaffSnap, existingIndexSnap] = await Promise.all([
+        tx.get(staffRef),
+        tx.get(newIndexRef),
+      ]);
+      if (!freshStaffSnap.exists) {
+        throw new HttpsError('not-found', 'Staff account not found');
+      }
+      if (existingIndexSnap.exists && existingIndexSnap.data()?.staffDocId !== username) {
+        const ownerId = existingIndexSnap.data()?.staffDocId;
+        if (typeof ownerId === 'string' && ownerId) {
+          const ownerSnap = await tx.get(db.collection('staff_accounts').doc(ownerId));
+          if (ownerSnap.exists) {
+            const ownerData = ownerSnap.data()!;
+            const ownerStillUsesPin =
+              typeof ownerData.pinHash === 'string' &&
+              ownerData.pinHash.length > 0 &&
+              (await verifyPasswordAsync(newPin, ownerData.pinHash)) !== 'bad';
+            if (ownerStillUsesPin) {
+              throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
+            }
+          }
+        }
+      }
+      const prevPinFp = typeof freshStaffSnap.data()?.pinFingerprint === 'string'
+        ? freshStaffSnap.data()!.pinFingerprint
+        : '';
+      const updatePayload: Record<string, any> = {
+        pinHash: newPinHash,
+        pinFingerprint: newPinFp,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (upgradedPasswordHash) {
+        updatePayload.passwordHash = upgradedPasswordHash;
+      }
+      tx.set(staffRef, updatePayload, { merge: true });
+      tx.set(newIndexRef, {
+        staffDocId: username,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      if (prevPinFp && prevPinFp !== newPinFp) {
+        tx.delete(db.collection(PIN_INDEX_COLLECTION).doc(prevPinFp));
+      }
+    });
+  } catch (err) {
+    if (err instanceof HttpsError && err.code === 'invalid-argument') {
+      await recordLoginFailure(updateRateKey);
+    }
+    throw err;
   }
-  await staffRef.update(updatePayload);
+
+  await clearLoginAttempts(updateRateKey);
   logger.info(`Updated PIN for staff account ${username}`);
   return { success: true };
 });

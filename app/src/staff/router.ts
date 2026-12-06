@@ -246,6 +246,8 @@ const onIntent = (ev: Event): void => {
 function prefetchIdle(): void {
   const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (conn?.saveData) return;
+  const eff = conn?.effectiveType;
+  if (eff === 'slow-2g' || eff === '2g' || eff === '3g') return;
   for (const s of STAFF_SCREENS) {
     if (s === screen) continue;
     void loadScreen(s).catch(() => {});

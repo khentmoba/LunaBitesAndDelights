@@ -9,6 +9,9 @@
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
+const { pinIndexDocId } = require('../lib/auth/verify_staff');
+
+const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
 const USERNAME_RE = /^[a-z0-9._-]{2,64}$/;
 const PIN_RE = /^[0-9]{4,8}$/;
@@ -67,15 +70,55 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
     }
   }
 
+  const now = Timestamp.now();
   const update = {
     username,
-    updatedAt: Timestamp.now(),
+    updatedAt: now,
   };
   if (role !== undefined) update.role = role;
   if (password !== undefined) update.passwordHash = await hashPasswordAsync(password);
-  if (pin !== undefined) update.pinHash = await hashPasswordAsync(pin);
+  const newPinFp = pin !== undefined ? pinIndexDocId(pin) : null;
+  if (pin !== undefined) {
+    update.pinHash = await hashPasswordAsync(pin);
+    update.pinFingerprint = newPinFp;
+  }
 
-  await db.collection('staff_accounts').doc(username).set(update, { merge: true });
+  const staffRef = db.collection('staff_accounts').doc(username);
+  if (newPinFp && typeof db.runTransaction === 'function') {
+    const newIndexRef = db.collection(PIN_INDEX_COLLECTION).doc(newPinFp);
+    await db.runTransaction(async (tx) => {
+      const [existingSnap, existingIndexSnap] = await Promise.all([
+        tx.get(staffRef),
+        tx.get(newIndexRef),
+      ]);
+      if (existingIndexSnap.exists && existingIndexSnap.data()?.staffDocId !== username) {
+        const ownerId = existingIndexSnap.data()?.staffDocId;
+        if (typeof ownerId === 'string' && ownerId) {
+          const ownerSnap = await tx.get(db.collection('staff_accounts').doc(ownerId));
+          if (ownerSnap.exists) {
+            const ownerData = ownerSnap.data() || {};
+            if (
+              typeof ownerData.pinHash === 'string' &&
+              ownerData.pinHash.length > 0 &&
+              (await verifyPasswordAsync(pin, ownerData.pinHash)) !== 'bad'
+            ) {
+              throw new Error(`PIN is already used by staff account "${ownerId}"; choose a different PIN`);
+            }
+          }
+        }
+      }
+      const prevPinFp = existingSnap.exists && typeof existingSnap.data()?.pinFingerprint === 'string'
+        ? existingSnap.data().pinFingerprint
+        : '';
+      tx.set(staffRef, update, { merge: true });
+      tx.set(newIndexRef, { staffDocId: username, updatedAt: now });
+      if (prevPinFp && prevPinFp !== newPinFp) {
+        tx.delete(db.collection(PIN_INDEX_COLLECTION).doc(prevPinFp));
+      }
+    });
+  } else {
+    await staffRef.set(update, { merge: true });
+  }
   return {
     username,
     role: role ?? null,

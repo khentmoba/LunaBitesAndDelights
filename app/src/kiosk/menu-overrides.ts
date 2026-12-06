@@ -152,17 +152,52 @@ export function parseFirestoreOverridesDoc(doc: unknown): MenuOverridesMap {
   return parseFirestoreMenuConfig(doc).items;
 }
 
-/** Fetches live menu overrides + custom items via Firestore REST API; falls back to empty on 404/offline. */
+const MENU_CONFIG_CACHE_TTL_MS = 60_000;
+let menuConfigCache: { endpoint: string; data: MenuConfigData; expiresAt: number } | null = null;
+
+/** Clears the in-memory menu config cache (used after mutations or in tests). */
+export function clearMenuConfigCache(): void {
+  menuConfigCache = null;
+}
+
+export interface FetchMenuConfigOptions {
+  /** Throw on network or non-404 HTTP errors instead of returning empty config. */
+  throwOnError?: boolean;
+  /** Bypass the short in-memory cache and HTTP cache. */
+  bypassCache?: boolean;
+}
+
+/** Fetches live menu overrides + custom items via Firestore REST API. */
 export async function fetchMenuConfig(
   fetchImpl: typeof fetch = fetch,
   endpoint = menuOverridesEndpoint(),
+  opts: FetchMenuConfigOptions = {},
 ): Promise<MenuConfigData> {
+  const useCache = fetchImpl === fetch && !opts.bypassCache;
+  if (useCache && menuConfigCache && menuConfigCache.endpoint === endpoint && Date.now() < menuConfigCache.expiresAt) {
+    return menuConfigCache.data;
+  }
   try {
-    const res = await fetchImpl(endpoint, { cache: 'no-store' });
-    if (!res.ok) return { items: {}, customItems: {} };
+    const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default' });
+    if (res.status === 404) {
+      const empty: MenuConfigData = { items: {}, customItems: {} };
+      if (useCache) menuConfigCache = { endpoint, data: empty, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
+      return empty;
+    }
+    if (!res.ok) {
+      if (opts.throwOnError) {
+        throw new Error(`Menu config fetch failed (HTTP ${res.status})`);
+      }
+      return { items: {}, customItems: {} };
+    }
     const json: unknown = await res.json();
-    return parseFirestoreMenuConfig(json);
-  } catch {
+    const parsed = parseFirestoreMenuConfig(json);
+    if (useCache) {
+      menuConfigCache = { endpoint, data: parsed, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
+    }
+    return parsed;
+  } catch (err) {
+    if (opts.throwOnError) throw err;
     return { items: {}, customItems: {} };
   }
 }
@@ -229,11 +264,13 @@ export function syncCartWithOverrides(
   let renamedCount = 0;
 
   for (const line of cartItems) {
-    const base = byName.get(line.name);
-    if (!base) {
-      const custom = (line.menuItemId && Object.prototype.hasOwnProperty.call(customItems, line.menuItemId)
-        ? customItems[line.menuItemId]
-        : undefined) ?? customByName.get(line.name);
+    // Match server `validateAndPriceItems` precedence: resolve live custom items
+    // by ID or name before falling back to built-in menu entries.
+    const customById = line.menuItemId && Object.prototype.hasOwnProperty.call(customItems, line.menuItemId)
+      ? customItems[line.menuItemId]
+      : undefined;
+    const custom = customById ?? customByName.get(line.name);
+    if (custom || (line.menuItemId && line.menuItemId.startsWith('custom_'))) {
       if (!custom || custom.outOfStock) {
         removedNames.push(line.name);
         continue;
@@ -242,11 +279,16 @@ export function syncCartWithOverrides(
       const nameChanged = custom.name !== line.name;
       if (priceChanged) priceChangedCount++;
       if (nameChanged) renamedCount++;
-      if (priceChanged || nameChanged) {
+      if (priceChanged || nameChanged || line.menuItemId !== custom.id) {
         updated.push({ ...line, menuItemId: custom.id, name: custom.name, price: custom.price });
       } else {
         updated.push(line);
       }
+      continue;
+    }
+    const base = byName.get(line.name);
+    if (!base) {
+      removedNames.push(line.name);
       continue;
     }
     const eff = effectiveMenuItem(base, overrides);

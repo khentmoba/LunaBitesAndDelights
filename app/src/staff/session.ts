@@ -86,7 +86,7 @@ async function bind() {
   if (bound) return;
   bound = true;
   const [auth, { onAuthStateChanged }] = await Promise.all([firebaseAuth(), import('firebase/auth')]);
-  const verifyUser = (user: import('firebase/auth').User, seq: number) => {
+  const verifyUser = (user: import('firebase/auth').User, seq: number, retryAttempt = 0) => {
     const username = staffUsernameFor(user.uid);
     if (!username) {
       emit(null);
@@ -110,16 +110,30 @@ async function bind() {
           emit(null);
           if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
             clearDeferredRetry();
-            const onOnline = () => {
+            const retryNow = () => {
               clearDeferredRetry();
               if (seq !== authSeq) return;
               const liveUser = auth.currentUser;
               if (liveUser && liveUser.uid === user.uid) {
-                verifyUser(liveUser, seq);
+                verifyUser(liveUser, seq, retryAttempt + 1);
               }
             };
-            window.addEventListener('online', onOnline, { once: true });
-            deferredRetryCleanup = () => window.removeEventListener('online', onOnline);
+            const onVisibility = () => {
+              if (typeof document !== 'undefined' && document.visibilityState === 'visible') retryNow();
+            };
+            const delayMs = Math.min(30_000, 5_000 * Math.pow(2, Math.min(retryAttempt, 3)));
+            const timer = typeof window.setTimeout === 'function' ? window.setTimeout(retryNow, delayMs) : 0;
+            window.addEventListener('online', retryNow, { once: true });
+            if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+              document.addEventListener('visibilitychange', onVisibility);
+            }
+            deferredRetryCleanup = () => {
+              if (timer && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
+              window.removeEventListener('online', retryNow);
+              if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                document.removeEventListener('visibilitychange', onVisibility);
+              }
+            };
           }
           return;
         }

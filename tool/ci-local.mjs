@@ -77,7 +77,9 @@ export function unresolvedEnv(env = {}) {
     .map(([k]) => k);
 }
 
-function runStep(cmd, cwd, env = {}, { verbose = false } = {}) {
+const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
+
+function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}) {
   return new Promise((done) => {
     const tail = [];
     const keep = (chunk) => {
@@ -90,6 +92,15 @@ function runStep(cmd, cwd, env = {}, { verbose = false } = {}) {
       stepEnv[k] = String(v);
     }
     const p = spawn(bash, ['-c', cmd], { cwd: join(root, cwd), env: stepEnv });
+    let timedOut = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          keep(Buffer.from(`Step timed out after ${Math.round(timeoutMs / 1000)}s`));
+          try { p.kill('SIGTERM'); } catch {}
+          setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 3000).unref();
+        }, timeoutMs)
+      : null;
     p.stdout.on('data', (c) => {
       if (verbose) process.stdout.write(c);
       keep(c);
@@ -98,8 +109,14 @@ function runStep(cmd, cwd, env = {}, { verbose = false } = {}) {
       if (verbose) process.stderr.write(c);
       keep(c);
     });
-    p.on('close', (code) => done({ code: code ?? 1, tail }));
-    p.on('error', (e) => done({ code: 1, tail: [String(e)] }));
+    p.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      done({ code: timedOut ? 124 : (code ?? 1), tail });
+    });
+    p.on('error', (e) => {
+      if (timer) clearTimeout(timer);
+      done({ code: 1, tail: [String(e)] });
+    });
   });
 }
 
@@ -125,6 +142,9 @@ async function main() {
   const only = args.find((a) => a.startsWith('--job='))?.slice(6).split(',');
   const noInstall = args.includes('--no-install');
   const forceInstall = args.includes('--install');
+  const strict = args.includes('--strict');
+  const timeoutArg = args.find((a) => a.startsWith('--timeout-ms='))?.slice(13);
+  const timeoutMs = Number(timeoutArg ?? process.env.CI_STEP_TIMEOUT_MS ?? DEFAULT_STEP_TIMEOUT_MS) || DEFAULT_STEP_TIMEOUT_MS;
   const noEvidence = args.includes('--no-evidence') || Boolean(only);
   const writeEvidence = args.includes('--write-evidence') || !noEvidence;
 
@@ -146,6 +166,7 @@ async function main() {
 
   let failed = 0;
   let skipped = 0;
+  let skippedNonInstall = 0;
   for (const j of jobs) {
     lines.push('', `## ${j.job}`);
     for (const s of j.steps) {
@@ -163,11 +184,12 @@ async function main() {
         lines.push(`SKIP  ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`);
         console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`);
         skipped++;
+        skippedNonInstall++;
         continue;
       }
       if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
       const t0 = Date.now();
-      const { code, tail } = await runStep(s.run, s.cwd, s.env, { verbose });
+      const { code, tail } = await runStep(s.run, s.cwd, s.env, { verbose, timeoutMs });
       const secs = ((Date.now() - t0) / 1000).toFixed(0);
       const status = code === 0 ? 'PASS' : 'FAIL';
       lines.push(`${status}  ${s.name} (${s.cwd}) exit=${code} ${secs}s`);
@@ -191,7 +213,7 @@ async function main() {
   } else {
     console.log(`\n${ciSummary({ failed, skipped, total })} (skipped writing .ci-local.txt)`);
   }
-  process.exit(failed ? 1 : 0);
+  process.exit(failed || (strict && skippedNonInstall > 0) ? 1 : 0);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
