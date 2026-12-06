@@ -14,6 +14,7 @@ import {
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 import { feesTotalOf, normalizeFees, normalizeStoredFees } from './fees';
 import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
+import { generateStatusToken } from './order_status';
 
 export { idempotentOrderDocId } from './idempotency';
 export { parseIdempotencyKey } from './idempotency';
@@ -226,6 +227,9 @@ export const placeOrder = onCall(async (request) => {
             totalAmount: Number(existing.totalAmount ?? 0),
             items: Array.isArray(existing.items) ? existing.items : candidateItems,
             fees: normalizeStoredFees(existing.fees),
+            ...(typeof existing.statusToken === 'string' && existing.statusToken
+              ? { statusToken: existing.statusToken }
+              : {}),
           };
         }
         // Do not reject yet: custom items resolved by menuItemId may canonicalize
@@ -247,8 +251,10 @@ export const placeOrder = onCall(async (request) => {
   const totalAmount = itemsTotal + feesTotal;
 
   const nowTs = Timestamp.now();
+  const statusToken = generateStatusToken();
   const payload = {
     orderId,
+    statusToken,
     items,
     itemsCount: items.reduce((sum, item) => sum + item.quantity, 0),
     totalAmount,
@@ -304,13 +310,14 @@ export const placeOrder = onCall(async (request) => {
           totalAmount: Number(existing.totalAmount ?? totalAmount),
           items: Array.isArray(existing.items) ? existing.items : items,
           fees: normalizeStoredFees(existing.fees),
+          statusToken: typeof existing.statusToken === 'string' ? existing.statusToken : '',
         };
       }
       tx.set(ref, { ...payload, idempotencyHash });
       if (visibleInKds) {
         tx.set(mirrorRef, buildKdsMirrorWrite(ref.id, payload, nowTs.toMillis()));
       }
-      return { deduplicated: false, orderId, totalAmount, items, fees };
+      return { deduplicated: false, orderId, totalAmount, items, fees, statusToken };
     });
     if (outcome.deduplicated) {
       logger.info(`Order ${outcome.orderId} (${ref.id}) deduplicated via idempotencyKey`);
@@ -321,10 +328,11 @@ export const placeOrder = onCall(async (request) => {
         totalAmount: outcome.totalAmount,
         items: outcome.items,
         fees: outcome.fees,
+        ...(outcome.statusToken ? { statusToken: outcome.statusToken } : {}),
       };
     }
     logger.info(`Order ${orderId} (${ref.id}) placed via callable [${entryType}/${type}/${paymentMethod}]`);
-    return { success: true, docId: ref.id, orderId, totalAmount, items, fees };
+    return { success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken };
   }
 
   const ref = db.collection('orders').doc();
@@ -338,5 +346,5 @@ export const placeOrder = onCall(async (request) => {
   }
 
   logger.info(`Order ${orderId} (${ref.id}) placed via callable [${entryType}/${type}/${paymentMethod}]`);
-  return { success: true, docId: ref.id, orderId, totalAmount, items, fees };
+  return { success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken };
 });

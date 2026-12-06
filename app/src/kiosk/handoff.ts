@@ -41,6 +41,9 @@ export interface Receipt {
   telegramSent: boolean;
   /** Manual charges staff put on the order, when there were any. */
   fees?: OrderFee[];
+  /** Firestore document ID + scoped token for live receipt status polling. */
+  docId?: string;
+  statusToken?: string;
 }
 
 /** GCashCheckoutPage's constructor arguments, plus the receipt to show once paid. */
@@ -99,6 +102,8 @@ export function validReceipt(value: unknown): value is Receipt {
     && typeof r.isWalkIn === 'boolean'
     && typeof r.telegramSent === 'boolean'
     && (r.fees === undefined || (Array.isArray(r.fees) && r.fees.every(isOrderFee)))
+    && (r.docId === undefined || (typeof r.docId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(r.docId)))
+    && (r.statusToken === undefined || (typeof r.statusToken === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(r.statusToken)))
     && Array.isArray(r.items)
     && r.items.every(validItem);
 }

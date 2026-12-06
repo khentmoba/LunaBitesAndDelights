@@ -51,11 +51,11 @@ export function buildStatusUpdate(
     : '';
   if (currentStatus === nextStatus) {
     if (nextStatus === 'Cancelled' && cancellationReason && !existingReason) {
-      return { status: nextStatus, cancellationReason };
+      return { status: nextStatus, cancellationReason, statusUpdatedAt: FieldValue.serverTimestamp() };
     }
     return null;
   }
-  const update: Record<string, any> = { status: nextStatus };
+  const update: Record<string, any> = { status: nextStatus, statusUpdatedAt: FieldValue.serverTimestamp() };
   if (cancellationReason) update.cancellationReason = cancellationReason;
   return update;
 }

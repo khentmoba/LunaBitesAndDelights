@@ -621,6 +621,7 @@ async function submit() {
   let errorMessage: string | undefined;
   let serverItems: import('../../kiosk/order').OrderItem[] | undefined;
   let serverFees: OrderFee[] = fees;
+  let statusToken: string | undefined;
   if (docId === null || draft.paymentMethod !== 'GCash' || submitAsStaff) {
     const key = cartKey();
     if (!draft.idempotencyKey || draft.pendingCart !== key) {
@@ -634,6 +635,7 @@ async function submit() {
     errorCode = result.errorCode;
     errorMessage = result.errorMessage;
     if (result.orderId) orderNumber = result.orderId;
+    if (result.statusToken) statusToken = result.statusToken;
     if (typeof result.totalAmount === 'number') total = result.totalAmount;
     serverItems = result.items;
     if (result.fees) serverFees = result.fees;
@@ -689,6 +691,7 @@ async function submit() {
     orderNumber, customerName: name, customerAddress: address, customerPhone: phone,
     items: receiptItems, total, timeStr, isWalkIn: order.type === 'Walk-In', orderType: order.type, telegramSent,
     ...(serverFees.length ? { fees: serverFees } : {}),
+    ...(docId && statusToken ? { docId, statusToken } : {}),
   };
 
   if (order.paymentMethod === 'GCash' && !submitAsStaff) {

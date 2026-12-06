@@ -3,6 +3,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { cleanStr, optStr, requireStaff } from '../util/security';
+import { GENERATED_MENU_CATALOG } from './generated_catalog';
 
 export const MENU_OVERRIDES_COLLECTION = 'config';
 export const MENU_OVERRIDES_DOC = 'menuOverrides';
@@ -74,85 +75,10 @@ export interface MenuConfigState {
 
 /**
  * Canonical item-id -> name & default price catalog for server-side override
- * validation. Guarded by test/site/price-parity.test.mjs against app/src/data/menu.ts.
+ * validation. Generated from app/src/data/menu.ts via `npm run sync:menu` and
+ * guarded by test/site/price-parity.test.mjs.
  */
-export const MENU_ITEM_CATALOG: Record<string, MenuCatalogEntry> = {
-  sm1: { name: 'S1 – Hungarian Sausage', price: 99 },
-  sm2: { name: 'S2 – Pork Tocino', price: 99 },
-  sm3: { name: 'S3 – Shawarma Rice', price: 99 },
-  sm4: { name: 'S4 – Jumbo Hotdog', price: 99 },
-  sm5: { name: 'S5 – Korean Spam Musubi', price: 99 },
-  sm_sisig: { name: "Luna's Pork Sisig", price: 99 },
-  cp_korean_bbq: { name: 'Korean Barbeque Poppers', price: 99 },
-  cp_korean_yangnyeom: { name: 'Korean Yangnyeom Poppers', price: 99 },
-  cp_lemon_glaze: { name: 'Lemon Glaze Poppers', price: 99 },
-  cp_teriyaki_gloss: { name: 'Teriyaki Gloss Poppers', price: 99 },
-  cp_creamy_cheese: { name: 'Creamy Cheese Poppers', price: 99 },
-  cp_mango_habanero: { name: 'Mango Habanero Poppers', price: 99 },
-  s1: { name: 'Shawarma Wrap', variantPrices: { 'Buy 1 Take 1': 99, Solo: 60 } },
-  s2: { name: 'Shawarma All Meat', price: 80 },
-  s4: { name: 'Shawarma Burger', price: 95 },
-  s5: { name: 'Shawarma Fries', price: 99 },
-  s6: { name: 'Shawarma Nachos', price: 99 },
-  s7: { name: 'Shawarma Quesadilla', price: 99 },
-  s8: { name: 'Nachos & Fries Overload', variantPrices: { 'Buddy (1–2 pax)': 99, 'Barkada (3–5 pax)': 150 } },
-  fd1: { name: 'D1 – Fries + Drink', price: 55 },
-  fd2: { name: 'D2 – Fries + Hotdog + Drink', price: 65 },
-  fd3: { name: 'D3 – Fries + Hotdog + Cheesestick + Drink', price: 75 },
-  fd4: { name: 'D4 – Fries + Hotdog + Cheesestick + Fried Siomai + Drink', price: 89 },
-  f4: { name: 'Buy 1 Take 1 French Fries', price: 50 },
-  f3: { name: 'Large Fries', price: 75 },
-  f5: { name: 'Bucket Fries', price: 99 },
-  f2: { name: 'Terra Fries', price: 150 },
-  c1: { name: 'Combo 1 – Burger + Fries', price: 60 },
-  c2: { name: 'Combo 2 – Shawarma Wrap + Fries', price: 99 },
-  sc1: { name: 'Super Combo 1 – Burger + Fries + Drink', price: 99 },
-  sc2: { name: 'Super Combo 2 – Shawarma Wrap + Fries + Drink', price: 128 },
-  c3: { name: 'Couple Snack Combo', price: 169 },
-  c4_wrap_burger: { name: 'Combo 4 – Shawarma Wrap + Burger + Fries', price: 139 },
-  s10: { name: 'Combo 6 – Shawarma Wrap + Shawarma Burger + Drink', price: 150 },
-  c4: { name: 'Combo Promo - Halo Halo + Fries + Shawarma Wrap', price: 149 },
-  e1: { name: 'Quesadilla', price: 75 },
-  e3: { name: 'Mango Graham Ice Cream', price: 65 },
-  e4: { name: 'Luna Leche Flan', price: 20 },
-  e5: { name: 'Ube Halo Ice Cream', price: 65 },
-  e6: { name: 'Choco Oreo Ice Cream', price: 65 },
-  e7: { name: 'Vanilla Cheese Ice Cream', price: 65 },
-  c_taro: { name: 'Purple Taro', price: 39 },
-  c_cnc: { name: 'Cookies N Cream', price: 39 },
-  c_dark: { name: 'Dark Chocolate', price: 39 },
-  c_forest: { name: 'Black Forest', price: 39 },
-  c_flan: { name: 'Leche Flan', price: 39 },
-  c_straw: { name: 'Strawberry', price: 39 },
-  c_rocky: { name: 'Rocky Road', price: 39 },
-  c_kisses: { name: 'Choco Kisses', price: 39 },
-  c_3for100: { name: '3 for ₱100 Coolers', price: 100 },
-  ls1: { name: 'Classic Lemonade', price: 49 },
-  ls5: { name: 'Blue Lemonade', price: 49 },
-  ls3: { name: 'Lemon Strawberry', price: 49 },
-  ls4: { name: 'Lemon Cucumber', price: 49 },
-  oc1: { name: 'Cookies & Cream Overload', price: 65 },
-  oc2: { name: 'Chocolate Oreo', price: 65 },
-  oc3: { name: 'Strawberry Oreo', price: 65 },
-  oc4: { name: 'Milo Oreo Float', price: 65 },
-  mc1: { name: 'Milo Dinosaur', price: 65 },
-  mc2: { name: 'Milo Float', price: 65 },
-  mc3: { name: 'Milo Crunch', price: 65 },
-  mc4: { name: 'Milo Oreo', price: 65 },
-  cf_coke: { name: 'Coke Float', price: 49 },
-  cf_chuckie: { name: 'Chuckie Float', price: 65 },
-  cf_milo: { name: 'Cream Milo Float', price: 65 },
-  cf_cnc: { name: 'Cookies and Cream Float', price: 65 },
-  cf_latte: { name: 'Cafe Latte', price: 49 },
-  cf_macchiato: { name: 'Caramel Macchiato', price: 49 },
-  cf_cappuccino: { name: 'Ice Cappuccino', price: 49 },
-  cf_choc_coffee: { name: 'Chocolate Coffee', price: 49 },
-  b1: { name: 'Burger Patty', price: 55 },
-  b2: { name: 'Ham & Cheese', price: 55 },
-  b3: { name: 'Cheese Burger', price: 65 },
-  b4: { name: 'Burger with Egg', price: 85 },
-  b5: { name: 'Cheese & Egg Burger', price: 95 },
-};
+export const MENU_ITEM_CATALOG: Record<string, MenuCatalogEntry> = GENERATED_MENU_CATALOG;
 
 function isValidPrice(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_MENU_PRICE;
