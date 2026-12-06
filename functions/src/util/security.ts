@@ -209,15 +209,10 @@ export function clientIpFromRequest(
   return '';
 }
 
-/**
- * Firestore-backed fixed-window rate limiter for public callables/webhooks and
- * global failure budgets. Throws resource-exhausted when maxRequests is exceeded.
- */
-export async function enforceFixedWindowRateLimit(
+async function updateFixedWindow(
   key: string,
-  maxRequests: number,
   windowMs: number,
-  message = 'Too many requests. Please try again shortly.',
+  limit?: { max: number; message: string; mergeReset?: boolean },
 ): Promise<void> {
   const db = getFirestore();
   const ref = db.collection('rate_limits').doc(hashToken(key));
@@ -228,10 +223,11 @@ export async function enforceFixedWindowRateLimit(
     const d = snap.exists ? snap.data()! : null;
     const windowStart = typeof d?.windowStart === 'number' ? d.windowStart : 0;
     const count = typeof d?.count === 'number' ? d.count : 0;
-    if (d && now - windowStart < windowMs) {
-      if (count >= maxRequests) {
-        throw new HttpsError('resource-exhausted', message);
-      }
+    const inWindow = Boolean(d && now - windowStart < windowMs);
+    if (inWindow && limit && count >= limit.max) {
+      throw new HttpsError('resource-exhausted', limit.message);
+    }
+    if (inWindow) {
       tx.set(ref, {
         count: count + 1,
         updatedAt: FieldValue.serverTimestamp(),
@@ -239,13 +235,28 @@ export async function enforceFixedWindowRateLimit(
       }, { merge: true });
       return;
     }
-    tx.set(ref, {
+    const resetDoc = {
       count: 1,
       windowStart: now,
       updatedAt: FieldValue.serverTimestamp(),
       expireAt: Timestamp.fromMillis(now + ttlMs),
-    });
+    };
+    if (limit?.mergeReset) tx.set(ref, resetDoc, { merge: true });
+    else tx.set(ref, resetDoc);
   });
+}
+
+/**
+ * Firestore-backed fixed-window rate limiter for public callables/webhooks and
+ * global failure budgets. Throws resource-exhausted when maxRequests is exceeded.
+ */
+export async function enforceFixedWindowRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  message = 'Too many requests. Please try again shortly.',
+): Promise<void> {
+  await updateFixedWindow(key, windowMs, { max: maxRequests, message });
 }
 
 /** Checks a fixed-window failure counter without incrementing it. */
@@ -269,30 +280,7 @@ export async function checkWindowBudget(
 
 /** Records one failure into a fixed-window budget. */
 export async function recordWindowFailure(key: string, windowMs: number): Promise<void> {
-  const db = getFirestore();
-  const ref = db.collection('rate_limits').doc(hashToken(key));
-  const now = Date.now();
-  const ttlMs = Math.max(windowMs * 2, MIN_RATE_LIMIT_TTL_MS);
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const d = snap.exists ? snap.data()! : null;
-    const windowStart = typeof d?.windowStart === 'number' ? d.windowStart : 0;
-    const count = typeof d?.count === 'number' ? d.count : 0;
-    if (d && now - windowStart < windowMs) {
-      tx.set(ref, {
-        count: count + 1,
-        updatedAt: FieldValue.serverTimestamp(),
-        expireAt: Timestamp.fromMillis(windowStart + ttlMs),
-      }, { merge: true });
-      return;
-    }
-    tx.set(ref, {
-      count: 1,
-      windowStart: now,
-      updatedAt: FieldValue.serverTimestamp(),
-      expireAt: Timestamp.fromMillis(now + ttlMs),
-    });
-  });
+  await updateFixedWindow(key, windowMs);
 }
 
 /**
@@ -306,26 +294,7 @@ export async function checkAndRecordWindowFailure(
   windowMs: number,
   message = 'Too many attempts. Please try again later.',
 ): Promise<void> {
-  const db = getFirestore();
-  const ref = db.collection('rate_limits').doc(hashToken(key));
-  const now = Date.now();
-  const ttlMs = Math.max(windowMs * 2, MIN_RATE_LIMIT_TTL_MS);
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const d = snap.exists ? snap.data()! : null;
-    const windowStart = typeof d?.windowStart === 'number' ? d.windowStart : 0;
-    const count = typeof d?.count === 'number' ? d.count : 0;
-    if (d && now - windowStart < windowMs && count >= maxFailures) {
-      throw new HttpsError('resource-exhausted', message);
-    }
-    const inWindow = Boolean(d && now - windowStart < windowMs);
-    tx.set(ref, {
-      count: inWindow ? count + 1 : 1,
-      windowStart: inWindow ? windowStart : now,
-      updatedAt: FieldValue.serverTimestamp(),
-      expireAt: Timestamp.fromMillis((inWindow ? windowStart : now) + ttlMs),
-    }, { merge: true });
-  });
+  await updateFixedWindow(key, windowMs, { max: maxFailures, message, mergeReset: true });
 }
 
 // ─── Password hashing: scrypt with per-user salt (#10) ───
@@ -342,34 +311,33 @@ export async function hashPasswordAsync(password: string): Promise<string> {
   return `scrypt$${salt}$${derived.toString('hex')}`;
 }
 
-/** Verifies scrypt hashes; also accepts legacy unsalted sha256 for migration. */
-export function verifyPassword(password: string, stored: string): 'ok' | 'ok-legacy' | 'bad' {
-  if (stored.startsWith('scrypt$')) {
-    const [, salt, hash] = stored.split('$');
-    if (!salt || !hash || hash.length !== 64 || !/^[0-9a-f]{64}$/i.test(hash)) return 'bad';
-    const calcBuf = crypto.scryptSync(password, salt, 32);
-    const hashBuf = Buffer.from(hash, 'hex');
-    if (calcBuf.length !== hashBuf.length) return 'bad';
-    return crypto.timingSafeEqual(calcBuf, hashBuf) ? 'ok' : 'bad';
-  }
-  // Legacy sha256 — caller should re-hash with scrypt on success.
+function parseScryptHash(stored: string): { salt: string; hashBuf: Buffer } | null {
+  const [, salt, hash] = stored.split('$');
+  if (!salt || !hash || hash.length !== 64 || !/^[0-9a-f]{64}$/i.test(hash)) return null;
+  return { salt, hashBuf: Buffer.from(hash, 'hex') };
+}
+
+function compareScrypt(calcBuf: Buffer, hashBuf: Buffer): 'ok' | 'bad' {
+  return calcBuf.length === hashBuf.length && crypto.timingSafeEqual(calcBuf, hashBuf) ? 'ok' : 'bad';
+}
+
+function verifyLegacySha256(password: string, stored: string): 'ok-legacy' | 'bad' {
   const legacyBuf = Buffer.from(crypto.createHash('sha256').update(password).digest('hex'), 'utf8');
   const storedBuf = Buffer.from(stored, 'utf8');
-  if (legacyBuf.length !== storedBuf.length) return 'bad';
-  return crypto.timingSafeEqual(legacyBuf, storedBuf) ? 'ok-legacy' : 'bad';
+  return legacyBuf.length === storedBuf.length && crypto.timingSafeEqual(legacyBuf, storedBuf) ? 'ok-legacy' : 'bad';
+}
+
+/** Verifies scrypt hashes; also accepts legacy unsalted sha256 for migration. */
+export function verifyPassword(password: string, stored: string): 'ok' | 'ok-legacy' | 'bad' {
+  if (!stored.startsWith('scrypt$')) return verifyLegacySha256(password, stored);
+  const parsed = parseScryptHash(stored);
+  if (!parsed) return 'bad';
+  return compareScrypt(crypto.scryptSync(password, parsed.salt, 32), parsed.hashBuf);
 }
 
 export async function verifyPasswordAsync(password: string, stored: string): Promise<'ok' | 'ok-legacy' | 'bad'> {
-  if (stored.startsWith('scrypt$')) {
-    const [, salt, hash] = stored.split('$');
-    if (!salt || !hash || hash.length !== 64 || !/^[0-9a-f]{64}$/i.test(hash)) return 'bad';
-    const calcBuf = (await scryptAsync(password, salt, 32)) as Buffer;
-    const hashBuf = Buffer.from(hash, 'hex');
-    if (calcBuf.length !== hashBuf.length) return 'bad';
-    return crypto.timingSafeEqual(calcBuf, hashBuf) ? 'ok' : 'bad';
-  }
-  const legacyBuf = Buffer.from(crypto.createHash('sha256').update(password).digest('hex'), 'utf8');
-  const storedBuf = Buffer.from(stored, 'utf8');
-  if (legacyBuf.length !== storedBuf.length) return 'bad';
-  return crypto.timingSafeEqual(legacyBuf, storedBuf) ? 'ok-legacy' : 'bad';
+  if (!stored.startsWith('scrypt$')) return verifyLegacySha256(password, stored);
+  const parsed = parseScryptHash(stored);
+  if (!parsed) return 'bad';
+  return compareScrypt((await scryptAsync(password, parsed.salt, 32)) as Buffer, parsed.hashBuf);
 }

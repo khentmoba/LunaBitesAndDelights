@@ -155,11 +155,6 @@ export function parseFirestoreOverridesDoc(doc: unknown): MenuOverridesMap {
 const MENU_CONFIG_CACHE_TTL_MS = 60_000;
 let menuConfigCache: { endpoint: string; data: MenuConfigData; expiresAt: number } | null = null;
 
-/** Clears the in-memory menu config cache (used after mutations or in tests). */
-export function clearMenuConfigCache(): void {
-  menuConfigCache = null;
-}
-
 export interface FetchMenuConfigOptions {
   /** Throw on network or non-404 HTTP errors instead of returning empty config. */
   throwOnError?: boolean;
@@ -200,14 +195,6 @@ export async function fetchMenuConfig(
     if (opts.throwOnError) throw err;
     return { items: {}, customItems: {} };
   }
-}
-
-/** Fetches live menu overrides via Firestore REST API; falls back to `{}` on 404/offline. */
-export async function fetchMenuOverrides(
-  fetchImpl: typeof fetch = fetch,
-  endpoint = menuOverridesEndpoint(),
-): Promise<MenuOverridesMap> {
-  return (await fetchMenuConfig(fetchImpl, endpoint)).items;
 }
 
 /** Converts a CustomMenuItem into a kiosk MenuItem. */

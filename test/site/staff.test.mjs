@@ -1365,7 +1365,6 @@ async function mountKdsForTest(stub) {
   dom.window.matchMedia = fakeMatchMedia;
 
   globalThis.__kdsFeedStubs = stub;
-  const { registerHooks } = await import('node:module');
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === '../kiosk/firebase.ts') return { url: 'stub://kds-feed-firebase', shortCircuit: true };
@@ -1645,7 +1644,6 @@ test('dashboard renders loaded orders when analytics fails transiently', async (
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/dashboard',
   });
-  const { registerHooks } = await import('node:module');
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
   const prevAdd = globalThis.addEventListener;
@@ -1737,7 +1735,6 @@ test('watchStaff recovers a deferred offline session automatically when online f
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/kds',
   });
-  const { registerHooks } = await import('node:module');
   const prevWindow = globalThis.window;
   globalThis.window = dom.window;
 
@@ -2461,7 +2458,6 @@ test('a Telegram summary started on one screen stops showing Sending on the next
     go: () => {},
     snack: () => {},
   };
-  const { registerHooks } = await import('node:module');
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (context.parentURL?.includes('app/src/staff/nav.ts')) {
@@ -2534,7 +2530,6 @@ test('a changed staff identity tears the screen down and drops the previous payl
     current: () => anna,
     watch(fn) { emit = fn; return () => {}; },
   };
-  const { registerHooks } = await import('node:module');
   const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {

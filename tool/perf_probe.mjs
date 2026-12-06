@@ -365,7 +365,7 @@ try {
     }
   }
 
-  const samplePaths = ['/', '/menu/', '/styles.css', '/app.js', '/img/luna-logo-640.webp', '/fonts/bricolage.woff2', '/kiosk/main.dart.js'];
+  const samplePaths = ['/', '/menu/', '/styles.css', '/app.js', '/img/luna-logo-640.webp', '/fonts/bricolage.woff2'];
   const result = {
     label, capturedAt: new Date().toISOString(),
     cacheControl: Object.fromEntries(samplePaths.map((p) => [

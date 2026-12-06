@@ -1,7 +1,7 @@
 // The fee sheet staff use in both places a fee can be added: the kitchen
 // board's order card and the POS walk-in checkout. It edits a working copy of
 // the fee list and hands it back; saving is the caller's job.
-import { esc } from './dom.ts';
+import { esc, icon } from './dom.ts';
 import {
   FEE_PRESETS,
   MAX_FEE_LABEL,
@@ -14,7 +14,6 @@ import {
   sanitizeFeeAmountInput,
   type OrderFee,
 } from './fees.ts';
-import { glyph } from './icons.ts';
 
 export interface FeeSheetOptions {
   fees: readonly OrderFee[];
@@ -25,8 +24,6 @@ export interface FeeSheetOptions {
   /** Verb on the primary button. */
   saveLabel?: string;
 }
-
-const icon = (name: Parameters<typeof glyph>[0]): string => `<span class="icon" aria-hidden="true">${glyph(name)}</span>`;
 
 const rowHtml = (fee: OrderFee, i: number): string => `<li class="feesheet__row">
   <span class="feesheet__rowname">${esc(fee.label)}</span>

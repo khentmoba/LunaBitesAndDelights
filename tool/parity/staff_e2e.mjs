@@ -8,14 +8,13 @@
 //   npm run build --prefix functions
 //   cd functions && npx firebase-tools emulators:exec --project demo-lunaexpress \
 //     --only auth,firestore,functions "node ../tool/parity/staff_e2e.mjs --out=../docs/evidence"
-import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { readFileSync, writeFileSync, statSync, existsSync, rmSync, mkdtempSync } from 'node:fs';
-import { dirname, join, extname, normalize, resolve } from 'node:path';
+import { writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './emulator_ports.mjs';
+import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -24,7 +23,7 @@ const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
 
-const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, ...v] = a.split('='); return [k.replace(/^--/, ''), v.join('=') || true]; }));
+const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
 const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -46,29 +45,7 @@ await db.doc(`orders/${ORDER_ID}`).set({
 });
 for (let i = 0; i < 100 && !(await db.doc(`kds_orders/${ORDER_ID}`).get()).exists; i++) await sleep(100);
 
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
-const server = createServer((req, res) => {
-  const p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^[\\/]+/, '');
-  let file = join(siteDir, p);
-  if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
-  if (!existsSync(file) && existsSync(`${file}.html`)) file = `${file}.html`;
-  if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
-  const ext = extname(file);
-  res.writeHead(200, { 'Content-Type': TYPES[ext] ?? 'application/octet-stream' });
-  const body = readFileSync(file);
-  res.end(REWRITTEN_TYPES.has(ext) ? rewriteEmulatorPorts(body.toString('utf8')) : body);
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const port = server.address().port;
-
-async function cdp(wsUrl) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  let id = 0; const pending = new Map();
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { const { r, j } = pending.get(m.id); pending.delete(m.id); m.error ? j(new Error(JSON.stringify(m.error))) : r(m.result); } };
-  const send = (method, params = {}) => new Promise((r, j) => { const n = ++id; pending.set(n, { r, j }); ws.send(JSON.stringify({ id: n, method, params })); });
-  return { ws, send };
-}
+const { server, port } = await startEmulatorSiteServer(siteDir);
 
 const profileDir = mkdtempSync(join(tmpdir(), 'luna-staff-e2e-'));
 const debugPort = 9300 + Math.floor(Math.random() * 500);

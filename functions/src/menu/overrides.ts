@@ -436,11 +436,6 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
   return value;
 }
 
-/** Loads current live menu overrides directly from Firestore (`config/menuOverrides`). */
-export async function loadMenuOverrides(db = getFirestore()): Promise<MenuOverridesMap> {
-  return (await loadMenuConfig(db)).items;
-}
-
 /** Staff/admin callable to toggle out-of-stock or update live item/variant prices. */
 export const updateMenuOverride = onCall(async (request) => {
   const updatedBy = requireStaff(request);
