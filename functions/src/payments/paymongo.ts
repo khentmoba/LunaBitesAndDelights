@@ -2,7 +2,6 @@ import { getFirestore, DocumentReference } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
-import { escapeMd } from '../telegram_api';
 import { ALNUM_DOC_ID } from '../util/security';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from '../orders/kds';
 import { matchesIdempotentOrderDocId } from '../orders/idempotency';
@@ -241,25 +240,6 @@ export function hasPaidPaymentForAmount(
   const expectedCentavos = Math.round(expectedAmountPhp * 100);
   const paidCentavos = paidPaymentAmountCentavos(payments);
   return paidCentavos !== null && paidCentavos === expectedCentavos;
-}
-
-/** Formats the Telegram MarkdownV2 payment confirmation (or refund-review) alert. */
-export function formatPaymentConfirmedMessage(
-  data: Record<string, any>,
-  fallbackOrderLabel: string,
-  paidAtPht: string,
-): string {
-  const wasCancelled = data.status === 'Cancelled';
-  return [
-    wasCancelled ? `⚠️ *PAYMENT RECEIVED FOR CANCELLED ORDER*` : `✅ *PAYMENT CONFIRMED*`,
-    `📄 *Order:* ${escapeMd(String(data.orderId || fallbackOrderLabel))}`,
-    `👤 *Customer:* ${escapeMd(String(data.customerName || ''))}`,
-    `💰 *Amount:* \u20B1${escapeMd(String(data.totalAmount || 0))}`,
-    `💳 *Payment:* GCash via PayMongo`,
-    `📦 *Type:* ${escapeMd(String(data.type || ''))}`,
-    `🕐 *Paid at:* ${escapeMd(paidAtPht)}`,
-    ...(wasCancelled ? [`🚨 *Action needed:* Order was already Cancelled — do not prepare; review for refund\\.`] : []),
-  ].join('\n');
 }
 
 export const PAYMENT_EXCEPTIONS_COLLECTION = 'paymentExceptions';

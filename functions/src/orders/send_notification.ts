@@ -7,12 +7,12 @@ import { logger } from 'firebase-functions';
 import { ALNUM_DOC_ID, cleanStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import { finiteNumber } from '../util';
 import { isOrderVisibleInKds } from './kds';
-import { formatPaymentConfirmedMessage } from '../payments/paymongo';
 import { matchesIdempotentOrderDocId } from './idempotency';
 import {
   fetchMapImage,
   formatDeliverySummaryCaption,
   formatOrderNotification,
+  formatPaymentConfirmedMessage,
   getGoogleMapsNavigationUrl,
   getGoogleStaticMapUrl,
   getMapTilerStaticMapUrl,
@@ -175,21 +175,70 @@ export const TELEGRAM_CLAIM_TTL_MS = 60_000;
 
 export type ClaimStatus = 'claimed' | 'already-sent' | 'in-flight' | 'missing' | 'failed-permanent';
 
-/** Evaluates whether a notification can be claimed, was already sent, permanently failed, or is actively in-flight within TTL. */
-export function evaluateNotificationClaim(
+export const ORDER_NOTIFICATIONS_COLLECTION = 'order_notifications';
+
+interface NotificationKindSpec {
+  kind: 'order' | 'payment';
+  label: string;
+  sentField: string;
+  statusField: string;
+  claimedAtField: string;
+  deliveredField: string;
+  sentAtField: string;
+  lastErrorField: string;
+  reconcileAttemptsField: string;
+  trackAttempts: boolean;
+}
+
+const ORDER_NOTIFICATION_KIND: NotificationKindSpec = {
+  kind: 'order',
+  label: 'Telegram',
+  sentField: 'telegramSent',
+  statusField: 'telegramStatus',
+  claimedAtField: 'telegramClaimedAt',
+  deliveredField: 'deliveredChatIds',
+  sentAtField: 'sentAt',
+  lastErrorField: 'lastError',
+  reconcileAttemptsField: 'reconcileAttempts',
+  trackAttempts: true,
+};
+
+const PAYMENT_NOTIFICATION_KIND: NotificationKindSpec = {
+  kind: 'payment',
+  label: 'payment',
+  sentField: 'paymentNotifSent',
+  statusField: 'paymentNotifStatus',
+  claimedAtField: 'paymentNotifClaimedAt',
+  deliveredField: 'paymentDeliveredChatIds',
+  sentAtField: 'paymentNotifSentAt',
+  lastErrorField: 'paymentLastError',
+  reconcileAttemptsField: 'paymentReconcileAttempts',
+  trackAttempts: false,
+};
+
+function evaluateClaimForKind(
+  spec: NotificationKindSpec,
   current: Record<string, any> | undefined,
   nowMs = Date.now(),
 ): ClaimStatus {
   if (!current) return 'missing';
-  if (current.telegramSent === true) return 'already-sent';
-  if (current.telegramStatus === 'failed_permanent') return 'failed-permanent';
-  if (current.telegramStatus === 'sending') {
-    const claimedAt = current.telegramClaimedAt;
+  if (current[spec.sentField] === true) return 'already-sent';
+  if (current[spec.statusField] === 'failed_permanent') return 'failed-permanent';
+  if (current[spec.statusField] === 'sending') {
+    const claimedAt = current[spec.claimedAtField];
     if (typeof claimedAt === 'number' && Number.isFinite(claimedAt) && nowMs - claimedAt < TELEGRAM_CLAIM_TTL_MS) {
       return 'in-flight';
     }
   }
   return 'claimed';
+}
+
+/** Evaluates whether a notification can be claimed, was already sent, permanently failed, or is actively in-flight within TTL. */
+export function evaluateNotificationClaim(
+  current: Record<string, any> | undefined,
+  nowMs = Date.now(),
+): ClaimStatus {
+  return evaluateClaimForKind(ORDER_NOTIFICATION_KIND, current, nowMs);
 }
 
 /** Returns true if a notification can be claimed (not sent, not permanently failed, and not actively claimed within TTL). */
@@ -213,163 +262,79 @@ export function evaluatePaymentNotificationClaim(
   current: Record<string, any> | undefined,
   nowMs = Date.now(),
 ): ClaimStatus {
-  if (!current) return 'missing';
-  if (current.paymentNotifSent === true) return 'already-sent';
-  if (current.paymentNotifStatus === 'failed_permanent') return 'failed-permanent';
-  if (current.paymentNotifStatus === 'sending') {
-    const claimedAt = current.paymentNotifClaimedAt;
-    if (typeof claimedAt === 'number' && Number.isFinite(claimedAt) && nowMs - claimedAt < TELEGRAM_CLAIM_TTL_MS) {
-      return 'in-flight';
-    }
-  }
-  return 'claimed';
+  return evaluateClaimForKind(PAYMENT_NOTIFICATION_KIND, current, nowMs);
 }
 
-export const ORDER_NOTIFICATIONS_COLLECTION = 'order_notifications';
+export const RECONCILE_LOOKBACK_MS = 6 * 60 * 60 * 1000;
+export const RECONCILE_MIN_AGE_MS = 30_000;
+export const RECONCILE_MAX_ATTEMPTS = 72;
+const SETTLED_CACHE_MAX_ENTRIES = 500;
 
-/**
- * Atomically claims and sends the Telegram payment confirmation (or cancelled-order
- * refund-review) alert for an order, deduplicated in `order_notifications/{orderDocId}`.
- * Tracks `paymentDeliveredChatIds` across retries and separates Telegram delivery from
- * Firestore completion persistence so transient DB errors never trigger duplicate alerts.
- */
-export async function notifyPaymentConfirmedOnce(
+const settledNotifsByDb = new WeakMap<object, Map<string, number>>();
+
+function settledKey(spec: NotificationKindSpec, id: string): string {
+  return `${spec.kind}:${id}`;
+}
+
+function settledCacheFor(db: object): Map<string, number> {
+  let cache = settledNotifsByDb.get(db);
+  if (!cache) {
+    cache = new Map<string, number>();
+    settledNotifsByDb.set(db, cache);
+  }
+  return cache;
+}
+
+function isSettledCached(spec: NotificationKindSpec, db: object, id: string, nowMs: number): boolean {
+  const cache = settledNotifsByDb.get(db);
+  if (!cache) return false;
+  const key = settledKey(spec, id);
+  const expiresAt = cache.get(key);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= nowMs) {
+    cache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markSettled(spec: NotificationKindSpec, db: object, id: string, nowMs: number): void {
+  const cache = settledCacheFor(db);
+  cache.set(settledKey(spec, id), nowMs + RECONCILE_LOOKBACK_MS);
+  if (cache.size <= SETTLED_CACHE_MAX_ENTRIES) return;
+  for (const [k, exp] of cache) {
+    if (exp <= nowMs || cache.size > SETTLED_CACHE_MAX_ENTRIES) cache.delete(k);
+    if (cache.size <= SETTLED_CACHE_MAX_ENTRIES) break;
+  }
+}
+
+function normalizeChatIds(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+}
+
+async function deliverNotificationOnce(
+  spec: NotificationKindSpec,
   orderDocId: string,
-  orderData: Record<string, any>,
-  opts: { db?: Firestore; persistBackoffMs?: number[]; source?: 'trigger' | 'reconciler' } = {},
-): Promise<{ sent: boolean; alreadySent: boolean; inFlight?: boolean; permanentFailure?: boolean }> {
-  const db = opts.db ?? getFirestore();
-  const notifRef = db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(orderDocId);
-  const nowMs = Date.now();
-  const expireAt = Timestamp.fromMillis(nowMs + ORDER_NOTIF_TTL_MS);
-
-  const { status: claimStatus, deliveredChatIds } = await db.runTransaction<{
-    status: ClaimStatus;
+  send: (ctx: {
+    notifRef: FirebaseFirestore.DocumentReference;
     deliveredChatIds: string[];
-  }>(async (tx) => {
-    const snap = await tx.get(notifRef);
-    const existing = snap.exists ? snap.data() : {};
-    const status = evaluatePaymentNotificationClaim(existing, nowMs);
-    const prevDelivered = Array.isArray(existing?.paymentDeliveredChatIds)
-      ? existing.paymentDeliveredChatIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
-      : [];
-    if (status === 'claimed') {
-      const claimWrite: Record<string, unknown> = {
-        paymentNotifStatus: 'sending',
-        paymentNotifClaimedAt: nowMs,
-        expireAt,
-      };
-      if (opts.source === 'reconciler') {
-        const prevReconcileAttempts = typeof existing?.paymentReconcileAttempts === 'number' &&
-          Number.isFinite(existing.paymentReconcileAttempts)
-          ? existing.paymentReconcileAttempts
-          : 0;
-        claimWrite.paymentReconcileAttempts = prevReconcileAttempts + 1;
-      }
-      tx.set(notifRef, claimWrite, { merge: true });
-    }
-    return { status, deliveredChatIds: prevDelivered };
-  });
-
-  if (claimStatus === 'in-flight') {
-    return { sent: false, alreadySent: false, inFlight: true };
-  }
-  if (claimStatus === 'failed-permanent') {
-    return { sent: false, alreadySent: false, inFlight: false, permanentFailure: true };
-  }
-  if (claimStatus !== 'claimed') {
-    return { sent: false, alreadySent: true, inFlight: false };
-  }
-
-  const paidDate = typeof orderData.paidAt === 'string' && !Number.isNaN(Date.parse(orderData.paidAt))
-    ? new Date(orderData.paidAt)
-    : new Date();
-  const paidAtPht = paidDate.toLocaleString('en-PH', { timeZone: 'Asia/Manila' });
-  const message = formatPaymentConfirmedMessage(orderData, orderDocId, paidAtPht);
-
-  let newlyDelivered: string[];
-  try {
-    const res = await sendToAll(message, { skipChatIds: deliveredChatIds });
-    newlyDelivered = res.deliveredChatIds;
-  } catch (error: any) {
-    const partialDelivered = Array.isArray(error?.deliveredChatIds)
-      ? error.deliveredChatIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
-      : [];
-    const mergedDelivered = Array.from(new Set([...deliveredChatIds, ...partialDelivered]));
-    const permanent = isPermanentTelegramError(error);
-    await notifRef.set(
-      {
-        paymentNotifSent: false,
-        paymentNotifStatus: permanent ? 'failed_permanent' : 'failed',
-        paymentDeliveredChatIds: mergedDelivered,
-        paymentLastError: String(error?.message || 'unknown').slice(0, 500),
-      },
-      { merge: true },
-    ).catch((e) => {
-      logger.warn(`Could not record failed payment notification status for ${orderDocId}`, e);
-    });
-    logger.error(`Error sending Telegram payment notification for ${orderDocId}`, error);
-    throw error;
-  }
-
-  const allDelivered = Array.from(new Set([...deliveredChatIds, ...newlyDelivered]));
-  const sentPayload = {
-    paymentNotifSent: true,
-    paymentNotifStatus: 'sent',
-    paymentDeliveredChatIds: allDelivered,
-    paymentNotifSentAt: Timestamp.now(),
-    paymentLastError: null,
-  };
-  const persistBackoffMs = opts.persistBackoffMs ?? [0, 250, 500, 1000];
-  let lastPersistErr: unknown = null;
-  for (let attempt = 0; attempt < persistBackoffMs.length; attempt++) {
-    if (persistBackoffMs[attempt] > 0) {
-      await new Promise((resolve) => setTimeout(resolve, persistBackoffMs[attempt]));
-    }
-    try {
-      await notifRef.set(sentPayload, { merge: true });
-      lastPersistErr = null;
-      break;
-    } catch (err) {
-      lastPersistErr = err;
-    }
-  }
-  if (lastPersistErr !== null) {
-    logger.error(
-      `Telegram payment notification sent for ${orderDocId} but failed to persist sent state after ${persistBackoffMs.length} attempts`,
-      { error: lastPersistErr },
-    );
-    await notifRef.set({ paymentDeliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
-      logger.warn(`Could not record delivered payment chats for ${orderDocId}`, e);
-    });
-  } else {
-    markSettled(settledPaymentNotifsByDb, db, orderDocId, nowMs);
-  }
-  return { sent: true, alreadySent: false };
-}
-
-/**
- * Atomically claims Telegram notification delivery for an order in a separate
- * `order_notifications/{orderDocId}` collection so concurrent trigger + callable
- * invocations never double-send and claiming does not re-trigger `onOrderWritten`.
- * Persists `deliveredChatIds` across retries so partial multi-chat failures only
- * retry the undelivered chats without spamming chats that already received the order.
- */
-export async function notifyOrderOnce(
-  orderDocId: string,
-  orderData: Record<string, any>,
-  timeStrOverride = '',
-  opts: { forceRetry?: boolean; source?: 'trigger' | 'callable' | 'reconciler'; db?: Firestore; persistBackoffMs?: number[] } = {},
+    photoSent: boolean;
+  }) => Promise<string[]>,
+  opts: {
+    forceRetry?: boolean;
+    source?: 'trigger' | 'callable' | 'reconciler';
+    db?: Firestore;
+    persistBackoffMs?: number[];
+    logLabel?: string;
+  } = {},
 ): Promise<{ sent: boolean; alreadySent: boolean; inFlight?: boolean; permanentFailure?: boolean }> {
-  if (orderData.telegramSent === true) {
-    return { sent: false, alreadySent: true, inFlight: false };
-  }
-
   const db = opts.db ?? getFirestore();
   const notifRef = db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(orderDocId);
-
   const nowMs = Date.now();
   const expireAt = Timestamp.fromMillis(nowMs + ORDER_NOTIF_TTL_MS);
+
   const { status: claimStatus, photoSent, deliveredChatIds } = await db.runTransaction<{
     status: ClaimStatus;
     photoSent: boolean;
@@ -377,29 +342,30 @@ export async function notifyOrderOnce(
   }>(async (tx) => {
     const snap = await tx.get(notifRef);
     const existing = snap.exists ? snap.data() : {};
-    let status = evaluateNotificationClaim(existing, nowMs);
+    let status = evaluateClaimForKind(spec, existing, nowMs);
     if (status === 'failed-permanent' && opts.forceRetry) {
       status = 'claimed';
     }
-    const prevAttempts = typeof existing?.attempts === 'number' && Number.isFinite(existing.attempts)
-      ? existing.attempts
-      : 0;
-    const prevReconcileAttempts = typeof existing?.reconcileAttempts === 'number' && Number.isFinite(existing.reconcileAttempts)
-      ? existing.reconcileAttempts
-      : 0;
-    const prevDelivered = Array.isArray(existing?.deliveredChatIds)
-      ? existing.deliveredChatIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
-      : [];
+    const prevDelivered = normalizeChatIds(existing?.[spec.deliveredField]);
     if (status === 'claimed') {
       const claimWrite: Record<string, unknown> = {
-        telegramStatus: 'sending',
-        telegramClaimedAt: nowMs,
-        lastAttemptAt: nowMs,
-        attempts: prevAttempts + 1,
+        [spec.statusField]: 'sending',
+        [spec.claimedAtField]: nowMs,
         expireAt,
       };
+      if (spec.trackAttempts) {
+        const prevAttempts = typeof existing?.attempts === 'number' && Number.isFinite(existing.attempts)
+          ? existing.attempts
+          : 0;
+        claimWrite.lastAttemptAt = nowMs;
+        claimWrite.attempts = prevAttempts + 1;
+      }
       if (opts.source === 'reconciler') {
-        claimWrite.reconcileAttempts = prevReconcileAttempts + 1;
+        const prevReconcile = typeof existing?.[spec.reconcileAttemptsField] === 'number' &&
+          Number.isFinite(existing[spec.reconcileAttemptsField])
+          ? existing[spec.reconcileAttemptsField]
+          : 0;
+        claimWrite[spec.reconcileAttemptsField] = prevReconcile + 1;
       }
       tx.set(notifRef, claimWrite, { merge: true });
     }
@@ -416,60 +382,35 @@ export async function notifyOrderOnce(
     return { sent: false, alreadySent: true, inFlight: false };
   }
 
-  const data = notificationDataFromOrder(orderData, orderDocId, timeStrOverride);
-  const message = formatOrderNotification(data);
-
-  logger.info(`Sending order notification for ${data.orderNumber} to Telegram`, {
-    orderDocId,
-    skipChatCount: deliveredChatIds.length,
-  });
-
+  const label = opts.logLabel || orderDocId;
   let newlyDelivered: string[];
   try {
-    if (data.orderType === 'Delivery' && data.lat != null && data.lng != null) {
-      newlyDelivered = await sendDeliveryNotification(
-        data,
-        message,
-        data.lat,
-        data.lng,
-        photoSent,
-        async () => {
-          await notifRef.set({ photoSent: true }, { merge: true });
-        },
-        deliveredChatIds,
-      );
-    } else {
-      const res = await sendToAll(message, { skipChatIds: deliveredChatIds });
-      newlyDelivered = res.deliveredChatIds;
-    }
+    newlyDelivered = await send({ notifRef, deliveredChatIds, photoSent });
   } catch (error: any) {
-    const partialDelivered = Array.isArray(error?.deliveredChatIds)
-      ? error.deliveredChatIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
-      : [];
-    const mergedDelivered = Array.from(new Set([...deliveredChatIds, ...partialDelivered]));
+    const mergedDelivered = Array.from(new Set([...deliveredChatIds, ...normalizeChatIds(error?.deliveredChatIds)]));
     const permanent = isPermanentTelegramError(error);
     await notifRef.set(
       {
-        telegramSent: false,
-        telegramStatus: permanent ? 'failed_permanent' : 'failed',
-        deliveredChatIds: mergedDelivered,
-        lastError: String(error?.message || 'unknown').slice(0, 500),
+        [spec.sentField]: false,
+        [spec.statusField]: permanent ? 'failed_permanent' : 'failed',
+        [spec.deliveredField]: mergedDelivered,
+        [spec.lastErrorField]: String(error?.message || 'unknown').slice(0, 500),
       },
       { merge: true },
     ).catch((e) => {
-      logger.warn(`Could not record failed notification status for ${orderDocId}`, e);
+      logger.warn(`Could not record failed ${spec.label} notification status for ${orderDocId}`, e);
     });
-    logger.error(`Error sending Telegram notification for ${data.orderNumber}`, error);
+    logger.error(`Error sending ${spec.label} notification for ${label}`, error);
     throw error;
   }
 
   const allDelivered = Array.from(new Set([...deliveredChatIds, ...newlyDelivered]));
-  const sentPayload = {
-    telegramSent: true,
-    telegramStatus: 'sent',
-    deliveredChatIds: allDelivered,
-    sentAt: Timestamp.now(),
-    lastError: null,
+  const sentPayload: Record<string, unknown> = {
+    [spec.sentField]: true,
+    [spec.statusField]: 'sent',
+    [spec.deliveredField]: allDelivered,
+    [spec.sentAtField]: Timestamp.now(),
+    [spec.lastErrorField]: null,
   };
   const persistBackoffMs = opts.persistBackoffMs ?? [0, 250, 500, 1000];
   let lastPersistErr: unknown = null;
@@ -486,60 +427,86 @@ export async function notifyOrderOnce(
     }
   }
   if (lastPersistErr !== null) {
-    // Telegram delivery succeeded, but Firestore rejected every persist attempt.
-    // Do not flip status to failed or rethrow into an immediate trigger retry;
-    // log an error so it is observable (the reconciler will reclaim after TTL
-    // if Firestore was down, preferring at-least-once over silent loss).
     logger.error(
-      `Telegram notification sent for ${data.orderNumber} (${orderDocId}) but failed to persist sent state after ${persistBackoffMs.length} attempts`,
+      `${spec.label} notification sent for ${label} (${orderDocId}) but failed to persist sent state after ${persistBackoffMs.length} attempts`,
       { error: lastPersistErr },
     );
-    await notifRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
-      logger.warn(`Could not record delivered chats for order ${orderDocId}`, e);
+    await notifRef.set({ [spec.deliveredField]: allDelivered, expireAt }, { merge: true }).catch((e) => {
+      logger.warn(`Could not record delivered ${spec.label} chats for ${orderDocId}`, e);
     });
   } else {
-    markSettled(settledOrderNotifsByDb, db, orderDocId, nowMs);
+    markSettled(spec, db, orderDocId, nowMs);
   }
   return { sent: true, alreadySent: false };
 }
 
-export const RECONCILE_LOOKBACK_MS = 6 * 60 * 60 * 1000;
-export const RECONCILE_MIN_AGE_MS = 30_000;
-export const RECONCILE_MAX_ATTEMPTS = 72;
-const SETTLED_CACHE_MAX_ENTRIES = 500;
-
-const settledOrderNotifsByDb = new WeakMap<object, Map<string, number>>();
-const settledPaymentNotifsByDb = new WeakMap<object, Map<string, number>>();
-
-function settledCacheFor(store: WeakMap<object, Map<string, number>>, db: object): Map<string, number> {
-  let cache = store.get(db);
-  if (!cache) {
-    cache = new Map<string, number>();
-    store.set(db, cache);
-  }
-  return cache;
+/**
+ * Atomically claims and sends the Telegram payment confirmation (or cancelled-order
+ * refund-review) alert for an order, deduplicated in `order_notifications/{orderDocId}`.
+ */
+export async function notifyPaymentConfirmedOnce(
+  orderDocId: string,
+  orderData: Record<string, any>,
+  opts: { db?: Firestore; persistBackoffMs?: number[]; source?: 'trigger' | 'reconciler' } = {},
+): Promise<{ sent: boolean; alreadySent: boolean; inFlight?: boolean; permanentFailure?: boolean }> {
+  return deliverNotificationOnce(
+    PAYMENT_NOTIFICATION_KIND,
+    orderDocId,
+    async ({ deliveredChatIds }) => {
+      const paidDate = typeof orderData.paidAt === 'string' && !Number.isNaN(Date.parse(orderData.paidAt))
+        ? new Date(orderData.paidAt)
+        : new Date();
+      const paidAtPht = paidDate.toLocaleString('en-PH', { timeZone: 'Asia/Manila' });
+      const message = formatPaymentConfirmedMessage(orderData, orderDocId, paidAtPht);
+      const res = await sendToAll(message, { skipChatIds: deliveredChatIds });
+      return res.deliveredChatIds;
+    },
+    opts,
+  );
 }
 
-function isSettledCached(store: WeakMap<object, Map<string, number>>, db: object, id: string, nowMs: number): boolean {
-  const cache = store.get(db);
-  if (!cache) return false;
-  const expiresAt = cache.get(id);
-  if (expiresAt === undefined) return false;
-  if (expiresAt <= nowMs) {
-    cache.delete(id);
-    return false;
+/**
+ * Atomically claims Telegram notification delivery for an order in a separate
+ * `order_notifications/{orderDocId}` collection so concurrent trigger + callable
+ * invocations never double-send and claiming does not re-trigger `onOrderWritten`.
+ */
+export async function notifyOrderOnce(
+  orderDocId: string,
+  orderData: Record<string, any>,
+  timeStrOverride = '',
+  opts: { forceRetry?: boolean; source?: 'trigger' | 'callable' | 'reconciler'; db?: Firestore; persistBackoffMs?: number[] } = {},
+): Promise<{ sent: boolean; alreadySent: boolean; inFlight?: boolean; permanentFailure?: boolean }> {
+  if (orderData.telegramSent === true) {
+    return { sent: false, alreadySent: true, inFlight: false };
   }
-  return true;
-}
-
-function markSettled(store: WeakMap<object, Map<string, number>>, db: object, id: string, nowMs: number): void {
-  const cache = settledCacheFor(store, db);
-  cache.set(id, nowMs + RECONCILE_LOOKBACK_MS);
-  if (cache.size <= SETTLED_CACHE_MAX_ENTRIES) return;
-  for (const [k, exp] of cache) {
-    if (exp <= nowMs || cache.size > SETTLED_CACHE_MAX_ENTRIES) cache.delete(k);
-    if (cache.size <= SETTLED_CACHE_MAX_ENTRIES) break;
-  }
+  const data = notificationDataFromOrder(orderData, orderDocId, timeStrOverride);
+  return deliverNotificationOnce(
+    ORDER_NOTIFICATION_KIND,
+    orderDocId,
+    async ({ notifRef, deliveredChatIds, photoSent }) => {
+      const message = formatOrderNotification(data);
+      logger.info(`Sending order notification for ${data.orderNumber} to Telegram`, {
+        orderDocId,
+        skipChatCount: deliveredChatIds.length,
+      });
+      if (data.orderType === 'Delivery' && data.lat != null && data.lng != null) {
+        return sendDeliveryNotification(
+          data,
+          message,
+          data.lat,
+          data.lng,
+          photoSent,
+          async () => {
+            await notifRef.set({ photoSent: true }, { merge: true });
+          },
+          deliveredChatIds,
+        );
+      }
+      const res = await sendToAll(message, { skipChatIds: deliveredChatIds });
+      return res.deliveredChatIds;
+    },
+    { ...opts, logLabel: data.orderNumber },
+  );
 }
 
 // The scan filters already-sent docs *after* fetching, so this is the number of
@@ -577,10 +544,80 @@ function orderReadyTimeMs(data: Record<string, any>): number {
   return Number.isFinite(tsMs) ? tsMs : 0;
 }
 
+async function reconcileNotificationBatch(
+  spec: NotificationKindSpec,
+  db: Firestore,
+  candidates: FirebaseFirestore.QueryDocumentSnapshot[],
+  checkedCount: number,
+  opts: {
+    nowMs: number;
+    maxAttempts: number;
+    concurrency: number;
+    skipBeforeClaim?: (orderDoc: FirebaseFirestore.QueryDocumentSnapshot, notifData: Record<string, any> | undefined) => boolean;
+    deliver: (orderDocId: string, orderData: Record<string, any>) => Promise<{ sent: boolean }>;
+  },
+): Promise<{ checked: number; retried: number; sent: number; failed: number }> {
+  if (candidates.length === 0) {
+    return { checked: checkedCount, retried: 0, sent: 0, failed: 0 };
+  }
+
+  const notifSnaps = await db.getAll(...candidates.map((doc) =>
+    db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(doc.id),
+  ));
+
+  const jobs = candidates.map((orderDoc, i) => {
+    const notifData = notifSnaps[i].exists ? notifSnaps[i].data() : undefined;
+    const rawAttempts = notifData?.[spec.reconcileAttemptsField];
+    const priorAttempts = typeof rawAttempts === 'number' && Number.isFinite(rawAttempts) ? rawAttempts : 0;
+    return { orderDoc, notifData, priorAttempts };
+  }).filter(({ orderDoc, notifData, priorAttempts }) => {
+    if (opts.skipBeforeClaim?.(orderDoc, notifData)) return false;
+    const status = evaluateClaimForKind(spec, notifData, opts.nowMs);
+    if (status === 'already-sent' || status === 'failed-permanent') {
+      markSettled(spec, db, orderDoc.id, opts.nowMs);
+      return false;
+    }
+    if (status === 'in-flight') return false;
+    if (priorAttempts >= opts.maxAttempts) {
+      markSettled(spec, db, orderDoc.id, opts.nowMs);
+      logger.warn(`Skipping ${spec.label} reconciliation for ${orderDoc.id}: reached max attempts (${priorAttempts})`);
+      return false;
+    }
+    return status === 'claimed' || status === 'missing';
+  });
+
+  const outcomes = await runBounded(jobs, opts.concurrency, async ({ orderDoc, priorAttempts }) => {
+    const orderData = orderDoc.data();
+    try {
+      const res = await opts.deliver(orderDoc.id, orderData);
+      return { orderDocId: orderDoc.id, orderData, priorAttempts, sent: res.sent, error: null as unknown };
+    } catch (err) {
+      return { orderDocId: orderDoc.id, orderData, priorAttempts, sent: false, error: err };
+    }
+  });
+
+  let sent = 0;
+  let failed = 0;
+  for (const outcome of outcomes) {
+    const { orderDocId, orderData, priorAttempts, sent: wasSent, error } = outcome;
+    if (error) {
+      failed++;
+      logger.error(`${spec.label} reconciliation failed for order ${orderData.orderId || orderDocId}`, error);
+    } else if (wasSent) {
+      sent++;
+      logger.warn(`Reconciled missed ${spec.label} notification for order ${orderData.orderId || orderDocId}`, {
+        orderDocId,
+        priorReconcileAttempts: priorAttempts,
+      });
+    }
+  }
+
+  return { checked: checkedCount, retried: jobs.length, sent, failed };
+}
+
 /**
  * Safety-net reconciler: scans recent kitchen-visible orders that have not yet
  * been marked `telegramSent: true` in `order_notifications` and retries delivery.
- * Protects against Eventarc drops, >10m Telegram outages, or long 429 cooldowns.
  */
 export async function reconcileMissedOrderNotifications(
   db: Firestore = getFirestore(),
@@ -632,89 +669,29 @@ export async function reconcileMissedOrderNotifications(
     const data = doc.data();
     if (!isOrderVisibleInKds(data)) return false;
     if (data.telegramSent === true) return false;
-    // `shouldNotifyKitchen`, `sendOrderNotification` and the KDS all refuse a
-    // cancelled order, so a failed claim left behind by an outage must not
-    // resurrect a "please prepare this order" alert after staff cancelled it.
     if (data.status === 'Cancelled') return false;
     const readyMs = orderReadyTimeMs(data);
     if (readyMs > 0 && nowMs - readyMs < minAgeMs) return false;
-    if (isSettledCached(settledOrderNotifsByDb, db, doc.id, nowMs)) return false;
+    if (isSettledCached(ORDER_NOTIFICATION_KIND, db, doc.id, nowMs)) return false;
     return true;
   });
 
-  if (candidates.length === 0) {
-    return { checked: docs.length, retried: 0, sent: 0, failed: 0 };
-  }
-
-  const notifRefs = candidates.map((doc) =>
-    db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(doc.id),
-  );
-  const notifSnaps = await db.getAll(...notifRefs);
-
-  const jobs = candidates.map((orderDoc, i) => ({
-    orderDoc,
-    notifData: notifSnaps[i].exists ? notifSnaps[i].data() : undefined,
-  })).filter(({ orderDoc, notifData }) => {
-    // A terminal order can still have a claimed-but-unsent notification when
-    // staff completed it immediately. Retry that existing lease, but do not
-    // create a brand-new notification for an order staff already closed out.
-    // The candidate filter above already drops cancelled orders; this second
-    // terminal guard is defence in depth for any future caller of this filter.
-    const terminal = orderDoc.data().status === 'Cancelled' || orderDoc.data().status === 'Completed';
-    if (terminal && !hasOrderNotificationState(notifData)) return false;
-    if (notifData?.telegramSent === true) {
-      markSettled(settledOrderNotifsByDb, db, orderDoc.id, nowMs);
-      return false;
-    }
-    if (notifData?.telegramStatus === 'failed_permanent') {
-      markSettled(settledOrderNotifsByDb, db, orderDoc.id, nowMs);
-      return false;
-    }
-    const reconcileAttempts = typeof notifData?.reconcileAttempts === 'number' && Number.isFinite(notifData.reconcileAttempts)
-      ? notifData.reconcileAttempts
-      : 0;
-    if (reconcileAttempts >= maxAttempts) {
-      markSettled(settledOrderNotifsByDb, db, orderDoc.id, nowMs);
-      logger.warn(`Skipping Telegram reconciliation for ${orderDoc.id}: reached max reconcile attempts (${reconcileAttempts})`);
-      return false;
-    }
-    return !(notifData && evaluateNotificationClaim(notifData, nowMs) === 'in-flight');
+  return reconcileNotificationBatch(ORDER_NOTIFICATION_KIND, db, candidates, docs.length, {
+    nowMs,
+    maxAttempts,
+    concurrency,
+    skipBeforeClaim: (orderDoc, notifData) => {
+      const terminal = orderDoc.data().status === 'Cancelled' || orderDoc.data().status === 'Completed';
+      return terminal && !hasOrderNotificationState(notifData);
+    },
+    deliver: (orderDocId, orderData) => notifyOrderOnce(orderDocId, orderData, '', { db, source: 'reconciler' }),
   });
-
-  const outcomes = await runBounded(jobs, concurrency, async ({ orderDoc }) => {
-    const orderData = orderDoc.data();
-    try {
-      const res = await notifyOrderOnce(orderDoc.id, orderData, '', { db, source: 'reconciler' });
-      return { orderDocId: orderDoc.id, orderData, sent: res.sent, error: null as unknown };
-    } catch (err) {
-      return { orderDocId: orderDoc.id, orderData, sent: false, error: err };
-    }
-  });
-
-  let sent = 0;
-  let failed = 0;
-  for (const outcome of outcomes) {
-    const { orderDocId, orderData, sent: wasSent, error } = outcome;
-    if (error) {
-      failed++;
-      logger.error(`Reconciliation retry failed for order ${orderData.orderId || orderDocId}`, error);
-    } else if (wasSent) {
-      sent++;
-      logger.warn(`Reconciled missed Telegram notification for order ${orderData.orderId || orderDocId}`, {
-        orderDocId,
-      });
-    }
-  }
-
-  return { checked: docs.length, retried: jobs.length, sent, failed };
 }
 
 /**
  * Payment confirmations (and cancelled-order refund reviews) are triggered by a
- * one-time PAID transition. If Telegram delivery succeeds but the sent-state
- * write fails — or the event ages past the retry window — nothing re-drives it.
- * This pass reclaims those orders from the same `paidAt` scan the order scan
- * already uses, with its own attempt counter so it cannot starve new orders.
+ * one-time PAID transition. This pass reclaims missed payment alerts from the
+ * same `paidAt` scan with its own attempt counter.
  */
 export async function reconcileMissedPaymentNotifications(
   db: Firestore = getFirestore(),
@@ -755,65 +732,16 @@ export async function reconcileMissedPaymentNotifications(
     }
     const paidAtMs = typeof data.paidAt === 'string' ? Date.parse(data.paidAt) : NaN;
     if (Number.isFinite(paidAtMs) && nowMs - paidAtMs < minAgeMs) return false;
-    if (isSettledCached(settledPaymentNotifsByDb, db, doc.id, nowMs)) return false;
-    return true;
-  });
-  if (docs.length === 0) {
-    return { checked: 0, retried: 0, sent: 0, failed: 0 };
-  }
-
-  const notifSnaps = await db.getAll(...docs.map((doc) =>
-    db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(doc.id),
-  ));
-  const jobs = docs.map((orderDoc, i) => {
-    const notifData = notifSnaps[i].exists ? notifSnaps[i].data() : undefined;
-    const attempts = typeof notifData?.paymentReconcileAttempts === 'number' &&
-      Number.isFinite(notifData.paymentReconcileAttempts)
-      ? notifData.paymentReconcileAttempts
-      : 0;
-    return { orderDoc, notifData, priorAttempts: attempts };
-  }).filter(({ orderDoc, notifData, priorAttempts }) => {
-    const status = evaluatePaymentNotificationClaim(notifData, nowMs);
-    if (status === 'already-sent' || status === 'failed-permanent') {
-      markSettled(settledPaymentNotifsByDb, db, orderDoc.id, nowMs);
-      return false;
-    }
-    if (status !== 'claimed' && status !== 'missing') return false;
-    if (priorAttempts >= maxAttempts) {
-      markSettled(settledPaymentNotifsByDb, db, orderDoc.id, nowMs);
-      logger.warn(`Skipping payment reconciliation for ${orderDoc.id}: reached max attempts (${priorAttempts})`);
-      return false;
-    }
+    if (isSettledCached(PAYMENT_NOTIFICATION_KIND, db, doc.id, nowMs)) return false;
     return true;
   });
 
-  const outcomes = await runBounded(jobs, concurrency, async ({ orderDoc, priorAttempts }) => {
-    const orderData = orderDoc.data();
-    try {
-      const res = await notifyPaymentConfirmedOnce(orderDoc.id, orderData, { db, source: 'reconciler' });
-      return { orderDocId: orderDoc.id, orderData, priorAttempts, sent: res.sent, error: null as unknown };
-    } catch (err) {
-      return { orderDocId: orderDoc.id, orderData, priorAttempts, sent: false, error: err };
-    }
+  return reconcileNotificationBatch(PAYMENT_NOTIFICATION_KIND, db, docs, docs.length, {
+    nowMs,
+    maxAttempts,
+    concurrency,
+    deliver: (orderDocId, orderData) => notifyPaymentConfirmedOnce(orderDocId, orderData, { db, source: 'reconciler' }),
   });
-
-  let sent = 0;
-  let failed = 0;
-  for (const outcome of outcomes) {
-    const { orderDocId, orderData, priorAttempts, sent: wasSent, error } = outcome;
-    if (error) {
-      failed++;
-      logger.error(`Payment reconciliation failed for order ${orderData.orderId || orderDocId}`, error);
-    } else if (wasSent) {
-      sent++;
-      logger.warn(`Reconciled missed payment notification for order ${orderData.orderId || orderDocId}`, {
-        orderDocId,
-        priorReconcileAttempts: priorAttempts,
-      });
-    }
-  }
-
-  return { checked: docs.length, retried: jobs.length, sent, failed };
 }
 
 export async function runOrderNotificationReconciliation(

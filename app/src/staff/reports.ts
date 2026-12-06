@@ -1,10 +1,10 @@
 // The two report pages, today's analytics and lifetime sales, in one shared
 // report layout.
-import { callFn } from '../kiosk/firebase.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { peekCache, writeCache } from './cache.ts';
-import { staffErrorMessage, type Staff } from './session.ts';
+import { staffCall, type StaffCallResult } from './call.ts';
+import { type Staff } from './session.ts';
 import { fmt, formatMonthAxisLabel, label, PRESETS, type Preset, phtToday, presetRange, shortFmt } from './report-data.ts';
 import { cameFromApp, esc, go, icon, int, num, showDialog } from './ui.ts';
 
@@ -16,7 +16,7 @@ interface Report {
   tab: 'today' | 'lifetime';
   title: string;
   refreshTip: string;
-  fetch: () => Promise<Data>;
+  fetch: () => Promise<StaffCallResult<Data>>;
   /** Cache key for the current request. */
   key?: () => string;
   failMsg: string;
@@ -83,16 +83,15 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
     refreshing = true;
     error = null;
     render();
-    try {
-      const d = await r.fetch();
-      if (disposed || seq !== fetchSeq) return;
-      if (d.success === true) {
-        data = d;
-        if (key) writeCache(key, d);
-      } else error = typeof d.message === 'string' ? d.message : r.failMsg;
-    } catch (e) {
-      if (disposed || seq !== fetchSeq) return;
-      error = staffErrorMessage(e, r.loadMsg, 'Error connecting to server. Please try again.');
+    const res = await r.fetch();
+    if (disposed || seq !== fetchSeq) return;
+    if (!res.ok) {
+      error = res.message;
+    } else if (res.data.success === true) {
+      data = res.data;
+      if (key) writeCache(key, res.data);
+    } else {
+      error = typeof res.data.message === 'string' ? res.data.message : r.failMsg;
     }
     loading = false;
     refreshing = false;
@@ -162,7 +161,10 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
     title: 'SALES DASHBOARD',
     key: () => 'analytics',
     refreshTip: 'Refresh Metrics',
-    fetch: () => callFn<Data>('getSalesAnalytics'),
+    fetch: () => staffCall<Data>('getSalesAnalytics', {}, {
+      prefix: 'Could not load analytics',
+      offline: 'Error connecting to server. Please try again.',
+    }),
     failMsg: 'Failed to load analytics.',
     loadMsg: 'Could not load analytics',
     body: (d) => {
@@ -264,7 +266,10 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
         : `lifetime:${preset}`;
     },
     refreshTip: 'Refresh',
-    fetch: () => callFn<Data>('getLifetimeSalesReport', presetRange(preset, custom) ?? {}),
+    fetch: () => staffCall<Data>('getLifetimeSalesReport', presetRange(preset, custom) ?? {}, {
+      prefix: 'Could not load report',
+      offline: 'Error connecting to server. Please try again.',
+    }),
     failMsg: 'Failed to load report.',
     loadMsg: 'Could not load report',
     top: () =>

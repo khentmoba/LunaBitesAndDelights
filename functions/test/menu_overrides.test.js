@@ -298,3 +298,44 @@ test('validateAndPriceItems enforces custom item prices, out-of-stock, and serve
   });
   assert.equal(deletedCustomCheckout.total, 59);
 });
+
+test('applyCustomMenuOverrideMutation validates and updates custom item price and outOfStock', () => {
+  const { applyCustomMenuOverrideMutation } = require('../lib/menu/overrides');
+  const base = {
+    custom_matcha1: {
+      id: 'custom_matcha1',
+      name: 'Iced Matcha Cooler',
+      description: '',
+      price: 59,
+      sectionId: 'drinks',
+      subGroupId: 'header_coolers',
+      createdAt: '2026-12-04T06:00:00.000Z',
+      updatedAt: '2026-12-04T06:00:00.000Z',
+    },
+  };
+  const updated = applyCustomMenuOverrideMutation(
+    base,
+    'custom_matcha1',
+    { price: 65, outOfStock: true },
+    '2026-12-07T00:00:00.000Z',
+  );
+  assert.equal(updated.nextCustom.custom_matcha1.price, 65);
+  assert.equal(updated.nextCustom.custom_matcha1.outOfStock, true);
+
+  const cleared = applyCustomMenuOverrideMutation(
+    updated.nextCustom,
+    'custom_matcha1',
+    { outOfStock: false },
+    '2026-12-07T00:01:00.000Z',
+  );
+  assert.equal(cleared.nextCustom.custom_matcha1.outOfStock, undefined);
+
+  assert.throws(
+    () => applyCustomMenuOverrideMutation(base, 'custom_matcha1', {}, '2026-12-07T00:00:00.000Z'),
+    /No override changes provided/,
+  );
+  assert.throws(
+    () => applyCustomMenuOverrideMutation(base, 'custom_matcha1', { price: 0 }, '2026-12-07T00:00:00.000Z'),
+    /whole peso amount/,
+  );
+});

@@ -14,10 +14,11 @@ const {
   hasFailedPayment,
   firstPaymentId,
   fetchCheckoutSessionDetailed,
-  formatPaymentConfirmedMessage,
   markOrderPaidOnce,
   markOrderPaymentFailed,
 } = require('../lib/payments/paymongo');
+const { formatPaymentConfirmedMessage } = require('../lib/orders/notification_format');
+const { settleVerifiedPaidSession } = require('../lib/payments/settlement');
 const { hasMatchingCheckoutSession } = require('../lib/payments/verify_payment');
 const { requireOrderAccess } = require('../lib/payments/verify_payment');
 const { isLiveCheckoutSession, shouldMarkPaymentFailed } = require('../lib/payments/paymongo');
@@ -973,7 +974,7 @@ test('reconcilePaidCheckoutSession marks matching paid sessions PAID and rejects
   );
   assert.strictEqual(ok, true);
   assert.strictEqual(calls.length, 1);
-  assert.deepStrictEqual(calls[0], [orderRef, 'pay_1', 'LU-PAID-1', 'cs_paid_1', 9900]);
+  assert.deepStrictEqual(calls[0].slice(0, 5), [orderRef, 'pay_1', 'LU-PAID-1', 'cs_paid_1', 9900]);
 
   const mismatch = await reconcilePaidCheckoutSession(
     orderRef,
@@ -984,4 +985,44 @@ test('reconcilePaidCheckoutSession marks matching paid sessions PAID and rejects
   );
   assert.strictEqual(mismatch, false);
   assert.strictEqual(calls.length, 1);
+});
+
+test('settleVerifiedPaidSession returns typed outcomes and records exceptions on mismatch or refusal', async () => {
+  const exceptions = [];
+  const recordException = async (_db, entry) => { exceptions.push(entry); };
+  const orderRef = { id: 'ord_settle_1' };
+  const payments = [{ id: 'pay_1', attributes: { status: 'paid', amount: 15000, currency: 'PHP' } }];
+
+  const applied = await settleVerifiedPaidSession(
+    { orderRef, orderDocId: 'ord_settle_1', sessionId: 'cs_1', payments, referenceNumber: 'LU-1', source: 'webhook' },
+    { db: {}, markPaid: async () => ({ transitioned: true, alreadyPaid: false }), recordException },
+  );
+  assert.strictEqual(applied.status, 'applied');
+  assert.strictEqual(exceptions.length, 0);
+
+  const mismatch = await settleVerifiedPaidSession(
+    {
+      orderRef, orderDocId: 'ord_settle_1', sessionId: 'cs_1', payments,
+      referenceNumber: 'LU-1', source: 'verify_callable', expectedTotalPhp: 200,
+    },
+    { db: {}, markPaid: async () => { throw new Error('must not run'); }, recordException },
+  );
+  assert.strictEqual(mismatch.status, 'amount_mismatch');
+  assert.strictEqual(exceptions.length, 1);
+  assert.strictEqual(exceptions[0].expectedCentavos, 20000);
+
+  const refused = await settleVerifiedPaidSession(
+    { orderRef, orderDocId: 'ord_settle_1', sessionId: 'cs_1', payments, referenceNumber: 'LU-1', source: 'webhook' },
+    {
+      db: {},
+      markPaid: async (_ref, _pid, _refNo, _sid, _amt, opts) => {
+        opts?.onRefusal?.({ reason: 'session_mismatch' });
+        return { transitioned: false, alreadyPaid: false };
+      },
+      recordException,
+    },
+  );
+  assert.strictEqual(refused.status, 'refused');
+  assert.strictEqual(refused.reason, 'session_mismatch');
+  assert.strictEqual(exceptions.length, 2);
 });

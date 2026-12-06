@@ -13,6 +13,77 @@ const { esc, icon, num, int } = await import('../../app/src/staff/ui.ts');
 const { JSDOM } = await import('jsdom');
 const { readPasswordCredentials } = await import('../../app/src/staff/login-credentials.ts');
 const { clearStaffCaches } = await import('../../app/src/staff/cache.ts');
+const { createStaffCaller } = await import('../../app/src/staff/call.ts');
+const {
+  createKdsFeed,
+  KDS_INITIAL_FALLBACK_MS,
+  KDS_CACHE_FALLBACK_MS,
+  KDS_POLL_MS,
+} = await import('../../app/src/staff/kds-feed.ts');
+
+// Propagate query-busted test imports into shared staff seam modules so each
+// isolated JSDOM test sees its own stubbed firebase/session adapters.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier === './call.ts' || specifier === './kds-feed.ts' || specifier === './nav.ts') &&
+      context.parentURL?.includes('?')
+    ) {
+      const q = context.parentURL.slice(context.parentURL.indexOf('?'));
+      const resolved = nextResolve(specifier, context);
+      if (!resolved.url.includes('?')) {
+        return { ...resolved, url: resolved.url + q };
+      }
+      return resolved;
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function createFakeClock(start = 1_700_000_000_000) {
+  let now = start;
+  let nextId = 1;
+  const timers = new Map();
+  const clock = {
+    now: () => now,
+    setTimeout: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { fn, at: now + ms, interval: null });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
+    setInterval: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { fn, at: now + ms, interval: ms });
+      return id;
+    },
+    clearInterval: (id) => { timers.delete(id); },
+    advance(ms) {
+      const target = now + ms;
+      while (true) {
+        let earliestId = null;
+        let earliest = null;
+        for (const [id, t] of timers) {
+          if (t.at <= target && (!earliest || t.at < earliest.at)) {
+            earliestId = id;
+            earliest = t;
+          }
+        }
+        if (!earliest) break;
+        now = earliest.at;
+        if (earliest.interval !== null) {
+          earliest.at = now + earliest.interval;
+        } else {
+          timers.delete(earliestId);
+        }
+        earliest.fn();
+      }
+      now = target;
+    },
+    pendingCount: () => timers.size,
+  };
+  return clock;
+}
 
 // Screen caches live in module state, so one test's board would seed the next.
 test.beforeEach(() => clearStaffCaches());
@@ -379,17 +450,8 @@ test('kds delayed badge keeps INK contrast on elapsed-time ticks and dashboard h
   assert.match(dashSrc, /if\s*\(sheetLoading\s*\|\|\s*!getStaff\(\)\)\s*return;/);
   assert.match(dashSrc, /if\s*\(disposed\s*\|\|\s*seq\s*!==\s*fetchSeq\s*\|\|\s*!getStaff\(\)\)\s*return;/);
 
-  const checkoutSrc = readFileSync(join(root, 'app/src/pages/kiosk/checkout.astro'), 'utf8');
-  assert.match(checkoutSrc, /isWalkIn:\s*order\.type\s*===\s*'Walk-In'/);
-
-  // KDS updateStatus clears busy state before haltOnAuthError, tears down background timers/listeners, and uses targeted renderBoard() in finally
-  assert.match(kdsSrc, /function haltOnAuthError\(message: string\)\s*\{\s*authHalted = true;[\s\S]*stopBackgroundActivity\(\);/);
-  assert.match(kdsSrc, /function stopBackgroundActivity\(\)[\s\S]*clearInterval\(clock\);[\s\S]*detachBackgroundListeners\?\.\(\);/);
-  assert.match(kdsSrc, /if \(err && isAuthCode\(err\.code\)\)[\s\S]*updating\.delete\(orderId\);[\s\S]*haltOnAuthError\(/);
-  assert.match(kdsSrc, /updating\.delete\(orderId\);\s*\n\s*if \(!disposed && !authHalted\) renderBoard\(\);/);
-  assert.match(kdsSrc, /const onOnline = \(\) => \{[\s\S]*startLiveListener\(\)/);
-  assert.match(kdsSrc, /await Promise\.all\(\[firebaseDb\(\), import\('firebase\/firestore'\)\]\);[\s\S]*if \(disposed \|\| authHalted\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*unsub\?\.\(\);/);
-  assert.match(kdsSrc, /await startLiveListener\(\);\s*if \(disposed \|\| authHalted\) return;\s*lookbackTimer/);
+  const checkoutSubmitSrc = readFileSync(join(root, 'app/src/kiosk/checkout-submit.ts'), 'utf8');
+  assert.match(checkoutSubmitSrc, /isWalkIn:\s*order\.type\s*===\s*'Walk-In'/);
 
   // Staff login returns cleanup wired by gate.ts
   const loginSrc = readFileSync(join(root, 'app/src/staff/login.ts'), 'utf8');
@@ -399,60 +461,181 @@ test('kds delayed badge keeps INK contrast on elapsed-time ticks and dashboard h
   const gateSrc = readFileSync(join(root, 'app/src/staff/gate.ts'), 'utf8');
   assert.match(kdsSrc, /board\.querySelector<HTMLButtonElement>\([^\n]*data-tab=\"\$\{next\}\"[^\n]*\)\?\.focus\(\)/);
   assert.match(kdsSrc, /event\.key === 'ArrowRight'[\s\S]*event\.key === 'ArrowLeft'[\s\S]*event\.key === 'Home'[\s\S]*event\.key === 'End'/);
-  assert.match(kdsSrc, /if \(authHalted \|\| !getStaff\(\)\) return;/);
   assert.match(gateSrc, /leaveScreen\(\);\s*disposeLogin = mountLogin\(root\) \?\? null;/);
 });
 
-test('kds skips the board rebuild on metadata-only snapshots and stops after an auth halt', async () => {
-  const { shouldSkipUnchangedLiveSnapshot } = await import('../../app/src/staff/kds-data.ts');
-  assert.equal(shouldSkipUnchangedLiveSnapshot(true, '[{"id":"1"}]', '[{"id":"1"}]', 0), true);
-  assert.equal(shouldSkipUnchangedLiveSnapshot(false, '[{"id":"1"}]', '[{"id":"1"}]', 0), false, 'reconnect must publish fresh state');
-  assert.equal(shouldSkipUnchangedLiveSnapshot(true, '[{"id":"1"}]', '[{"id":"1"}]', 1), false, 'polled fallback orders must be cleared');
-  assert.equal(shouldSkipUnchangedLiveSnapshot(true, '[{"id":"2"}]', '[{"id":"1"}]', 0), false);
+test('createStaffCaller classifies auth, rejected, and offline failures through one seam', async () => {
+  let logouts = 0;
+  const authCaller = createStaffCaller({
+    invoke: async () => { throw { code: 'functions/unauthenticated', message: 'Expired' }; },
+    onAuthExpired: () => { logouts++; },
+  });
+  const authRes = await authCaller('getActiveOrders');
+  assert.equal(authRes.ok, false);
+  assert.equal(authRes.kind, 'auth');
+  assert.equal(authRes.code, 'unauthenticated');
+  assert.equal(logouts, 1);
 
-  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');
+  const rejectedCaller = createStaffCaller({
+    invoke: async () => { throw { code: 'functions/invalid-argument', message: 'Bad status' }; },
+    onAuthExpired: () => { logouts++; },
+  });
+  const rejRes = await rejectedCaller('updateOrderStatus', {}, { prefix: 'Could not update' });
+  assert.equal(rejRes.ok, false);
+  assert.equal(rejRes.kind, 'rejected');
+  assert.equal(rejRes.message, 'Could not update: Bad status');
+  assert.equal(logouts, 1);
 
-  // includeMetadataChanges fires on cache/server flips; rebuilding every card for
-  // those steals scroll position, so only the feed indicator is redrawn.
-  assert.match(kdsSrc, /const wasLive = isLive;\s*isLive = true;/);
-  assert.match(
-    kdsSrc,
-    /const unchanged = shouldSkipUnchangedLiveSnapshot\(\s*wasLive,\s*nextSignature,\s*liveSignature,\s*polled\.length,\s*fromCache,\s*polledFresh,?\s*\);/,
-  );
-  assert.match(kdsSrc, /if \(unchanged\) \{\s*if \(!fetchInFlight\) loading = false;\s*renderBar\(\);\s*renderBanner\(\);\s*return;\s*\}/);
-  assert.match(kdsSrc, /let liveSignature = '';/);
-  assert.match(kdsSrc, /liveSignature = '';/);
-
-  // updateStatus must read the module-level auth flag, not a shadowing local.
-  assert.strictEqual(
-    kdsSrc.match(/authHalted = false;/g)?.length,
-    1,
-    'only the module-level authHalted may be declared; updateStatus must not shadow it',
-  );
-  assert.match(kdsSrc, /if \(disposed \|\| authHalted \|\| updating\.has\(orderId\)\) return;/);
+  const offlineCaller = createStaffCaller({
+    invoke: async () => { throw new Error('network down'); },
+    onAuthExpired: () => { logouts++; },
+  });
+  const offRes = await offlineCaller('getActiveOrders', {}, { offline: 'Offline retry' });
+  assert.equal(offRes.ok, false);
+  assert.equal(offRes.kind, 'offline');
+  assert.equal(offRes.message, 'Offline retry');
 });
 
-test('kds hands the board to polling and keeps header buttons alive when nothing changed', () => {
-  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');
+test('createKdsFeed skips unchanged metadata snapshots, falls back to polling, and halts on auth error', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  let onError = null;
+  let unsubCalls = 0;
+  const polledOrders = [{ id: 'o1', orderNumber: '101', status: 'Preparing', timestamp: '2026-12-07T00:00:00Z' }];
+  const liveOrders = [{ id: 'o1', orderNumber: '101', status: 'Pending', timestamp: '2026-12-07T00:00:00Z' }];
+  let syncCalls = 0;
 
-  // publish() merges the live snapshot over the polled one, so a fallback that
-  // kept `live` would pin every ticket to its status at the moment the listener
-  // died and hide the changes other staff make while polling is in charge.
-  assert.match(kdsSrc, /const all = mergeKdsOrders\(live \?\? \[\], polled, polledFresh\);/);
-  assert.match(
-    kdsSrc,
-    /function fallBackToPolling\(\) \{[\s\S]*?liveSignature = '';[\s\S]*?live = null;[\s\S]*?isLive = false;/,
-    'the fallback must drop the retained live snapshot before polling takes over',
-  );
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => {
+        syncCalls++;
+        return { success: true, orders: polledOrders, truncated: false, scanned: 1 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev, err) => {
+      onEvent = ev;
+      onError = err;
+      return () => { unsubCalls++; };
+    },
+  });
 
-  // The header and banner are rebuilt from the same markup on every snapshot;
-  // re-creating their buttons steals focus and swallows the tap in flight.
-  assert.match(kdsSrc, /let barHtml: string \| null = null;/);
-  assert.match(kdsSrc, /let bannerHtml: string \| null = null;/);
-  assert.match(kdsSrc, /if \(html === barHtml\) return;\s*barHtml = html;\s*bar\.innerHTML = html;/);
-  assert.match(kdsSrc, /if \(html === bannerHtml\) return;\s*bannerHtml = html;\s*banner\.innerHTML = html;/);
+  await feed.open();
+  onEvent({ orders: liveOrders, fromCache: false, docCount: 1, hasDocChanges: true });
+  const v1 = feed.getSnapshot().ordersVersion;
+  assert.equal(feed.getSnapshot().mode, 'live');
+  assert.equal(feed.getSnapshot().orders[0].status, 'Pending');
+
+  // Metadata-only snapshot with identical orders must NOT bump ordersVersion.
+  onEvent({ orders: liveOrders, fromCache: false, docCount: 1, hasDocChanges: false });
+  assert.equal(feed.getSnapshot().ordersVersion, v1);
+
+  // Listener error drops retained live snapshot and hands board to polling.
+  onError({ code: 'firestore/unavailable' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(feed.getSnapshot().mode, 'polling');
+  assert.equal(syncCalls, 1);
+  assert.equal(feed.getSnapshot().orders[0].status, 'Preparing');
+
+  // Auth error halts the feed, clears all timers, and unsubscribes.
+  feed.haltAuth('Session expired');
+  assert.equal(feed.getSnapshot().mode, 'halted');
+  assert.equal(feed.getSnapshot().authHalted, true);
+  assert.equal(clock.pendingCount(), 0);
+  assert.ok(unsubCalls >= 1);
+
+  // Sync after halt is a no-op.
+  await feed.sync({ force: true });
+  assert.equal(syncCalls, 1);
+  feed.dispose();
+});
+
+test('createKdsFeed initial timeout, cache stall fallback, history toggle, and forced post-mutation sync', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  let resolveFirstSync = null;
+  let syncCount = 0;
+  let lastParams = null;
+
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: (_name, params) => {
+        syncCount++;
+        lastParams = params;
+        if (syncCount === 1) {
+          return new Promise((r) => { resolveFirstSync = r; });
+        }
+        return Promise.resolve({
+          success: true,
+          orders: [{ id: 'o2', orderNumber: '102', status: 'Completed', timestamp: '2026-12-07T00:00:00Z' }],
+          truncated: false,
+          scanned: 1,
+        });
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+
+  await feed.open();
+  // Stalled initial connect falls back to polling after KDS_INITIAL_FALLBACK_MS.
+  clock.advance(KDS_INITIAL_FALLBACK_MS);
+  assert.equal(syncCount, 1);
+  assert.equal(feed.getSnapshot().mode, 'polling');
+
+  // Forced post-mutation sync supersedes the in-flight silent poll.
+  const forced = feed.sync({ silent: true, force: true });
+  assert.equal(syncCount, 2);
+  await forced;
+  // Stale first poll resolving later must be ignored.
+  resolveFirstSync({ success: true, orders: [{ id: 'stale', status: 'Pending' }] });
+  await Promise.resolve();
+  assert.equal(feed.getSnapshot().allOrders[0].id, 'o2');
+
+  // History toggle publishes completed orders and triggers a poll when not live.
+  feed.setShowCompleted(true);
+  await Promise.resolve();
+  assert.equal(lastParams.includeCompleted, true);
+  assert.equal(feed.getSnapshot().orders.length, 1);
+  feed.dispose();
+
+  // On a fresh feed, a stuck cache snapshot falls back to polling after KDS_CACHE_FALLBACK_MS.
+  const cacheClock = createFakeClock();
+  let onCacheEvent = null;
+  let cachePolls = 0;
+  const cacheFeed = createKdsFeed({
+    isSignedIn: () => true,
+    clock: cacheClock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => {
+        cachePolls++;
+        return { success: true, orders: [{ id: 'p1', status: 'Pending' }], truncated: false, scanned: 1 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onCacheEvent = ev;
+      return () => {};
+    },
+  });
+  await cacheFeed.open();
+  onCacheEvent({ orders: [{ id: 'c1', status: 'Pending' }], fromCache: true, docCount: 1 });
+  assert.equal(cacheFeed.getSnapshot().mode, 'cached');
+  cacheClock.advance(KDS_CACHE_FALLBACK_MS);
+  assert.ok(cachePolls >= 1);
+  cacheClock.advance(KDS_POLL_MS);
+  cacheFeed.dispose();
 });
 
 test('kiosk menu sheet and GCash page recover from a second tap and a failed retry', () => {
@@ -579,13 +762,8 @@ test('mountLogin cancels backspace long-press on pointercancel and ignores late 
   }
 });
 
-test('kds history toggle supersedes in-flight polling and map loadMaps times out cleanly', () => {
+test('map loadMaps times out cleanly', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');
-  assert.match(kdsSrc, /if \(disposed \|\| authHalted\) \{\s*connecting = false;\s*return;\s*\}/);
-  assert.match(kdsSrc, /if \(tab === 3 && !showCompleted\) \{\s*showCompleted = true;\s*publish\(\);\s*if \(!isLive \|\| fromCache\) void fetchActive\(false\);/);
-  assert.match(kdsSrc, /else if \(act === 'history'\) \{\s*showCompleted = !showCompleted;\s*publish\(\);\s*if \(showCompleted && \(!isLive \|\| fromCache\)\) void fetchActive\(false\);/);
-
   const mapSrc = readFileSync(join(root, 'app/src/pages/kiosk/map.astro'), 'utf8');
   assert.match(mapSrc, /const MAPS_LOAD_TIMEOUT_MS = 10_000;/);
   assert.match(mapSrc, /reject\(new Error\('Google Maps load timed out'\)\)/);
@@ -684,7 +862,7 @@ test('bindStaffNav guards duplicate report sends, preserves focus, logs out, and
 
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes('app/src/staff/nav.ts')) {
+      if (context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://nav-firebase', shortCircuit: true };
         if (specifier === '../kiosk/cart.ts') return { url: 'stub://nav-cart', shortCircuit: true };
         if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://nav-snack', shortCircuit: true };
@@ -764,7 +942,7 @@ test('mountAnalytics and mountLifetime render unified staff nav and active repor
 
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes('app/src/staff/reports.ts')) {
+      if (context.parentURL?.includes('app/src/staff/reports.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://rep-firebase', shortCircuit: true };
         if (specifier === './session.ts') return { url: 'stub://rep-session', shortCircuit: true };
       }
@@ -847,7 +1025,7 @@ test('mountDashboard preserves focus and clears live Daily Summary button when f
         const resolved = nextResolve(specifier, context);
         return { ...resolved, url: `${resolved.url}?${nonce}`, shortCircuit: true };
       }
-      if (context.parentURL?.includes('app/src/staff/dashboard.ts') || context.parentURL?.includes('app/src/staff/nav.ts')) {
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') || context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://dash-race-firebase', shortCircuit: true };
         if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://dash-race-snack', shortCircuit: true };
         if (specifier === './session.ts') return { url: 'stub://dash-race-session', shortCircuit: true };
@@ -911,13 +1089,8 @@ test('mountDashboard preserves focus and clears live Daily Summary button when f
   }
 });
 
-test('kds post-mutation poll supersedes in-flight silent poll and gcash guards header back while verifying', () => {
+test('gcash guards header back while verifying and gate closes dialogs on teardown', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');
-  assert.match(kdsSrc, /async function fetchActive\(silent = false, force = false\)/);
-  assert.match(kdsSrc, /if \(silent && !force && fetchInFlight\) return;/);
-  assert.match(kdsSrc, /if \(!isLive \|\| fromCache \|\| data\.changed === false\) await fetchActive\(true, true\);/);
-
   const gateSrc = readFileSync(join(root, 'app/src/staff/gate.ts'), 'utf8');
   assert.match(gateSrc, /closeAllDialogs\(\);/);
 
@@ -1086,9 +1259,9 @@ test('disposePendingLookups clears timers and aborts controllers, and kds locks 
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const kdsSrc = readFileSync(join(root, 'app/src/staff/kds.ts'), 'utf8');
   const kdsViewSrc = readFileSync(join(root, 'app/src/staff/kds-view.ts'), 'utf8');
-  assert.match(kdsSrc, /loading \|\| authHalted \? ' disabled' : ''/);
+  assert.match(kdsSrc, /snap\.loading \|\| snap\.authHalted \? ' disabled' : ''/);
   assert.match(kdsViewSrc, /const locked = busy \|\| ctx\.authHalted;/);
-  assert.match(kdsSrc, /authHalted \? '' : '<button type="button" class="kerr__btn" data-act="retry">RETRY<\/button>'/);
+  assert.match(kdsSrc, /snap\.authHalted \? '' : '<button type="button" class="kerr__btn" data-act="retry">RETRY<\/button>'/);
 
   const mapSrc = readFileSync(join(root, 'app/src/pages/kiosk/map.astro'), 'utf8');
   assert.match(mapSrc, /window\.addEventListener\('pagehide',[\s\S]*?disposePendingLookups/);
@@ -1949,7 +2122,7 @@ test('openStaffConsole signs out and closes on auth-expired triggerManualReport'
 
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes('app/src/staff/console.ts')) {
+      if (context.parentURL?.includes('app/src/staff/console.ts') || context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === './console.css') return { url: 'stub://console-css', shortCircuit: true };
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://console-firebase', shortCircuit: true };
         if (specifier === './session.ts') return { url: 'stub://console-session', shortCircuit: true };
@@ -2031,7 +2204,7 @@ test('mountDashboard preserves healthy recent orders when getSalesAnalytics fail
 
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes('app/src/staff/dashboard.ts')) {
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://dash-firebase', shortCircuit: true };
         if (specifier === './session.ts') return { url: 'stub://dash-session', shortCircuit: true };
       }
@@ -2460,7 +2633,7 @@ test('a Telegram summary started on one screen stops showing Sending on the next
   };
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes('app/src/staff/nav.ts')) {
+      if (context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
         if (specifier === '../kiosk/firebase.ts') return { url: 'stub://busy-firebase', shortCircuit: true };
         if (specifier === '../kiosk/cart.ts') return { url: 'stub://busy-cart', shortCircuit: true };
         if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://busy-snack', shortCircuit: true };

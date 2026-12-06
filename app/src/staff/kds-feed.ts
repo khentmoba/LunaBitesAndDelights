@@ -1,0 +1,529 @@
+// Deep KDS feed state machine: owns the live-listener -> cache-fallback ->
+// polling -> reconnect -> lookback-refresh ladder behind explicit commands
+// and injectable clock, cache, callable, and listener adapters.
+import { peekCache, writeCache } from './cache.ts';
+import { staffCall, type StaffCaller } from './call.ts';
+import {
+  KDS_LIMIT,
+  isClosedKdsStatus,
+  kdsSnapshotSignature,
+  mergeKdsOrders,
+  shouldReconnectOnVisible,
+  shouldSkipUnchangedLiveSnapshot,
+  type KdsOrder,
+} from './kds-data.ts';
+import { isAuthCode } from './session.ts';
+
+export const KDS_POLL_MS = 20_000;
+export const KDS_RECONNECT_MS = 60_000;
+export const KDS_INITIAL_FALLBACK_MS = 4_000;
+export const KDS_CACHE_FALLBACK_MS = 8_000;
+export const KDS_LOOKBACK_REFRESH_MS = 6 * 60 * 60 * 1000;
+const CACHE_WRITE_THROTTLE_MS = 2_000;
+
+export type KdsFeedMode = 'connecting' | 'live' | 'cached' | 'polling' | 'offline' | 'halted';
+
+export interface KdsFeedSnapshot {
+  mode: KdsFeedMode;
+  orders: KdsOrder[];
+  allOrders: KdsOrder[];
+  isLive: boolean;
+  fromCache: boolean;
+  isOffline: boolean;
+  connecting: boolean;
+  loading: boolean;
+  authHalted: boolean;
+  error: string | null;
+  truncated: boolean;
+  scanned: number;
+  /** Increments only when `orders` changes so the board avoids redundant DOM rebuilds. */
+  ordersVersion: number;
+}
+
+export interface KdsLiveEvent {
+  orders: KdsOrder[];
+  fromCache: boolean;
+  docCount: number;
+  hasDocChanges?: boolean;
+}
+
+export interface KdsFeedClock {
+  now: () => number;
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
+  setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearInterval: (id: ReturnType<typeof setInterval>) => void;
+}
+
+export interface KdsFeedCache {
+  peek: () => KdsOrder[] | null;
+  write: (orders: KdsOrder[]) => void;
+}
+
+export interface KdsFeedDeps {
+  isSignedIn: () => boolean;
+  listen: (
+    onEvent: (ev: KdsLiveEvent) => void,
+    onError: (err: { code?: unknown }) => void,
+  ) => Promise<() => void>;
+  call?: StaffCaller;
+  clock?: KdsFeedClock;
+  cache?: KdsFeedCache;
+  initialOffline?: boolean;
+  initialHidden?: boolean;
+  onHalt?: () => void;
+}
+
+export interface KdsFeed {
+  open(): Promise<void>;
+  sync(opts?: { silent?: boolean; force?: boolean }): Promise<void>;
+  retry(): void;
+  setShowCompleted(next: boolean): void;
+  setHidden(hidden: boolean): void;
+  setOffline(offline: boolean): void;
+  haltAuth(message: string): void;
+  getSnapshot(): KdsFeedSnapshot;
+  subscribe(listener: (snap: KdsFeedSnapshot) => void): () => void;
+  dispose(): void;
+}
+
+const defaultClock: KdsFeedClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => (typeof window !== 'undefined' ? window.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms)) as ReturnType<typeof setTimeout>,
+  clearTimeout: (id) => (typeof window !== 'undefined' ? window.clearTimeout(id as unknown as number) : globalThis.clearTimeout(id)),
+  setInterval: (fn, ms) => (typeof window !== 'undefined' ? window.setInterval(fn, ms) : globalThis.setInterval(fn, ms)) as ReturnType<typeof setInterval>,
+  clearInterval: (id) => (typeof window !== 'undefined' ? window.clearInterval(id as unknown as number) : globalThis.clearInterval(id)),
+};
+
+const defaultCache: KdsFeedCache = {
+  peek: () => peekCache<KdsOrder[]>('kds-board'),
+  write: (orders) => writeCache('kds-board', orders),
+};
+
+function computeMode(state: {
+  authHalted: boolean;
+  isOffline: boolean;
+  isLive: boolean;
+  fromCache: boolean;
+  connecting: boolean;
+}): KdsFeedMode {
+  if (state.authHalted) return 'halted';
+  if (state.isOffline) return 'offline';
+  if (state.isLive && state.fromCache) return 'cached';
+  if (state.isLive) return 'live';
+  if (state.connecting) return 'connecting';
+  return 'polling';
+}
+
+export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
+  const clock = deps.clock ?? defaultClock;
+  const cache = deps.cache ?? defaultCache;
+  const call = deps.call ?? staffCall;
+
+  let polled: KdsOrder[] = [];
+  let polledFresh = false;
+  let live: KdsOrder[] | null = null;
+  let allOrders: KdsOrder[] = [];
+  let orders: KdsOrder[] = [];
+  let showCompleted = false;
+  let isLive = false;
+  let fromCache = false;
+  let isOffline = deps.initialOffline ?? false;
+  let hidden = deps.initialHidden ?? false;
+  let hiddenAt = hidden ? clock.now() : 0;
+  let connecting = false;
+  let loading = false;
+  let authHalted = false;
+  let error: string | null = null;
+  let truncated = false;
+  let scanned = 0;
+  let ordersVersion = 0;
+
+  let disposed = false;
+  let fetchInFlight = false;
+  let fetchSeq = 0;
+  let liveSignature = '';
+  let lastCacheWriteAt: number | null = null;
+
+  let unsub: (() => void) | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let reconnectTimer: ReturnType<typeof setInterval> | null = null;
+  let initialFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let cacheFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let lookbackTimer: ReturnType<typeof setInterval> | null = null;
+
+  const listeners = new Set<(snap: KdsFeedSnapshot) => void>();
+
+  function getSnapshot(): KdsFeedSnapshot {
+    return {
+      mode: computeMode({ authHalted, isOffline, isLive, fromCache, connecting }),
+      orders,
+      allOrders,
+      isLive,
+      fromCache,
+      isOffline,
+      connecting,
+      loading,
+      authHalted,
+      error,
+      truncated,
+      scanned,
+      ordersVersion,
+    };
+  }
+
+  function emit() {
+    if (disposed) return;
+    const snap = getSnapshot();
+    for (const fn of listeners) fn(snap);
+  }
+
+  function clearInitialFallback() {
+    if (initialFallbackTimer !== null) {
+      clock.clearTimeout(initialFallbackTimer);
+      initialFallbackTimer = null;
+    }
+  }
+
+  function clearCacheFallback() {
+    if (cacheFallbackTimer !== null) {
+      clock.clearTimeout(cacheFallbackTimer);
+      cacheFallbackTimer = null;
+    }
+  }
+
+  function clearPollAndReconnect() {
+    if (pollTimer !== null) {
+      clock.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (reconnectTimer !== null) {
+      clock.clearInterval(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function stopTimersAndListener() {
+    unsub?.();
+    unsub = null;
+    clearInitialFallback();
+    clearCacheFallback();
+    clearPollAndReconnect();
+    if (lookbackTimer !== null) {
+      clock.clearInterval(lookbackTimer);
+      lookbackTimer = null;
+    }
+  }
+
+  function publish() {
+    allOrders = mergeKdsOrders(live ?? [], polled, polledFresh);
+    orders = showCompleted ? allOrders : allOrders.filter((o) => !isClosedKdsStatus(o.status));
+    ordersVersion++;
+    const now = clock.now();
+    if (lastCacheWriteAt === null || now - lastCacheWriteAt >= CACHE_WRITE_THROTTLE_MS) {
+      cache.write(orders);
+      lastCacheWriteAt = now;
+    }
+    loading = false;
+    emit();
+  }
+
+  function ensureFallbackTimers() {
+    if (pollTimer === null) {
+      pollTimer = clock.setInterval(() => {
+        if (!hidden && !isOffline && deps.isSignedIn()) void sync({ silent: true });
+      }, KDS_POLL_MS);
+    }
+    if (reconnectTimer === null) {
+      reconnectTimer = clock.setInterval(() => {
+        if (!disposed && !isOffline && (!isLive || fromCache) && !connecting && deps.isSignedIn()) {
+          void startLiveListener();
+        }
+      }, KDS_RECONNECT_MS);
+    }
+  }
+
+  function haltAuth(message: string) {
+    authHalted = true;
+    fetchSeq++;
+    fetchInFlight = false;
+    stopTimersAndListener();
+    connecting = false;
+    isLive = false;
+    loading = false;
+    error = message;
+    deps.onHalt?.();
+    emit();
+  }
+
+  function fallBackToPolling() {
+    unsub?.();
+    unsub = null;
+    liveSignature = '';
+    live = null;
+    polledFresh = false;
+    clearInitialFallback();
+    clearCacheFallback();
+    connecting = false;
+    isLive = false;
+    if (disposed || authHalted) return;
+    emit();
+    if (!polled.length) void sync({ silent: true });
+    ensureFallbackTimers();
+  }
+
+  async function sync(opts: { silent?: boolean; force?: boolean } = {}): Promise<void> {
+    const silent = opts.silent ?? false;
+    const force = opts.force ?? false;
+    if (disposed || authHalted || !deps.isSignedIn()) return;
+    if (silent && !force && fetchInFlight) return;
+    const seq = ++fetchSeq;
+    fetchInFlight = true;
+    if (!silent) loading = true;
+    error = null;
+    emit();
+    try {
+      const res = await call<{
+        success?: boolean;
+        orders?: KdsOrder[];
+        message?: string;
+        truncated?: boolean;
+        scanned?: number;
+      }>(
+        'getActiveOrders',
+        { includeCompleted: showCompleted },
+        {
+          logoutOnAuth: false,
+          prefix: 'Could not load live orders',
+          offline: 'Connection error while loading live orders. Tap RETRY to sync.',
+        },
+      );
+      if (disposed || seq !== fetchSeq) return;
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          haltAuth(`Staff session expired or unauthorized (${res.code}). Please sign in again.`);
+          return;
+        }
+        error = res.message;
+        loading = false;
+        emit();
+        return;
+      }
+      const data = res.data;
+      if (data.success === true) {
+        polled = data.orders ?? [];
+        polledFresh = true;
+        if (!isLive || fromCache) {
+          live = null;
+          liveSignature = '';
+        }
+        truncated = data.truncated === true;
+        scanned = typeof data.scanned === 'number' && Number.isFinite(data.scanned) ? data.scanned : 0;
+        publish();
+      } else {
+        error = data.message ?? 'Failed to load active orders.';
+        loading = false;
+        emit();
+      }
+    } finally {
+      if (seq === fetchSeq) fetchInFlight = false;
+    }
+  }
+
+  async function startLiveListener(silent = false): Promise<void> {
+    if (disposed || authHalted || connecting) return;
+    if (!silent) {
+      connecting = true;
+      emit();
+    }
+    clearInitialFallback();
+    initialFallbackTimer = clock.setTimeout(() => {
+      initialFallbackTimer = null;
+      if (disposed || authHalted || (isLive && !fromCache)) return;
+      clearCacheFallback();
+      connecting = false;
+      live = null;
+      liveSignature = '';
+      emit();
+      if (!polled.length && deps.isSignedIn()) void sync({ silent: true });
+      ensureFallbackTimers();
+    }, KDS_INITIAL_FALLBACK_MS);
+
+    try {
+      const nextUnsub = await deps.listen(
+        (ev) => {
+          if (disposed || authHalted) return;
+          connecting = false;
+          const wasLive = isLive;
+          isLive = true;
+          fromCache = ev.fromCache;
+          if (!fromCache) {
+            clearInitialFallback();
+            clearCacheFallback();
+            clearPollAndReconnect();
+            fetchSeq++;
+            fetchInFlight = false;
+            error = null;
+            truncated = ev.docCount >= KDS_LIMIT;
+            scanned = ev.docCount;
+          } else if (!isOffline && pollTimer === null && cacheFallbackTimer === null) {
+            cacheFallbackTimer = clock.setTimeout(() => {
+              cacheFallbackTimer = null;
+              if (disposed || authHalted || !fromCache || isOffline || !deps.isSignedIn()) return;
+              live = null;
+              liveSignature = '';
+              void sync({ silent: true });
+              ensureFallbackTimers();
+            }, KDS_CACHE_FALLBACK_MS);
+          }
+
+          if (fromCache && polledFresh) {
+            if (!fetchInFlight) loading = false;
+            emit();
+            return;
+          }
+          if (
+            wasLive &&
+            live !== null &&
+            !polledFresh &&
+            polled.length === 0 &&
+            ev.hasDocChanges === false
+          ) {
+            if (!fetchInFlight) loading = false;
+            emit();
+            return;
+          }
+
+          const nextSignature = kdsSnapshotSignature(ev.orders);
+          const unchanged = shouldSkipUnchangedLiveSnapshot(
+            wasLive,
+            nextSignature,
+            liveSignature,
+            polled.length,
+            fromCache,
+            polledFresh,
+          );
+          if (unchanged) {
+            if (!fetchInFlight) loading = false;
+            emit();
+            return;
+          }
+          liveSignature = nextSignature;
+          polled = [];
+          polledFresh = false;
+          live = ev.orders;
+          publish();
+        },
+        (err) => {
+          if (disposed || authHalted) return;
+          const code = typeof err?.code === 'string' ? err.code.replace(/^firestore\//, '') : '';
+          if (isAuthCode(code)) {
+            haltAuth(`Staff session expired or unauthorized (${code}). Please sign in again.`);
+            return;
+          }
+          fallBackToPolling();
+        },
+      );
+      if (disposed || authHalted) {
+        nextUnsub();
+        connecting = false;
+        return;
+      }
+      unsub?.();
+      unsub = nextUnsub;
+    } catch {
+      fallBackToPolling();
+    }
+  }
+
+  async function open(): Promise<void> {
+    const cached = cache.peek();
+    if (cached?.length) {
+      polled = cached;
+      polledFresh = false;
+      publish();
+    }
+    loading = true;
+    emit();
+    await startLiveListener();
+    if (disposed || authHalted) return;
+    if (lookbackTimer === null) {
+      lookbackTimer = clock.setInterval(() => {
+        if (!disposed && isLive && deps.isSignedIn()) void startLiveListener(true);
+      }, KDS_LOOKBACK_REFRESH_MS);
+    }
+  }
+
+  function retry() {
+    if (disposed || authHalted) return;
+    void sync({ force: true });
+    if (!isLive || fromCache) void startLiveListener();
+  }
+
+  function setShowCompleted(next: boolean) {
+    if (showCompleted === next) return;
+    showCompleted = next;
+    publish();
+    if (showCompleted && (!isLive || fromCache)) void sync({ force: true });
+  }
+
+  function setHidden(nextHidden: boolean) {
+    if (disposed) return;
+    hidden = nextHidden;
+    if (hidden) {
+      hiddenAt = clock.now();
+      return;
+    }
+    const hiddenMs = hiddenAt > 0 ? Math.max(0, clock.now() - hiddenAt) : 0;
+    hiddenAt = 0;
+    if (!isOffline && deps.isSignedIn()) {
+      if (!isLive || fromCache) void sync({ silent: true });
+      if (shouldReconnectOnVisible({ isOffline, isLive, fromCache, connecting, hiddenMs })) {
+        void startLiveListener();
+      }
+    }
+  }
+
+  function setOffline(nextOffline: boolean) {
+    if (disposed) return;
+    isOffline = nextOffline;
+    if (isOffline) {
+      connecting = false;
+      clearInitialFallback();
+      clearCacheFallback();
+      emit();
+      return;
+    }
+    emit();
+    if ((!isLive || fromCache) && deps.isSignedIn()) {
+      void sync({ silent: true });
+      if (!connecting) void startLiveListener();
+    }
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    cache.write(orders);
+    stopTimersAndListener();
+    listeners.clear();
+  }
+
+  function subscribe(listener: (snap: KdsFeedSnapshot) => void): () => void {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }
+
+  return {
+    open,
+    sync,
+    retry,
+    setShowCompleted,
+    setHidden,
+    setOffline,
+    haltAuth,
+    getSnapshot,
+    subscribe,
+    dispose,
+  };
+}

@@ -19,16 +19,14 @@ import {
 import {
   expectedPaidAmountPhp,
   fetchCheckoutSessionDetailed,
-  firstPaymentId,
   hasPaidPayment,
-  hasPaidPaymentForAmount,
   isCheckoutSessionReusable,
   markOrderPaidOnce,
-  paidPaymentAmountCentavos,
   paymongoAuthHeader,
   requireOrderAccess,
   requireOrderDoc,
 } from './paymongo';
+import { settleVerifiedPaidSession } from './settlement';
 import { feesTotalOf, normalizeStoredFees } from '../orders/fees';
 
 const PAYMONGO_API = 'https://api.paymongo.com/v2/checkout_sessions';
@@ -220,6 +218,33 @@ export function validateAndPriceItems(
 }
 
 /**
+ * Returns the cached PayMongo checkout `{ sessionId, checkoutUrl }` stored on
+ * an order when it is still fresh and has not been superseded.
+ */
+export function findReusableStoredCheckout(
+  orderData: Record<string, any>,
+  nowMs = Date.now(),
+  supersededSessionId?: string,
+): { sessionId: string; checkoutUrl: string } | null {
+  if (
+    orderData.paymentStatus === 'AWAITING_PAYMENT' &&
+    typeof orderData.checkoutUrl === 'string' &&
+    orderData.checkoutUrl.length > 0 &&
+    typeof orderData.checkoutSessionId === 'string' &&
+    orderData.checkoutSessionId.length > 0 &&
+    orderData.checkoutSessionId !== supersededSessionId &&
+    typeof orderData.checkoutCreatedAt === 'number' &&
+    nowMs - orderData.checkoutCreatedAt < CHECKOUT_REUSE_MS
+  ) {
+    return {
+      sessionId: orderData.checkoutSessionId,
+      checkoutUrl: orderData.checkoutUrl,
+    };
+  }
+  return null;
+}
+
+/**
  * Reconciles an already-paid PayMongo session discovered during checkout reuse,
  * returning true when the order is confirmed PAID for the expected amount.
  */
@@ -230,18 +255,19 @@ export async function reconcilePaidCheckoutSession(
   payments: any[],
   markPaid = markOrderPaidOnce,
 ): Promise<boolean> {
-  const expectedTotal = expectedPaidAmountPhp(orderData);
-  if (!hasPaidPaymentForAmount(payments, expectedTotal)) return false;
-  const paymentId = firstPaymentId(payments);
-  const paidCentavos = paidPaymentAmountCentavos(payments);
-  const { transitioned, alreadyPaid } = await markPaid(
-    orderRef,
-    paymentId,
-    String(orderData.orderId || ''),
-    sessionId,
-    paidCentavos ?? undefined,
+  const outcome = await settleVerifiedPaidSession(
+    {
+      orderRef,
+      orderDocId: orderRef.id,
+      sessionId,
+      payments,
+      referenceNumber: String(orderData.orderId || ''),
+      source: 'checkout_reuse',
+      expectedTotalPhp: expectedPaidAmountPhp(orderData),
+    },
+    { db: (orderRef.firestore ?? {}) as FirebaseFirestore.Firestore, markPaid, recordException: async () => {} },
   );
-  return transitioned || alreadyPaid;
+  return outcome.status === 'applied' || outcome.status === 'already_paid';
 }
 
 /** Rejects orders that cannot accept a new PayMongo checkout session. */
@@ -285,20 +311,12 @@ export async function claimCheckoutCreationLease(
     }
     const current = snap.data()!;
     assertOrderCheckoutEligible(current);
-    if (
-      current.paymentStatus === 'AWAITING_PAYMENT' &&
-      typeof current.checkoutUrl === 'string' &&
-      current.checkoutUrl.length > 0 &&
-      typeof current.checkoutSessionId === 'string' &&
-      current.checkoutSessionId.length > 0 &&
-      current.checkoutSessionId !== supersededSessionId &&
-      typeof current.checkoutCreatedAt === 'number' &&
-      nowMs - current.checkoutCreatedAt < CHECKOUT_REUSE_MS
-    ) {
+    const reusable = findReusableStoredCheckout(current, nowMs, supersededSessionId);
+    if (reusable) {
       return {
         action: 'reuse',
-        sessionId: current.checkoutSessionId,
-        checkoutUrl: current.checkoutUrl,
+        sessionId: reusable.sessionId,
+        checkoutUrl: reusable.checkoutUrl,
       };
     }
     const creatingAt = current.checkoutCreatingAt;
@@ -336,16 +354,8 @@ export async function persistCheckoutSession(
         ? [current.checkoutSessionId]
         : []);
     const mergedIds = Array.from(new Set([...prevIds, parsedCheckout.sessionId])).slice(-5);
-    if (
-      current.paymentStatus === 'AWAITING_PAYMENT' &&
-      typeof current.checkoutUrl === 'string' &&
-      current.checkoutUrl.length > 0 &&
-      typeof current.checkoutSessionId === 'string' &&
-      current.checkoutSessionId.length > 0 &&
-      current.checkoutSessionId !== supersededSessionId &&
-      typeof current.checkoutCreatedAt === 'number' &&
-      nowMs - current.checkoutCreatedAt < CHECKOUT_REUSE_MS
-    ) {
+    const reusable = findReusableStoredCheckout(current, nowMs, supersededSessionId);
+    if (reusable) {
       // Concurrent call won first: keep its URL as primary, but also record this session id so payment still reconciles.
       tx.set(orderRef, {
         checkoutSessionIds: mergedIds,
@@ -354,10 +364,7 @@ export async function persistCheckoutSession(
           ? {}
           : { initialCheckoutSessionId: current.checkoutSessionId }),
       }, { merge: true });
-      return {
-        sessionId: current.checkoutSessionId,
-        checkoutUrl: current.checkoutUrl,
-      };
+      return reusable;
     }
     const storedFeesTotal = feesTotalOf(normalizeStoredFees(current.fees));
     tx.set(orderRef, {
@@ -446,16 +453,9 @@ export const createCheckoutSession = onCall(
 
     // Reuse an existing fresh checkout session for this order instead of creating duplicates,
     // verifying with PayMongo first so an expired or failed link is replaced instead of recycled.
-    if (
-      orderData.paymentStatus === 'AWAITING_PAYMENT' &&
-      typeof orderData.checkoutUrl === 'string' &&
-      orderData.checkoutUrl.length > 0 &&
-      typeof orderData.checkoutSessionId === 'string' &&
-      orderData.checkoutSessionId.length > 0 &&
-      typeof orderData.checkoutCreatedAt === 'number' &&
-      Date.now() - orderData.checkoutCreatedAt < CHECKOUT_REUSE_MS
-    ) {
-      const liveCheck = await fetchCheckoutSessionDetailed(orderData.checkoutSessionId, auth);
+    const storedCheckout = findReusableStoredCheckout(orderData);
+    if (storedCheckout) {
+      const liveCheck = await fetchCheckoutSessionDetailed(storedCheckout.sessionId, auth);
       if (liveCheck.status === 'ok' && hasPaidPayment(liveCheck.session.payments)) {
         const reconciled = await reconcilePaidCheckoutSession(
           orderRef,
