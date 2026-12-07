@@ -92,7 +92,7 @@ try {
     const t0 = Date.now();
     await evaluate(`document.querySelector('[data-confirm]').click(), true`);
     let path = '';
-    while (Date.now() - t0 < 30000 && path !== '/kiosk/receipt') { await sleep(200); path = await evaluate('location.pathname').catch(() => ''); }
+    while (Date.now() - t0 < 30000 && path.replace(/\/$/, '') !== '/kiosk/receipt') { await sleep(200); path = await evaluate('location.pathname').catch(() => ''); }
     const elapsed = Date.now() - t0;
     await sleep(1500);
     const receipt = await evaluate(`({
@@ -112,7 +112,7 @@ try {
     const snap = orderId ? await db.collection('orders').where('orderId', '==', orderId).get() : null;
     const doc = snap?.docs[0];
     const saved = doc ? { id: doc.id, ...doc.data(), timestamp: doc.data().timestamp?.toDate().toISOString() } : null;
-    results.push({ run: run.name, button, reachedReceipt: path === '/kiosk/receipt', elapsedMs: elapsed, receipt, saved, screenshot: shot, errors });
+    results.push({ run: run.name, button, reachedReceipt: path.replace(/\/$/, '') === '/kiosk/receipt', elapsedMs: elapsed, receipt, saved, screenshot: shot, errors });
     s.ws.close();
     await browser.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
   }

@@ -72,11 +72,11 @@ for (let i = 0; i < 3; i += 1) {
 const { server, port } = await startEmulatorSiteServer(siteDir);
 
 const SCREENS = [
-  { nav: 'Overview', path: '/staff/dashboard', root: '.dash .stat', active: '/staff/dashboard', blush: true },
-  { nav: 'Menu', path: '/staff/menu', root: '.smenu [data-menu-list] .smenu-item', active: '/staff/menu', blush: true },
-  { nav: 'Reports', path: '/staff/analytics', root: '.rep .rep__main .rcard', active: '/staff/analytics', blush: true },
-  { nav: 'Notes', path: '/staff/notes', root: '.snotes [data-notes-body] .snotes-card', active: '/staff/notes', blush: true },
-  { nav: 'Live Orders', path: '/staff/kds', root: '.kds [data-board] .kcol', active: '/staff/kds', blush: false },
+  { nav: 'Overview', path: '/staff/dashboard/', root: '.dash .stat', active: '/staff/dashboard/', blush: true },
+  { nav: 'Menu', path: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item', active: '/staff/menu/', blush: true },
+  { nav: 'Reports', path: '/staff/analytics/', root: '.rep .rep__main .rcard', active: '/staff/analytics/', blush: true },
+  { nav: 'Notes', path: '/staff/notes/', root: '.snotes [data-notes-body] .snotes-card', active: '/staff/notes/', blush: true },
+  { nav: 'Live Orders', path: '/staff/kds/', root: '.kds [data-board] .kcol', active: '/staff/kds/', blush: false },
 ];
 
 const results = [];
@@ -199,9 +199,9 @@ try {
 
   // ---- Back and Forward ----
   const back = [
-    { steps: 1, expect: '/staff/notes', root: '.snotes [data-notes-body] .snotes-card' },
-    { steps: 2, expect: '/staff/analytics', root: '.rep .rep__main .rcard' },
-    { steps: 3, expect: '/staff/menu', root: '.smenu [data-menu-list] .smenu-item' },
+    { steps: 1, expect: '/staff/notes/', root: '.snotes [data-notes-body] .snotes-card' },
+    { steps: 2, expect: '/staff/analytics/', root: '.rep .rep__main .rcard' },
+    { steps: 3, expect: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item' },
   ];
   for (const b of back) {
     await evaluate(`history.go(-1), true`);
@@ -210,11 +210,11 @@ try {
     await sleep(200);
   }
   await evaluate(`history.go(3), true`);
-  check('forward returns to the board', await waitFor(`location.pathname === '/staff/kds' && !!document.querySelector('.kds [data-board] .kcol')`, 15000));
+  check('forward returns to the board', await waitFor(`location.pathname === '/staff/kds/' && !!document.querySelector('.kds [data-board] .kcol')`, 15000));
   await sleep(300);
 
   // ---- a cached screen still has its data ----
-  await evaluate(`document.querySelector('.snav__link[href="/staff/dashboard"]').click(), true`);
+  await evaluate(`document.querySelector('.snav__link[href="/staff/dashboard/"]').click(), true`);
   await waitFor(`!!document.querySelector('.dash .stat')`);
   const stats = await evaluate(`[...document.querySelectorAll('.stat__value')].map((v) => v.textContent)`);
   check('overview paints numbers from cache', stats.length > 0 && stats.some((v) => v && v !== '₱0'), JSON.stringify(stats));
@@ -223,10 +223,10 @@ try {
   for (const [w, h] of [[320, 720], [390, 844], [768, 1024], [1440, 900]]) {
     await s.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: w < 500 ? 2 : 1, mobile: w < 500 });
     await sleep(400);
-    for (const screen of [{ nav: 'Overview', href: '/staff/dashboard' }, { nav: 'Menu', href: '/staff/menu' }, { nav: 'Live Orders', href: '/staff/kds' }]) {
+    for (const screen of [{ nav: 'Overview', href: '/staff/dashboard/' }, { nav: 'Menu', href: '/staff/menu/' }, { nav: 'Live Orders', href: '/staff/kds/' }]) {
       await evaluate(`document.querySelector('.snav__link[href="${screen.href}"]').click(), true`);
       await sleep(900);
-      const name = await shoot(`ts-staff-nav-${screen.href.split('/').pop()}-${w}.png`);
+      const name = await shoot(`ts-staff-nav-${screen.href.split('/').filter(Boolean).pop()}-${w}.png`);
       check(`screenshot ${name}`, true);
     }
   }
