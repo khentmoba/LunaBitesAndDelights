@@ -1,7 +1,7 @@
 // Shared Chrome DevTools Protocol client, CLI flag parser, and emulator static
 // site server for E2E and parity scripts in tool/.
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './emulator_ports.mjs';
 
@@ -67,10 +67,27 @@ export async function connectCdp(wsUrl) {
 }
 
 /**
+ * Refuses to serve a production build to emulator-backed E2E scripts, because a
+ * production bundle has no emulator branch and would hit live Firebase.
+ */
+export function assertEmulatorBuild(siteDir) {
+  const astroDir = join(siteDir, '_astro');
+  const ok =
+    existsSync(astroDir) &&
+    readdirSync(astroDir).some((f) => f.endsWith('.js') && readFileSync(join(astroDir, f), 'utf8').includes('127.0.0.1:9099'));
+  if (!ok) {
+    throw new Error(
+      `${siteDir} is not an emulator build; run PUBLIC_FIREBASE_EMULATORS=1 npm --prefix app run build (or npm run e2e) first`,
+    );
+  }
+}
+
+/**
  * Serves a built static site on an ephemeral localhost port, rewriting baked-in
  * emulator ports to this run's `LUNA_EMULATOR_*_PORT` values.
  */
 export async function startEmulatorSiteServer(siteDir, { fallback404 = false, headersFor = null } = {}) {
+  assertEmulatorBuild(siteDir);
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://x');
     const p = normalize(decodeURIComponent(pathname)).replace(/^[\\/]+/, '');

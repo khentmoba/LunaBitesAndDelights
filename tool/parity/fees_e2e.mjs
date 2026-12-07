@@ -7,7 +7,7 @@
 //   npm run e2e:fees
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -22,6 +22,7 @@ const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'securit
 const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
+mkdirSync(outDir, { recursive: true });
 const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) throw new Error('Run inside emulators:exec with a demo- project');
@@ -33,7 +34,7 @@ const PIN = '246810';
 const ORDER_ID = 'e2e-fees-1';
 const ORDER_ITEMS = [
   { name: 'S3 – Shawarma Rice', variant: '', price: 99, quantity: 2 },
-  { name: 'Milo Craze', variant: 'Oreo', price: 65, quantity: 1 },
+  { name: 'Milo Dinosaur', variant: '', price: 65, quantity: 1 },
 ];
 const FOOD_TOTAL = 263;
 

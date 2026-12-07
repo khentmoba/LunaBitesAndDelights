@@ -10,7 +10,7 @@
 //     --only auth,firestore,functions "node ../tool/parity/staff_e2e.mjs --out=../docs/evidence"
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,7 @@ const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'securit
 const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
+mkdirSync(outDir, { recursive: true });
 const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) throw new Error('Run inside emulators:exec with a demo- project');
@@ -39,7 +40,7 @@ await db.doc('staff_accounts/anna').set({ username: 'anna', role: 'staff', pinHa
 const now = new Date();
 await db.doc(`orders/${ORDER_ID}`).set({
   orderId: 'LU-E2E-001', customerName: 'Ana Reyes', customerPhone: '09171234567', customerAddress: 'Purok 5, Poblacion Magallanes',
-  items: [{ name: 'S3 – Shawarma Rice', variant: '', price: 99, quantity: 2 }, { name: 'Milo Craze', variant: 'Oreo', price: 65, quantity: 1 }],
+  items: [{ name: 'S3 – Shawarma Rice', variant: '', price: 99, quantity: 2 }, { name: 'Milo Dinosaur', variant: '', price: 65, quantity: 1 }],
   totalAmount: 263, type: 'Pickup', entryType: 'Kiosk', paymentMethod: 'Cash', paymentStatus: 'NOT PAID', status: 'Pending',
   dateLabel: new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10), timestamp: Timestamp.fromDate(now),
 });

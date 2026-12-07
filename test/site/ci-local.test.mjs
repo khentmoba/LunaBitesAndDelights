@@ -5,9 +5,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, isDepsCurrent, loadSteps, unresolvedEnv } from '../../tool/ci-local.mjs';
+import { ciSummary, isDepsCurrent, isFastSkippedStep, loadSteps, unresolvedEnv } from '../../tool/ci-local.mjs';
 import { checkPrProof, collectLocalChangedFiles } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
+import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
+import { parseShotSpec } from '../../tool/screenshot.mjs';
+import { assertEmulatorBuild } from '../../tool/parity/cdp.mjs';
+import { ORDER_E2E_CART } from '../../tool/parity/order_e2e.mjs';
+import { menuSections } from '../../app/src/data/menu.ts';
+import { GENERATED_MENU_PRICES } from '../../functions/src/menu/generated_catalog.ts';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('ci-local reads every pr-checks job with its working directory', () => {
   const jobs = Object.fromEntries(loadSteps().map((j) => [j.job, j.steps.map((s) => `${s.cwd}: ${s.run.trim()}`)]));
@@ -173,4 +181,67 @@ test('with-java21 cleans up its ephemeral Firebase config on normal exit', { ski
     .readdirSync(repoRoot)
     .filter((name) => name.startsWith('.firebase-ephemeral-') && !before.has(name));
   assert.deepEqual(leaked, []);
+});
+
+test('ci-local --fast skips only network-bound outdated/audit steps', () => {
+  assert.equal(isFastSkippedStep({ run: 'npm outdated || true' }), true);
+  assert.equal(isFastSkippedStep({ run: 'npm audit --omit=dev --audit-level=high' }), true);
+  assert.equal(isFastSkippedStep({ run: 'npm test' }), false);
+  assert.equal(isFastSkippedStep({ run: 'npm run build' }), false);
+});
+
+test('e2e runner parses suite lists, flags, and rejects unknown suites', () => {
+  assert.deepEqual(parseE2eArgs([]).suites, DEFAULT_E2E_SUITES);
+  assert.deepEqual(parseE2eArgs(['order', 'staff,nav', '--no-build']).suites, ['order', 'staff', 'nav']);
+  assert.equal(parseE2eArgs(['--no-build']).noBuild, true);
+  assert.throws(() => parseE2eArgs(['bogus']), /Unknown E2E suite/);
+});
+
+test('screenshot batch --shot spec parser handles valid and invalid specs', () => {
+  assert.deepEqual(parseShotSpec('/kiosk/menu/@390x844=out/menu-390.png'), {
+    target: '/kiosk/menu/',
+    width: 390,
+    height: 844,
+    out: 'out/menu-390.png',
+  });
+  assert.deepEqual(parseShotSpec('/kiosk/cart?cart=1@390x844=out/cart-390.png'), {
+    target: '/kiosk/cart?cart=1',
+    width: 390,
+    height: 844,
+    out: 'out/cart-390.png',
+  });
+  assert.throws(() => parseShotSpec('missing-equals'), /Invalid --shot/);
+  assert.throws(() => parseShotSpec('/kiosk@bad=a.png'), /Invalid --shot/);
+});
+
+test('assertEmulatorBuild rejects production builds and accepts emulator builds', () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'luna-emu-guard-'));
+  try {
+    fs.mkdirSync(join(dir, '_astro'));
+    fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'const projectId="lunaexpress";');
+    assert.throws(() => assertEmulatorBuild(dir), /not an emulator build/);
+    fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'connectAuthEmulator(a,"http://127.0.0.1:9099")');
+    assert.doesNotThrow(() => assertEmulatorBuild(dir));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('order_e2e cart fixtures match canonical menu catalog and server prices', () => {
+  const byId = new Map(
+    menuSections.flatMap((s) => s.items).filter((i) => !i.isHeader).map((i) => [i.id, i]),
+  );
+  for (const item of ORDER_E2E_CART) {
+    const canonical = byId.get(item.id);
+    assert.ok(canonical, `order_e2e fixture id "${item.id}" missing from app/src/data/menu.ts`);
+    assert.equal(item.name, canonical.name, `order_e2e fixture name drifted for ${item.id}`);
+    assert.ok(
+      GENERATED_MENU_PRICES[item.name]?.includes(item.price),
+      `order_e2e price mismatch for ${item.name}`,
+    );
+    if (item.variant) {
+      const variants = (canonical.variants ?? []).map((v) => v.name);
+      assert.ok(variants.includes(item.variant), `order_e2e variant "${item.variant}" missing on ${item.name}`);
+    }
+  }
 });

@@ -7,12 +7,18 @@
 //     --only auth,firestore,functions "node ../tool/parity/order_e2e.mjs --out=../docs/evidence"
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './cdp.mjs';
 
+export const ORDER_E2E_CART = [
+  { id: 'sm3', name: 'S3 – Shawarma Rice', emoji: '', imageUrl: 'images/sulit_shawarma.webp', variant: '', price: 99, quantity: 2 },
+  { id: 'mc1', name: 'Milo Dinosaur', emoji: '', imageUrl: 'images/milo_dinosaur.webp', variant: '', price: 65, quantity: 1 },
+];
+
+async function main() {
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
 const { initializeApp } = require('firebase-admin/app');
@@ -21,6 +27,7 @@ const { getFirestore } = require('firebase-admin/firestore');
 const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
+mkdirSync(outDir, { recursive: true });
 const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) throw new Error('Run inside emulators:exec with a demo- project');
@@ -29,10 +36,7 @@ const db = getFirestore(initializeApp({ projectId: process.env.GCLOUD_PROJECT })
 
 const { server, port } = await startEmulatorSiteServer(siteDir);
 
-const CART = [
-  { id: 'sm3', name: 'S3 – Shawarma Rice', emoji: '', imageUrl: 'images/sulit_shawarma.webp', variant: '', price: 99, quantity: 2 },
-  { id: 'mc1', name: 'Milo Craze', emoji: '', imageUrl: '', variant: 'Oreo', price: 65, quantity: 1 },
-];
+const CART = ORDER_E2E_CART;
 const RUNS = [
   { name: 'pickup-cash', type: 'Pickup', draft: null },
   {
@@ -124,3 +128,6 @@ const out = join(outDir, 'ts-kiosk-order-e2e.json');
 writeFileSync(out, JSON.stringify(results, null, 2) + '\n');
 console.log(JSON.stringify(results, null, 2));
 if (results.some((r) => !r.reachedReceipt || !r.saved)) process.exit(1);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

@@ -10,11 +10,11 @@
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './parity/cdp.mjs';
+import { assertEmulatorBuild, connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -34,13 +34,7 @@ mkdirSync(outDir, { recursive: true });
 
 // A production build has no emulator branch, so the page would sign in against
 // production Firebase: refuse before a single PIN reaches it.
-const astroDir = join(siteDir, '_astro');
-const emulatorBuild =
-  existsSync(astroDir) &&
-  readdirSync(astroDir).some((f) => f.endsWith('.js') && readFileSync(join(astroDir, f), 'utf8').includes('127.0.0.1:9099'));
-if (!emulatorBuild) {
-  throw new Error(`${siteDir} is not an emulator build; run PUBLIC_FIREBASE_EMULATORS=1 npm --prefix app run build first`);
-}
+assertEmulatorBuild(siteDir);
 
 initializeApp({ projectId: process.env.GCLOUD_PROJECT });
 const db = getFirestore();
