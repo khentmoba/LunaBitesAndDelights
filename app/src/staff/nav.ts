@@ -16,11 +16,11 @@ export interface StaffNavItem {
 }
 
 export const STAFF_NAV_ITEMS: readonly StaffNavItem[] = [
-  { id: 'kds', href: '/staff/kds', label: 'Live Orders', shortLabel: 'Orders', icon: 'outdoor_grill_rounded' },
-  { id: 'dashboard', href: '/staff/dashboard', label: 'Overview', shortLabel: 'Home', icon: 'dashboard_rounded' },
-  { id: 'menu', href: '/staff/menu', label: 'Menu', shortLabel: 'Menu', icon: 'menu_book_rounded' },
-  { id: 'reports', href: '/staff/analytics', label: 'Reports', shortLabel: 'Reports', icon: 'bar_chart_rounded' },
-  { id: 'notes', href: '/staff/notes', label: 'Notes', shortLabel: 'Notes', icon: 'receipt_long_outlined' },
+  { id: 'kds', href: '/staff/kds/', label: 'Live Orders', shortLabel: 'Orders', icon: 'outdoor_grill_rounded' },
+  { id: 'dashboard', href: '/staff/dashboard/', label: 'Overview', shortLabel: 'Home', icon: 'dashboard_rounded' },
+  { id: 'menu', href: '/staff/menu/', label: 'Menu', shortLabel: 'Menu', icon: 'menu_book_rounded' },
+  { id: 'reports', href: '/staff/analytics/', label: 'Reports', shortLabel: 'Reports', icon: 'bar_chart_rounded' },
+  { id: 'notes', href: '/staff/notes/', label: 'Notes', shortLabel: 'Notes', icon: 'receipt_long_outlined' },
 ];
 
 export function staffNav(active: StaffSection, staff?: Staff | null): string {
@@ -32,7 +32,7 @@ export function staffNav(active: StaffSection, staff?: Staff | null): string {
 
   return `<nav class="snav" aria-label="Staff navigation">
   <div class="snav__inner">
-    <a class="snav__brand" href="/staff/dashboard" aria-label="Luna Staff Overview">
+    <a class="snav__brand" href="/staff/dashboard/" aria-label="Luna Staff Overview">
       <span class="snav__logo"><picture><source srcset="/img/luna-logo-240.avif" type="image/avif"><img src="/kiosk/images/luna_logo.webp" alt="" width="24" height="28" decoding="async"></picture></span>
       <span class="snav__brand-text">
         <span class="snav__brand-name">LUNA STAFF</span>
@@ -41,7 +41,7 @@ export function staffNav(active: StaffSection, staff?: Staff | null): string {
     </a>
     <div class="snav__links">${links}</div>
     <div class="snav__utils">
-      <a class="snav__pos" href="/kiosk/menu" title="Take a walk-in order">${icon('point_of_sale_outlined')}<span>POS Walk-In</span></a>
+      <a class="snav__pos" href="/kiosk/menu/" title="Take a walk-in order">${icon('point_of_sale_outlined')}<span>POS Walk-In</span></a>
       <button type="button" class="snav__util" data-snav="report" title="Send Telegram Daily Summary" aria-label="Send Telegram Daily Summary">${icon('telegram_rounded')}</button>
       <button type="button" class="snav__util snav__util--exit" data-snav="logout" title="Logout Staff Portal" aria-label="Logout Staff Portal">${icon('logout_rounded')}</button>
     </div>

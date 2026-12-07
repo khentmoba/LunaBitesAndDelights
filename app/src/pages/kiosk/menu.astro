@@ -42,11 +42,11 @@ function groups(items: MenuItem[]) {
         <img class="top__logo" src="/kiosk/images/luna_logo.webp" alt="" width="40" height="48" decoding="async">
       </picture>
       <h1 class="heading top__title">Luna Bites &amp; Delights</h1>
-      <a class="orders" href="/staff/kds" data-staff hidden>
+      <a class="orders" href="/staff/kds/" data-staff hidden>
         <span class="icon" aria-hidden="true">{glyph('outdoor_grill_rounded')}</span>
         <span>ORDERS</span>
       </a>
-      <a class="iconbtn" href="/kiosk/cart" data-cart-link aria-label="View order, 0 items">
+      <a class="iconbtn" href="/kiosk/cart/" data-cart-link aria-label="View order, 0 items">
         <span class="icon" aria-hidden="true">{glyph('shopping_bag_outlined')}</span>
         <span class="badge" data-cart-badge hidden>0</span>
       </a>
@@ -134,7 +134,7 @@ function groups(items: MenuItem[]) {
 </div>
 
 <footer class="orderbar" data-orderbar hidden>
-  <a class="filled orderbar__btn" href="/kiosk/cart">
+  <a class="filled orderbar__btn" href="/kiosk/cart/">
     <span class="icon" aria-hidden="true">{glyph('shopping_bag_outlined')}</span>
     <span data-orderbar-label>View order</span>
   </a>

@@ -192,12 +192,12 @@ ${loading ? '<div class="dprogress" role="progressbar" aria-label="Loading dashb
   ${stat('Items sold', String(stats.items), 'shopping_bag_rounded', 'var(--warning)')}
 </div>
 <div class="dhero">
-  <a class="dkds" href="/staff/kds">
+  <a class="dkds" href="/staff/kds/">
     <span class="dkds__icon">${icon('outdoor_grill_rounded')}</span>
     <span class="dkds__text"><span class="dkds__title">LIVE ORDERS KANBAN (KDS)</span><span class="dkds__sub">Kitchen display, audio alerts &amp; dispatch queue</span></span>
     ${icon('arrow_forward_rounded', 'dkds__arrow')}
   </a>
-  <a class="dwalk" href="/kiosk/menu">
+  <a class="dwalk" href="/kiosk/menu/">
     <span class="dwalk__icon">${icon('storefront_rounded')}</span>
     <span class="dwalk__title">New Walk-in Order</span>
     ${icon('arrow_forward_rounded', 'dwalk__arrow')}

@@ -351,12 +351,12 @@ ${staffNav('kds', getStaff())}
   <div class="kbar__actions kbar__actions--wide">
     <button type="button" class="kbar__ib${soundEnabled ? '' : ' is-off'}" data-act="sound" title="${soundEnabled ? 'Audio Alerts: ON (Tap to Mute)' : 'Audio Alerts: MUTED (Tap to Enable)'}" aria-label="${soundEnabled ? 'Mute audio alerts' : 'Enable audio alerts'}" aria-pressed="${soundEnabled}">${icon(soundEnabled ? 'volume_up_rounded' : 'volume_off_rounded')}</button>
     ${sync}
-    <a class="kbar__pos" href="/kiosk/menu">${icon('point_of_sale_outlined')}<span>POS WALK-IN</span></a>
+    <a class="kbar__pos" href="/kiosk/menu/">${icon('point_of_sale_outlined')}<span>POS WALK-IN</span></a>
     <button type="button" class="kbar__ib kbar__ib--exit" data-act="exit" title="Exit Staff Portal" aria-label="Exit Staff Portal">${icon('logout_rounded')}</button>
   </div>
   <div class="kbar__actions kbar__actions--narrow">
     ${sync}
-    <a class="kbar__pos" href="/kiosk/menu">${icon('point_of_sale_outlined')}<span>POS</span></a>
+    <a class="kbar__pos" href="/kiosk/menu/">${icon('point_of_sale_outlined')}<span>POS</span></a>
     <button type="button" class="kbar__ib kbar__ib--more" data-act="menu" title="Staff Menu" aria-label="Staff Menu" aria-haspopup="menu">${icon('more_vert')}</button>
   </div>`;
     if (html === barHtml) return;

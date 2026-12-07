@@ -19,7 +19,7 @@ const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', '
   <main class="co-empty" data-empty hidden>
     <span class="icon co-empty__icon" aria-hidden="true">{glyph('shopping_bag_outlined')}</span>
     <h2 class="co-empty__title">Your order slip is empty</h2>
-    <a class="btn-filled" href="/kiosk/menu">Browse the menu</a>
+    <a class="btn-filled" href="/kiosk/menu/">Browse the menu</a>
   </main>
 
   <main class="co" data-filled hidden>
@@ -86,7 +86,7 @@ const payments = [tile('pay', 'Cash', 'Cash', 'payments_rounded'), tile('pay', '
       </label>
 
       <div class="co-delivery" data-delivery-fields hidden>
-        <a class="co-pin" href="/kiosk/map" data-pin>
+        <a class="co-pin" href="/kiosk/map/" data-pin>
           <span class="icon co-pin__icon" aria-hidden="true" data-pin-icon>{glyph('add_location_alt_outlined')}</span>
           <span class="co-pin__text" data-pin-text>Tap to pin your location on map</span>
           <span class="icon co-pin__chev" aria-hidden="true">{glyph('chevron_right')}</span>
@@ -553,7 +553,7 @@ $('[data-add-fee]').addEventListener('click', () => {
     renderForm();
   });
 });
-document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => popTo('/kiosk/cart')));
+document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => popTo('/kiosk/cart/')));
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -623,7 +623,7 @@ async function submit() {
       // the menu page and show it there.
       try { sessionStorage.setItem('luna.notice', outcome.message); } catch {}
       cart.clear();
-      location.assign('/kiosk/menu');
+      location.assign('/kiosk/menu/');
     }
     return;
   }
@@ -634,14 +634,14 @@ async function submit() {
     draft.pendingCart = outcome.cartKey;
     persist();
     save(PENDING, outcome.pending);
-    location.assign('/kiosk/gcash');
+    location.assign('/kiosk/gcash/');
     return;
   }
 
   cart.clear();
   save(DRAFT, null);
   save(RECEIPT, outcome.receipt);
-  location.replace('/kiosk/receipt');
+  location.replace('/kiosk/receipt/');
 }
 
 cart.subscribe(renderCart);

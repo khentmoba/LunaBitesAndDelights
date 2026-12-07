@@ -815,17 +815,17 @@ test('staffNav renders all five workspace links with active aria-current and rol
     assert.equal(links.length, STAFF_NAV_ITEMS.length);
     const activeLinks = links.filter((el) => el.getAttribute('aria-current') === 'page');
     assert.equal(activeLinks.length, 1);
-    assert.equal(activeLinks[0].getAttribute('href'), '/staff/menu');
+    assert.equal(activeLinks[0].getAttribute('href'), '/staff/menu/');
     assert.ok(activeLinks[0].classList.contains('is-active'));
     assert.equal(doc.querySelector('.snav__role')?.textContent?.trim(), 'ADMIN');
-    assert.equal(doc.querySelector('.snav__pos')?.getAttribute('href'), '/kiosk/menu');
+    assert.equal(doc.querySelector('.snav__pos')?.getAttribute('href'), '/kiosk/menu/');
     assert.ok(doc.querySelector('button[data-snav="report"]'));
     assert.ok(doc.querySelector('button[data-snav="logout"]'));
 
     const staffDom = new JSDOM(`<!doctype html><div>${staffNav('kds', { username: 'cashier', role: 'staff', isAdmin: false })}</div>`);
     try {
       assert.equal(staffDom.window.document.querySelector('.snav__role')?.textContent?.trim(), 'STAFF');
-      assert.equal(staffDom.window.document.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/kds');
+      assert.equal(staffDom.window.document.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/kds/');
     } finally {
       staffDom.window.close();
     }
@@ -964,10 +964,10 @@ test('mountAnalytics and mountLifetime render unified staff nav and active repor
     const disposeB = mountLifetime(b, staff);
     await new Promise((r) => setTimeout(r, 20));
 
-    assert.equal(a.querySelector('.rtabs__tab[aria-current="page"]')?.getAttribute('href'), '/staff/analytics');
-    assert.equal(b.querySelector('.rtabs__tab[aria-current="page"]')?.getAttribute('href'), '/staff/lifetime');
-    assert.equal(a.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/analytics');
-    assert.equal(b.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/analytics');
+    assert.equal(a.querySelector('.rtabs__tab[aria-current="page"]')?.getAttribute('href'), '/staff/analytics/');
+    assert.equal(b.querySelector('.rtabs__tab[aria-current="page"]')?.getAttribute('href'), '/staff/lifetime/');
+    assert.equal(a.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/analytics/');
+    assert.equal(b.querySelector('.snav__link[aria-current="page"]')?.getAttribute('href'), '/staff/analytics/');
     disposeA();
     disposeB();
   } finally {

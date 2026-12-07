@@ -18,6 +18,8 @@ functions/lib/
 # Dependencies and Firebase local state
 node_modules/
 .firebase/
+# Font sources cached by tool/build_kiosk_fonts.py
+tool/fonts/.cache/
 
 # Environment / secrets
 .env

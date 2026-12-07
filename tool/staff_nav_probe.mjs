@@ -120,7 +120,7 @@ for (let i = 0; i < 3; i += 1) {
 function cacheFor(pathname) {
   if (pathname.startsWith('/_astro/')) return 'public, max-age=31536000, immutable';
   if (pathname.endsWith('.woff2')) return 'public, max-age=2592000';
-  if (/\.(webp|avif|png|jpg|jpeg|svg|ico)$/.test(pathname)) return 'public, max-age=86400';
+  if (/\.(webp|avif|png|jpg|jpeg|svg|ico)$/.test(pathname)) return 'public, max-age=604800';
   return 'no-cache';
 }
 

@@ -201,48 +201,50 @@ export const placeOrder = onCall(async (request) => {
 
   // Check idempotency before enforcing live stock/price overrides so retries of an
   // already-created order still deduplicate cleanly if staff edits the menu mid-retry.
-  if (rawIdempotencyKey) {
-    const candidateItems = normalizeRequestItemsForFingerprint(d.items);
-    if (candidateItems) {
-      const ref = db.collection('orders').doc(idempotentOrderDocId(rawIdempotencyKey));
-      const existingSnap = await ref.get();
-      if (existingSnap.exists) {
-        const existing = existingSnap.data()!;
-        const fpInput = {
-          entryType,
-          type,
-          paymentMethod,
-          customerName,
-          customerPhone,
-          customerAddress: customerAddressForHash,
-          lat: latForHash,
-          lng: lngForHash,
-          items: candidateItems,
-          fees,
-        };
-        const currentHash = orderPayloadFingerprint(fpInput);
-        const legacyHash = legacyOrderPayloadFingerprint(fpInput);
-        if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
-          logger.info(`Order ${String(existing.orderId || '')} (${ref.id}) deduplicated via idempotencyKey`);
-          return {
-            success: true,
-            docId: ref.id,
-            orderId: String(existing.orderId || ''),
-            totalAmount: Number(existing.totalAmount ?? 0),
-            items: Array.isArray(existing.items) ? existing.items : candidateItems,
-            fees: normalizeStoredFees(existing.fees),
-            ...(typeof existing.statusToken === 'string' && existing.statusToken
-              ? { statusToken: existing.statusToken }
-              : {}),
-          };
-        }
-        // Do not reject yet: custom items resolved by menuItemId may canonicalize
-        // their name during validateAndPriceItems; let the transactional check decide.
-      }
-    }
-  }
+  // The idempotency read and the menu config load are independent, so they share
+  // one round trip instead of paying for two when the config cache is cold.
+  const candidateItems = rawIdempotencyKey ? normalizeRequestItemsForFingerprint(d.items) : null;
+  const idempotentRef = candidateItems && rawIdempotencyKey
+    ? db.collection('orders').doc(idempotentOrderDocId(rawIdempotencyKey))
+    : null;
+  const [existingSnap, menuConfig] = await Promise.all([
+    idempotentRef ? idempotentRef.get() : Promise.resolve(null),
+    loadMenuConfig(db),
+  ]);
 
-  const menuConfig = await loadMenuConfig(db);
+  if (idempotentRef && existingSnap?.exists && candidateItems) {
+    const existing = existingSnap.data()!;
+    const fpInput = {
+      entryType,
+      type,
+      paymentMethod,
+      customerName,
+      customerPhone,
+      customerAddress: customerAddressForHash,
+      lat: latForHash,
+      lng: lngForHash,
+      items: candidateItems,
+      fees,
+    };
+    const currentHash = orderPayloadFingerprint(fpInput);
+    const legacyHash = legacyOrderPayloadFingerprint(fpInput);
+    if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
+      logger.info(`Order ${String(existing.orderId || '')} (${idempotentRef.id}) deduplicated via idempotencyKey`);
+      return {
+        success: true,
+        docId: idempotentRef.id,
+        orderId: String(existing.orderId || ''),
+        totalAmount: Number(existing.totalAmount ?? 0),
+        items: Array.isArray(existing.items) ? existing.items : candidateItems,
+        fees: normalizeStoredFees(existing.fees),
+        ...(typeof existing.statusToken === 'string' && existing.statusToken
+          ? { statusToken: existing.statusToken }
+          : {}),
+      };
+    }
+    // Do not reject yet: custom items resolved by menuItemId may canonicalize
+    // their name during validateAndPriceItems; let the transactional check decide.
+  }
   const overridesByName = buildOverridesByName(menuConfig.items);
   const customItemsByName = buildCustomItemsByName(menuConfig.customItems);
   const { items, total: itemsTotal } = validateAndPriceItems(d.items, {

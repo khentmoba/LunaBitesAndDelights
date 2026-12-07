@@ -41,8 +41,8 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
   <button type="button" class="rbar__ib" data-act="refresh" aria-label="${esc(r.refreshTip)}" title="${esc(r.refreshTip)}">${icon('refresh_rounded')}</button>
 </header>
 <nav class="rtabs" aria-label="Report range">
-  <a class="rtabs__tab${r.tab === 'today' ? ' is-active' : ''}" href="/staff/analytics"${r.tab === 'today' ? ' aria-current="page"' : ''}>Today's Sales</a>
-  <a class="rtabs__tab${r.tab === 'lifetime' ? ' is-active' : ''}" href="/staff/lifetime"${r.tab === 'lifetime' ? ' aria-current="page"' : ''}>Lifetime Sales</a>
+  <a class="rtabs__tab${r.tab === 'today' ? ' is-active' : ''}" href="/staff/analytics/"${r.tab === 'today' ? ' aria-current="page"' : ''}>Today's Sales</a>
+  <a class="rtabs__tab${r.tab === 'lifetime' ? ' is-active' : ''}" href="/staff/lifetime/"${r.tab === 'lifetime' ? ' aria-current="page"' : ''}>Lifetime Sales</a>
 </nav>
 <div class="rep__main" data-main></div>
 </div></div>`;

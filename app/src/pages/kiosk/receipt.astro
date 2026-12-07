@@ -194,7 +194,7 @@ const loaded: unknown = load(RECEIPT);
 const r = validReceipt(loaded) ? loaded : null;
 if (!r) {
   save(RECEIPT, null);
-  location.replace('/kiosk/menu');
+  location.replace('/kiosk/menu/');
 } else {
   watchInactivity();
   const pickup = r.orderType === 'Pickup';
@@ -258,7 +258,7 @@ if (!r) {
     disposeStatus?.();
     disposeStatus = null;
     save(RECEIPT, null);
-    location.replace('/kiosk/menu');
+    location.replace('/kiosk/menu/');
   });
 
   window.addEventListener('pagehide', () => {
