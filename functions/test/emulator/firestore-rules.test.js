@@ -51,90 +51,33 @@ const order = (over = {}) => ({
   ...over,
 });
 
-describe('orders: kiosk can only create (validated)', () => {
-  test('anon can create a valid order', async () => {
-    await assertSucceeds(addDoc(collection(anon(), 'orders'), order()));
-  });
-  test('anon can create the complete checkout payload', async () => {
-    const payload = JSON.parse(readFileSync(
-      process.env.ORDER_PAYLOAD_FILE || resolve(__dirname, '../fixtures/order-create.json'),
-      'utf8',
-    ));
-    payload.timestamp = Timestamp.fromDate(new Date(payload.timestamp));
-    await assertSucceeds(addDoc(collection(anon(), 'orders'), payload));
-  });
-  test('create rejects telegramSent (the field that broke checkout)', async () => {
-    const payload = JSON.parse(readFileSync(resolve(__dirname, '../fixtures/order-create.json'), 'utf8'));
-    payload.timestamp = Timestamp.fromDate(new Date(payload.timestamp));
-    await assertFails(addDoc(collection(anon(), 'orders'), { ...payload, telegramSent: false }));
-  });
-  test('create rejects missing/junk/oversized/forged fields', async () => {
-    const { customerName: _d, ...noName } = order();
-    await assertFails(addDoc(collection(anon(), 'orders'), noName));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ items: [] })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ totalAmount: -5 })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ injected: true })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ paymentStatus: 'PAID' })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ status: 'Completed' })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ entryType: 'Staff' })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ type: 'Walk-In' })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ paymentMethod: 'Bitcoin' })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ dateLabel: '../bad' })));
-    await assertFails(addDoc(collection(anon(), 'orders'), order({ totalAmount: 50001 })));
-  });
-  test('nobody can read/update/delete via client', async () => {
-    await seed('orders/o1', order());
-    const ref = doc(anon(), 'orders/o1');
-    await assertFails(getDoc(ref));
-    await assertFails(updateDoc(ref, { totalAmount: 1 }));
-    await assertFails(deleteDoc(ref));
-    await assertFails(getDoc(doc(user('u1', { role: 'staff' }), 'orders/o1')));
-  });
-});
-
-// Fixtures are the exact writes checkout makes, captured from the checkout
-// tests before the TypeScript port. If one fails here, real orders fail in production.
-describe('orders: every checkout combination saves', () => {
-  const dir = resolve(__dirname, '../fixtures/checkout');
-  const load = (name) => {
-    const payload = JSON.parse(readFileSync(resolve(dir, `${name}.json`), 'utf8'));
-    payload.timestamp = Timestamp.fromDate(new Date(payload.timestamp));
-    return payload;
-  };
+describe('orders: server-only, no client reads or writes (SEC-01)', () => {
   const staff = () => user('staff_ana', { role: 'staff' });
   const admin = () => user('staff_admin', { role: 'admin' });
 
-  for (const name of ['kiosk-cash', 'kiosk-gcash']) {
-    test(`${name}: a signed-out customer can place it`, async () => {
-      await assertSucceeds(addDoc(collection(anon(), 'orders'), load(name)));
-    });
-    test(`${name}: a signed-in non-staff user can place it`, async () => {
-      await assertSucceeds(addDoc(collection(user('rider1'), 'orders'), load(name)));
-    });
-    test(`${name}: staff can place it`, async () => {
-      await assertSucceeds(addDoc(collection(staff(), 'orders'), load(name)));
-    });
-  }
+  test('nobody can create an order, including staff', async () => {
+    await assertFails(addDoc(collection(anon(), 'orders'), order()));
+    await assertFails(addDoc(collection(staff(), 'orders'), order({ type: 'Walk-In', entryType: 'Staff', paymentStatus: 'PAID' })));
+    await assertFails(addDoc(collection(admin(), 'orders'), order({ type: 'Walk-In', entryType: 'Staff', paymentStatus: 'PAID' })));
+  });
 
-  for (const name of ['staff-cash', 'staff-gcash']) {
-    test(`${name}: staff and admin can place it`, async () => {
-      await assertSucceeds(addDoc(collection(staff(), 'orders'), load(name)));
-      await assertSucceeds(addDoc(collection(admin(), 'orders'), load(name)));
-    });
-    test(`${name}: rejected without a staff role claim`, async () => {
-      await assertFails(addDoc(collection(anon(), 'orders'), load(name)));
-      await assertFails(addDoc(collection(user('staff_ana'), 'orders'), load(name)));
-      await assertFails(addDoc(collection(user('rider1', { role: 'rider' }), 'orders'), load(name)));
-    });
-  }
+  test('the historical checkout payloads can no longer be written by a client', async () => {
+    const dir = resolve(__dirname, '../fixtures/checkout');
+    for (const name of ['kiosk-cash', 'kiosk-gcash', 'staff-cash', 'staff-gcash']) {
+      const payload = JSON.parse(readFileSync(resolve(dir, `${name}.json`), 'utf8'));
+      payload.timestamp = Timestamp.fromDate(new Date(payload.timestamp));
+      await assertFails(addDoc(collection(anon(), 'orders'), payload));
+    }
+  });
 
-  test('the limits checkout enforces match the rules', async () => {
-    const base = load('kiosk-cash');
-    const line = base.items[0];
-    await assertSucceeds(addDoc(collection(anon(), 'orders'), { ...base, customerName: 'a'.repeat(100) }));
-    await assertFails(addDoc(collection(anon(), 'orders'), { ...base, customerName: 'a'.repeat(101) }));
-    await assertSucceeds(addDoc(collection(anon(), 'orders'), { ...base, items: Array(50).fill(line) }));
-    await assertFails(addDoc(collection(anon(), 'orders'), { ...base, items: Array(51).fill(line) }));
+  test('nobody can read, update or delete an order', async () => {
+    await seed('orders/o1', order());
+    for (const db of [anon(), staff(), admin()]) {
+      const ref = doc(db, 'orders/o1');
+      await assertFails(getDoc(ref));
+      await assertFails(updateDoc(ref, { totalAmount: 1 }));
+      await assertFails(deleteDoc(ref));
+    }
   });
 });
 
