@@ -148,7 +148,7 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 
 #### REL-04 — Guard daily reports against duplicate retries and keep the scheduled date
 - **Where:** `functions/src/reporting/daily_report.ts`
-- **Resolution:** `daily_reports_sent/{dateLabel}` provides an atomic idempotency guard; scheduled invocations derive the PHT date from `event.scheduleTime`, so a retry after midnight remains attached to the day the schedule fired. The existing 22:00 PHT cutoff remains unchanged pending operations confirmation.
+- **Resolution:** `daily_reports_sent/{dateLabel}` provides an atomic idempotency guard; scheduled invocations derive the PHT date from `event.scheduleTime`, so a retry after midnight remains attached to the day the schedule fired. The schedule runs at 23:55 PHT so the report covers the full trading day.
 - **Delivery guarantee:** Telegram has no idempotency key. If Telegram delivery succeeds while all Firestore writes remain unavailable, the sent marker cannot be persisted and a later retry after the lease TTL may duplicate a message; this is an unavoidable at-least-once trade-off, not a claim of exactly-once delivery.
 
 #### REL-05 — Rate-limit `triggerManualReport` and standardize errors

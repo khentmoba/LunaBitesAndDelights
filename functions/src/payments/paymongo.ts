@@ -270,6 +270,7 @@ export async function recordPaymentException(
   // A resolved exception is terminal: a webhook redelivery or a repeated verify
   // poll must not flip it back to OPEN and make reconciled money look outstanding.
   const existing = await ref.get().catch(() => null);
+  const readFailed = existing === null;
   const priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
   await ref.set(
     {
@@ -281,7 +282,8 @@ export async function recordPaymentException(
       expectedCentavos: entry.expectedCentavos ?? null,
       reason: String(entry.reason).slice(0, 300),
       source: entry.source,
-      ...(priorStatus && priorStatus !== 'OPEN' ? {} : { status: 'OPEN' }),
+      // A failed read must not overwrite a status we could not inspect.
+      ...(readFailed || (priorStatus && priorStatus !== 'OPEN') ? {} : { status: 'OPEN' }),
       lastSeenAt: nowIso,
     },
     { merge: true },

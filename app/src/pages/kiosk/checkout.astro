@@ -621,6 +621,9 @@ async function submit() {
     }
     snack(outcome.message, { color: ERROR, seconds: 6 });
     if (outcome.kind === 'retry' && outcome.resetCart) {
+      // The snack cannot paint across a navigation, so hand the explanation to
+      // the menu page and show it there.
+      try { sessionStorage.setItem('luna.notice', outcome.message); } catch {}
       cart.clear();
       location.assign('/kiosk/menu');
     }

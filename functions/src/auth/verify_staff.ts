@@ -147,6 +147,14 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   const clientIp = clientIpFromRequest(request.rawRequest);
   const pinRateKey = clientIp ? `staff:pin_login:${clientIp}` : 'staff:pin_login';
   await checkRateLimit(pinRateKey);
+  // The attempt limiter runs first: a request it rejects never reached
+  // verification, so it must not burn one of the 20 failure slots.
+  await enforceFixedWindowRateLimit(
+    GLOBAL_PIN_ATTEMPT_KEY,
+    GLOBAL_PIN_ATTEMPT_MAX,
+    GLOBAL_PIN_WINDOW_MS,
+    'Too many PIN login attempts. Please try again later.',
+  );
   // Reserve a global failure slot *before* verifying: checking a counter and
   // incrementing it after the fact lets a concurrent burst all pass the check.
   // A correct PIN clears the budget below.
@@ -155,12 +163,6 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     GLOBAL_PIN_FAIL_MAX,
     GLOBAL_PIN_WINDOW_MS,
     'Too many failed PIN attempts. Please sign in with username and password.',
-  );
-  await enforceFixedWindowRateLimit(
-    GLOBAL_PIN_ATTEMPT_KEY,
-    GLOBAL_PIN_ATTEMPT_MAX,
-    GLOBAL_PIN_WINDOW_MS,
-    'Too many PIN login attempts. Please try again later.',
   );
 
   const pinFp = pinIndexDocId(pin);
@@ -311,6 +313,9 @@ async function verifyPasswordLogin(
   const data = doc.data()!;
   if (!data.passwordHash) {
     logger.error('Staff account missing passwordHash');
+    // The account cannot authenticate, so the slot reserved above must not
+    // count against the next legitimate attempt.
+    await clearWindowBudget(userFailKey).catch(() => {});
     throw new HttpsError('internal', 'Server misconfigured');
   }
 

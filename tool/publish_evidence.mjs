@@ -4,7 +4,7 @@
 // survive context handoffs.
 //
 //   node tool/publish_evidence.mjs docs/evidence/<shot>.png [...]
-//   git ls-files docs/evidence | node tool/publish_evidence.mjs -   # paths on stdin
+//   git ls-files 'docs/evidence/*.png' | node tool/publish_evidence.mjs -   # image paths on stdin
 //
 // A file under docs/evidence/ keeps its path; any other file goes to
 // docs/evidence/<name>. Commits through a temporary index, so the working
@@ -65,7 +65,13 @@ function publishOnce(entries) {
 }
 
 function main(args) {
-  const files = args[0] === '-' ? readFileSync(0, 'utf8').split(/\r?\n/).filter(Boolean) : args;
+  const files = args[0] === '-'
+    ? readFileSync(0, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      // A directory listing contains .md evidence too; publish only images.
+      .filter((f) => IMAGE_EXTENSIONS.has(extname(f).toLowerCase()))
+    : args;
   if (!files.length) {
     console.error('usage: node tool/publish_evidence.mjs <image> [...] | -');
     return 2;

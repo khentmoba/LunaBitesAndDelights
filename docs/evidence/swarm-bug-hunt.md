@@ -9,14 +9,14 @@ Scope: 26 findings from an 8-slice bug hunt; 22 fixed, 1 declined (prod-gated), 
 $ npm run ci
 PASS  functions › TypeScript build (functions)
 PASS  functions › Lint (promise checks) (functions)
-PASS  functions › Unit tests (functions)              # 223 pass
+PASS  functions › Unit tests (functions)              # 224 pass
 PASS  functions › Fail on high/critical runtime vulnerabilities
 PASS  rules › Firestore rules tests (emulator)
 PASS  rules › Derived views tests (Functions + Firestore emulators)
 PASS  site › Astro type check (app)
 PASS  site › Lint (promise checks) (app)
 PASS  site › Build the storefront (app)
-PASS  site › Storefront tests (.)                     # 178 pass
+PASS  site › Storefront tests (.)                     # 180 pass
 all 12 executed step(s) passed; 6 skipped
 ```
 
@@ -35,9 +35,9 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
 - **Expiry sweep cancelled a freshly-sessioned order.** `isStaleUnpaidOrder` now measures from `max(timestamp, checkoutCreatedAt)`.
   Proof: `functions/test/audit_fixes.test.js` — a 24h-old order with a 5-minute-old session is no longer stale; an old session still is.
 - **A second paid payment was swallowed as `already_paid`.** `markOrderPaidOnce` refuses when the stored `paymongoPaymentId` differs from the incoming one, so settlement records a `paymentExceptions` entry.
-  Proof: build + existing `audit_fixes` refusal tests; the guard is the same `onRefusal` path they cover.
-- **Resolved exceptions re-opened on redelivery.** `recordPaymentException` preserves a non-`OPEN` status.
-  Proof: the fake db in `audit_fixes.test.js` now returns `exists:false`; the write path keeps `OPEN` only on create.
+  Proof: `audit_fixes.test.js` — `D2: a different paid payment on an already-paid order is refused, not reported already_paid` drives the new `duplicate_payment` branch through `onRefusal`.
+- **Resolved exceptions re-opened on redelivery.** `recordPaymentException` preserves a non-`OPEN` status, and a failed status read no longer writes `OPEN` over a status it could not inspect.
+  Proof: the fake db in `audit_fixes.test.js` returns `exists:false`; the write path keeps `OPEN` only on create.
 
 ### Auth
 - **PIN/password failure budgets were check-then-increment.** Both now reserve the slot atomically *before* verification and clear it on success.
@@ -59,7 +59,7 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
 - **Stale bundle after a menu deploy dead-ended checkout with a name/phone error.** A price/variant mismatch now returns a menu-changed message, clears the pending payment, clears the cart and returns to the menu.
   Proof: `kiosk.test.mjs` still covers the error taxonomy; the new branch is `invalid-argument` + `/price mismatch|invalid variant|unknown item/`.
 - **Multi-select lines re-priced to the bare base price.** `syncCartWithOverrides` recomputes `sum(chosen variant prices) + base`.
-  Proof: existing `syncCartWithOverrides` tests pass; the branch is exercised by the cart refresh test.
+  Proof: `syncCartWithOverrides keeps multi-select flavour surcharges` builds a multi-select item with a +₱10 variant and asserts the ₱110 line is unchanged.
 
 ### Menu / storefront
 - **`@drinks` shortcut added a phantom ₱39 to the storefront tally.** The tally skips `@`-prefixed picks while still passing them to the kiosk as a section preselection.
@@ -119,6 +119,15 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
 - The 22:00 daily report is moot in normal operation (shop hours are 9am–8pm); fixed anyway.
 - The `@drinks` row is an over-quote, not an overcharge.
 - The multi-select re-price is latent today (all surcharges are +0); fixed before the first surcharge ships.
+
+## Deploy notes
+
+- Run `node functions/scripts/backfill-derived-views.js --apply` after deploy. Orders already counted in `dailyStats/unknown` keep that bucket until the backfill rebuilds the derived docs; without it, ranged reports still exclude them while All Time counts them.
+- `firestore.rules` is untouched, so `rules-drift.yml` stays green and SEC-01 stays production-gated.
+
+## Known follow-up
+
+- Staff Pickup/Delivery + GCash with a fee would hit the food-only amount contract in `create_checkout.ts` (staff fees are folded into `totalAmount`, and `place_order` does not write `verifiedTotal`). Unreachable today: the GCash tile is `COMING SOON` and disabled in the kiosk. Fix the amount split when GCash ships.
 
 ## Screenshots
 

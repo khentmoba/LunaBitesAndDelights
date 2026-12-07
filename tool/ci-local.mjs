@@ -86,8 +86,10 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   process.exit(0);
 }
 
-parseCliArgs(process.argv.slice(2));
-ensureRootDeps();
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  parseCliArgs(process.argv.slice(2));
+  ensureRootDeps();
+}
 const { parse } = await import('yaml');
 
 /** Every `run:` step per job, with the directory CI runs it in. */
@@ -203,7 +205,10 @@ async function main() {
   const forceInstall = args.includes('--install');
   const strict = args.includes('--strict');
   const timeoutArg = args.find((a) => a.startsWith('--timeout-ms='))?.slice(13);
-  const timeoutMs = Number(timeoutArg ?? process.env.CI_STEP_TIMEOUT_MS ?? DEFAULT_STEP_TIMEOUT_MS) || DEFAULT_STEP_TIMEOUT_MS;
+  const rawTimeout = timeoutArg ?? process.env.CI_STEP_TIMEOUT_MS;
+  const parsedTimeout = rawTimeout === undefined ? DEFAULT_STEP_TIMEOUT_MS : Number(rawTimeout);
+  // `--timeout-ms=0` means no timeout; only a non-finite value falls back.
+  const timeoutMs = Number.isFinite(parsedTimeout) ? parsedTimeout : DEFAULT_STEP_TIMEOUT_MS;
   const noEvidence = args.includes('--no-evidence') || Boolean(only);
   const writeEvidence = args.includes('--write-evidence') || !noEvidence;
 

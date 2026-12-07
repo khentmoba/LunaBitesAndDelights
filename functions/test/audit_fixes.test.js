@@ -154,6 +154,41 @@ test('D1: recordPaymentException writes durable OPEN record and markOrderPaidOnc
   }
 });
 
+test('D2: a different paid payment on an already-paid order is refused, not reported already_paid', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  let refusal = null;
+  try {
+    firestoreMod.getFirestore = () => ({
+      runTransaction: (fn) => fn({
+        get: async () => ({
+          exists: true,
+          data: () => ({
+            paymentStatus: 'PAID',
+            paymongoPaymentId: 'pay_first',
+            checkoutSessionId: 'cs_live',
+            totalAmount: 120,
+          }),
+        }),
+        set() {},
+      }),
+    });
+    const res = await markOrderPaidOnce(
+      { id: 'ord_double' },
+      'pay_second',
+      '',
+      'cs_live',
+      12000,
+      { onRefusal: (info) => { refusal = info; } },
+    );
+    assert.deepEqual(res, { transitioned: false, alreadyPaid: false });
+    assert.ok(refusal);
+    assert.match(refusal.reason, /duplicate_payment/);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
   const whereCalls = [];
   const fakeDb = {

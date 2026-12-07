@@ -96,6 +96,34 @@ test('syncCartWithOverrides drops out-of-stock lines and updates changed prices'
   assert.equal(synced.updated[0].price, 198);
 });
 
+test('syncCartWithOverrides keeps multi-select flavour surcharges', () => {
+  const multi = {
+    id: 'multi_1',
+    name: 'Mix and match',
+    price: 100,
+    allowMultiSelect: true,
+    maxSelect: 2,
+    variants: [
+      { label: 'Purple Taro', price: 10 },
+      { label: 'Cookies N Cream', price: 0 },
+      { label: 'Dark Chocolate', price: 0 },
+    ],
+  };
+  const line = {
+    id: '1',
+    menuItemId: 'multi_1',
+    name: 'Mix and match',
+    emoji: '',
+    imageUrl: '',
+    variant: 'Purple Taro, Cookies N Cream',
+    price: 110,
+    quantity: 1,
+  };
+  const synced = syncCartWithOverrides([line], [multi], {});
+  assert.equal(synced.priceChangedCount, 0);
+  assert.equal(synced.updated[0].price, 110);
+});
+
 test('staff menu-manager helpers validate peso inputs, count stats, and filter items', () => {
   assert.equal(parsePesoInput('198'), 198);
   assert.equal(parsePesoInput('0'), null);
