@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { applyOrderFees } = require('../lib/orders/fees');
-const { persistCheckoutSession, validateAndPriceItems } = require('../lib/payments/create_checkout');
+const { expectedPersistedOrderTotal, persistCheckoutSession, validateAndPriceItems } = require('../lib/payments/create_checkout');
 const {
   expectedPaidAmountPhp,
   markOrderPaidOnce,
@@ -12,7 +12,7 @@ const {
 const { fetchActiveOrders, kdsMirrorDoc } = require('../lib/orders/kds');
 const { isStaleUnpaidOrder, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
 const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
-const { pinIndexDocId } = require('../lib/auth/verify_staff');
+const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
 const { evaluateProdConfigHealth } = require('../scripts/check-prod-config');
 
 test('B2: applyOrderFees refuses unpaid GCash orders and allows paid GCash or Cash orders', async () => {
@@ -415,6 +415,31 @@ test('B4 + C6: pinIndexDocId produces deterministic SHA-256 ids', () => {
   assert.equal(a, b);
   assert.notEqual(a, c);
   assert.match(a, /^[0-9a-f]{64}$/);
+});
+
+test('peppered pinIndexDocId differs from the legacy unsalted id and is deterministic', () => {
+  const legacy = pinIndexDocId('123456');
+  const peppered = pinIndexDocId('123456', 'test-pepper');
+  assert.notEqual(peppered, legacy);
+  assert.equal(peppered, pinIndexDocId('123456', 'test-pepper'));
+  assert.notEqual(peppered, pinIndexDocId('123456', 'other-pepper'));
+  assert.match(peppered, /^[0-9a-f]{64}$/);
+  assert.equal(staffPinPepperFromEnv({ STAFF_PIN_PEPPER: '  spaced  ' }), 'spaced');
+  assert.equal(staffPinPepperFromEnv({ STAFF_PIN_PEPPER: '   ' }), undefined);
+  assert.equal(staffPinPepperFromEnv({}), undefined);
+});
+
+test('server-priced GCash orders carrying manual fees pass the persisted-total check', () => {
+  const { items, total } = validateAndPriceItems(
+    [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 2 }],
+    { trustServerPricedItems: true },
+  );
+  assert.equal(items.length, 1);
+  assert.equal(total, 120);
+  const orderData = { fees: [{ label: 'Delivery fee', amount: 40 }], totalAmount: 160 };
+  // Persisted total is food + fees; the PayMongo amount stays food-only (120).
+  assert.equal(expectedPersistedOrderTotal(total, orderData), 160);
+  assert.equal(expectedPersistedOrderTotal(total, { totalAmount: 120 }), 120);
 });
 
 test('D5: evaluateProdConfigHealth flags drift and passes healthy prod reports', () => {

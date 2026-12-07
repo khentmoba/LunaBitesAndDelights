@@ -8,6 +8,7 @@ import {
   isClosedKdsStatus,
   kdsSnapshotSignature,
   mergeKdsOrders,
+  preservePolledOnTruncatedLive,
   shouldReconnectOnVisible,
   shouldSkipUnchangedLiveSnapshot,
   type KdsOrder,
@@ -136,6 +137,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   let authHalted = false;
   let error: string | null = null;
   let truncated = false;
+  /** Truncation of the live-listener window only; `truncated` also counts (OR) a truncated poll scan. */
+  let liveTruncated = false;
   let scanned = 0;
   let ordersVersion = 0;
 
@@ -261,6 +264,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     unsub = null;
     liveSignature = '';
     live = null;
+    liveTruncated = false;
     polledFresh = false;
     clearInitialFallback();
     clearCacheFallback();
@@ -317,7 +321,9 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
           live = null;
           liveSignature = '';
         }
-        truncated = data.truncated === true;
+        // The banner/guard describe the live window even when this poll's own
+        // scan was complete; a poll must not forget live truncation every 20s.
+        truncated = liveTruncated || data.truncated === true;
         scanned = typeof data.scanned === 'number' && Number.isFinite(data.scanned) ? data.scanned : 0;
         publish();
       } else {
@@ -360,12 +366,19 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
           if (!fromCache) {
             clearInitialFallback();
             clearCacheFallback();
-            clearPollAndReconnect();
             fetchSeq++;
             fetchInFlight = false;
             error = null;
             truncated = ev.docCount >= KDS_LIMIT;
+            liveTruncated = truncated;
             scanned = ev.docCount;
+            // A truncated live window can miss active orders the server poll can
+            // see, and preserved polled orders would otherwise never be replaced
+            // while live (a completed ticket would linger as Pending). Keep the
+            // 20s poll reconciling `polled` from getActiveOrders; a complete
+            // live window needs no poll at all.
+            if (truncated) ensureFallbackTimers();
+            else clearPollAndReconnect();
           } else if (!isOffline && pollTimer === null && cacheFallbackTimer === null) {
             cacheFallbackTimer = clock.setTimeout(() => {
               cacheFallbackTimer = null;
@@ -409,8 +422,9 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
             return;
           }
           liveSignature = nextSignature;
-          polled = [];
-          polledFresh = false;
+          const preserved = preservePolledOnTruncatedLive(ev.orders, polled, ev.docCount >= KDS_LIMIT, polledFresh);
+          polled = preserved.polled;
+          polledFresh = preserved.polledFresh;
           live = ev.orders;
           publish();
         },

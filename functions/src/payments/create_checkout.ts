@@ -270,6 +270,17 @@ export async function reconcilePaidCheckoutSession(
   return outcome.status === 'applied' || outcome.status === 'already_paid';
 }
 
+/**
+ * The persisted `totalAmount` of a server-priced order is the food total plus
+ * any stored manual fees (`placeOrder` persists `itemsTotal + feesTotal` with
+ * `priceVerified: true`). The PayMongo amount stays food-only — the rider
+ * confirms delivery separately — but the persisted-total check must include
+ * the fees or every fee-carrying GCash order is rejected as a mismatch.
+ */
+export function expectedPersistedOrderTotal(itemsTotal: number, orderData: Record<string, any>): number {
+  return itemsTotal + feesTotalOf(normalizeStoredFees(orderData.fees));
+}
+
 /** Rejects orders that cannot accept a new PayMongo checkout session. */
 export function assertOrderCheckoutEligible(orderData: Record<string, any>): void {
   if (String(orderData.paymentMethod || '').toLowerCase() !== 'gcash') {
@@ -433,7 +444,7 @@ export const createCheckoutSession = onCall(
       allowBasePriceFallback: true,
       trustServerPricedItems,
     });
-    if (trustServerPricedItems && itemsTotal !== Number(orderData.totalAmount)) {
+    if (trustServerPricedItems && expectedPersistedOrderTotal(itemsTotal, orderData) !== Number(orderData.totalAmount)) {
       throw new HttpsError('failed-precondition', 'Persisted order total mismatch');
     }
     const lineItems = pricedItems.map((i) => ({

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -71,4 +71,24 @@ test('npm script names referenced in docs and code exist in package.json', () =>
   }
 
   assert.deepEqual(missing, [], `dangling npm script references:\n${missing.join('\n')}`);
+});
+
+// Every shipped menu image base name must be referenced somewhere live
+// (the .avif twins are derived from the .webp names at runtime in
+// app/src/kiosk/dom.ts, so the check is by base name, not full filename).
+test('every kiosk menu image is referenced', () => {
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = join(dir, e.name);
+    return e.isDirectory() ? walk(p) : [p];
+  });
+  const corpus = [
+    ...walk(join(root, 'app/src')),
+    join(root, 'PRODUCT.md'),
+    join(root, 'DESIGN.md'),
+  ].map((f) => readFileSync(f, 'utf8')).join('\n');
+  const imagesDir = join(root, 'app/public/kiosk/images');
+  const bases = [...new Set(readdirSync(imagesDir).map((n) => n.replace(/\.(webp|avif|jpg|jpeg|png)$/i, '')))];
+  const unreferenced = bases.filter((b) => !corpus.includes(b));
+  assert.ok(bases.length > 50, `scanned only ${bases.length} image bases`);
+  assert.deepEqual(unreferenced, [], `unreferenced menu images shipped:\n${unreferenced.join('\n')}`);
 });

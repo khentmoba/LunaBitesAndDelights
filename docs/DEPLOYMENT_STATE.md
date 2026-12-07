@@ -11,6 +11,7 @@ Read-only reference for production state that cannot be inspected from a local c
 | `PAYMONGO_SECRET_KEY` | Yes (`paymongoSecret`) | Yes (v1) | Used by `createCheckoutSession`, `verifyCheckoutPayment`, and `paymongoWebhook`. |
 | `GOOGLE_MAPS_API_KEY` | Yes (`googleMapsApiKey`) | Yes (v1) | Optional static map preview fallback in `send_notification.ts`. |
 | `PAYMONGO_WEBHOOK_SECRET` | Yes (`paymongoWebhookSecret`) | **Yes (v1)** | Provisioned in Secret Manager (v1 created `2026-07-06`) and bound to `paymongoWebhook`. HMAC verification is mandatory; the PayMongo API verification fallback (`fetchCheckoutSessionDetailed`) remains as a second check on session state and amount. |
+| `STAFF_PIN_PEPPER` | Not yet (`functions/src/auth/verify_staff.ts` reads env `STAFF_PIN_PEPPER` when present) | **No** | Code-ready HMAC-peppered PIN index (see §8). Provision via `firebase functions:secrets:set STAFF_PIN_PEPPER`, then a small production-gated code change — `defineSecret('STAFF_PIN_PEPPER')` in `secrets.ts` bound via `secrets: [...]` on `verifyStaff`/`updateStaffPin` (Cloud Functions v2 only exposes declared secrets; the env read alone only applies in the emulator/local tools) — then deploy; logins backfill peppered `staff_pin_index` doc IDs and delete legacy unsalted ones. Until then the legacy SHA-256 index remains. |
 
 ## 2. Build-Time Public Keys (`.github/workflows/firebase-hosting-*.yml`)
 
@@ -52,3 +53,14 @@ Read-only reference for production state that cannot be inspected from a local c
   3. `gcloud auth print-access-token`
   4. `GOOGLE_APPLICATION_CREDENTIALS` (Application Default Credentials)
 - Run `npm --prefix functions run check:prod-config` to inspect live Secret Manager secret names (metadata only), live Firestore ruleset release status, composite indexes, `verifyStaff` custom-token signing IAM readiness, Firebase Auth initialization status, and Firebase browser API key referrer coverage without touching secret values or deploying anything.
+
+## 8. Production-Gated Audit Follow-Ups (2026-12-08 audit)
+
+These need explicit owner instruction plus a coordinated production deploy; none were done in a code-only PR:
+
+- **SEC-02 — legacy `pasugo_*`/`riders` rules:** delete the rule blocks and the three orphaned composite indexes, then `firebase deploy --only firestore:rules,firestore:indexes` and re-run both drift checks. Collections are empty in prod, but the live rules still allow public list/create.
+- **SEC-04 — App Check enforcement:** stays OFF (§3) until Console token metrics confirm zero legitimate drops; then add `enforceAppCheck: true` to the five public callables and verify with `npm run e2e:order`.
+- **Staff PIN pepper:** provision `STAFF_PIN_PEPPER` (§1), land the small binding code change (`defineSecret` in `secrets.ts` plus `secrets: [...]` on `verifyStaff`/`updateStaffPin` — deploy-only binding cannot expose the env read), then deploy functions. `pinIndexDocId(pin, pepper)` is already HMAC-ready with legacy fallback + backfill.
+- **KDS active-status query (REL-01):** the live board still queries the newest 200 docs over 7 days; the client now preserves server-polled active orders when that limit truncates. The durable fix is a composite index on `(status, ts)` plus an active-status live query — deploy the index first, then switch the query.
+- **GCash enable/retire decision:** the UI tile is disabled ("coming soon") and `PRODUCT.md` now says so. The amount split is fixed server- and client-side (persisted total includes fees; the PayMongo amount sent by the kiosk is food-only). Enabling still needs a PayMongo-sandbox checkout E2E to receipt; retiring means deleting the dormant pipeline. Pick one deliberately.
+- **Menu-config cache window:** server TTL is 5s per warm instance (`MENU_CONFIG_CACHE_TTL_MS`), so a staff price/stock change can still price stale on another instance for at most ~5s; the client cache is 60s and checkout already refreshes on price errors.

@@ -7,7 +7,11 @@ import { telegramToken, telegramChatIds } from '../secrets';
 import { logger } from 'firebase-functions';
 
 const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
-const DAILY_REPORT_CLAIM_TTL_MS = 5 * 60 * 1000;
+// The lease must outlive one invocation (60s default timeout) so a concurrent
+// retry cannot double-send, but expire soon after a killed invocation so the
+// scheduler's retries can reclaim the day instead of exhausting inside a
+// 5-minute lease and losing the report for that date.
+const DAILY_REPORT_CLAIM_TTL_MS = 2 * 60 * 1000;
 const DAILY_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SENT_CACHE_MAX_ENTRIES = 30;
 const sentDailyReportsByDb = new WeakMap<object, Map<string, number>>();
@@ -196,7 +200,7 @@ export const dailySalesReport = onSchedule({
   secrets: [telegramToken, telegramChatIds],
   // A transient aggregation/Telegram failure marks the guard `failed`; the next
   // attempt reclaims it. Without retries, that day's report is never sent.
-  retryCount: 3,
+  retryCount: 5,
 }, async (event) => {
   // A delayed retry just after midnight must still report the day the
   // schedule fired for, not the following PHT date.

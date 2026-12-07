@@ -21,6 +21,14 @@ interface Tile {
   status: string;
 }
 
+/** Cap on the "View all" sheet fetch; at the cap the count is a floor, not a total. */
+export const DASHBOARD_SHEET_LIMIT = 50;
+
+/** Sheet header label: never present a capped fetch as the order total. */
+export function orderSheetCountLabel(count: number): string {
+  return count >= DASHBOARD_SHEET_LIMIT ? `Showing latest ${DASHBOARD_SHEET_LIMIT}` : `${count} total`;
+}
+
 type DashboardPayload = {
   stats: { revenue: number; count: number; avg: number; items: number };
   orders: Tile[];
@@ -236,7 +244,7 @@ ${
       if (allOrders === null && orders.length >= 10) {
         const res = await staffCall<{ success?: boolean; orders?: Record<string, unknown>[] }>('getActiveOrders', {
           includeCompleted: true,
-          limit: 50,
+          limit: DASHBOARD_SHEET_LIMIT,
           summaryOnly: true,
         });
         if (disposed || seq !== fetchSeq || !getStaff()) return;
@@ -248,10 +256,13 @@ ${
           list = allOrders;
         }
       }
+      // Without a successful expanded fetch the list is just the recent-10
+      // payload, which may itself be capped — never label it a total.
+      const countLabel = allOrders === null ? 'Latest orders' : orderSheetCountLabel(list.length);
       const d = showDialog(
         `<div class="osheet__panel">
   <span class="osheet__handle"></span>
-  <div class="osheet__head"><h2 class="osheet__title" id="osheet-title">All orders</h2><span class="osheet__count">${list.length} total</span></div>
+  <div class="osheet__head"><h2 class="osheet__title" id="osheet-title">All orders</h2><span class="osheet__count">${esc(countLabel)}</span></div>
   <hr class="kdivider">
   <div class="osheet__list">${list.map(orderTile).join('')}</div>
 </div>`,

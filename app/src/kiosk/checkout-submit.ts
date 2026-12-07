@@ -105,7 +105,6 @@ export async function submitCheckoutOrder(
   const statuses = statusesFor(input.isStaff, input.paymentMethod, input.orderType);
   let docId = input.pendingDocId;
   let orderNumber = input.pendingNumber ?? orderNumberFor(now);
-  let telegramSent = true;
 
   const order: Order = {
     orderId: orderNumber,
@@ -142,7 +141,6 @@ export async function submitCheckoutOrder(
     }
     const result = await submitOrder(order, key);
     docId = result.docId;
-    telegramSent = result.telegramSent;
     errorCode = result.errorCode;
     errorMessage = result.errorMessage;
     if (result.orderId) orderNumber = result.orderId;
@@ -218,16 +216,20 @@ export async function submitCheckoutOrder(
     timeStr,
     isWalkIn: order.type === 'Walk-In',
     orderType: order.type,
-    telegramSent,
     ...(serverFees.length ? { fees: serverFees } : {}),
     ...(docId && statusToken ? { docId, statusToken } : {}),
   };
 
   if (order.paymentMethod === 'GCash' && !posSale) {
+    // Online payment covers food only: `createCheckoutSession` requires the
+    // client amount to equal the re-priced food total, while the receipt total
+    // stays fee-inclusive. Sending the fee-inclusive total would reject every
+    // fee-carrying GCash order as an amount mismatch.
+    const foodTotal = receiptItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
     const pending: PendingPayment = {
       orderDocId: docId,
       orderId: orderNumber,
-      amount: total,
+      amount: foodTotal,
       items: receiptItems,
       customerName: name,
       customerPhone: phone,

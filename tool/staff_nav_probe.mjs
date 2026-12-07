@@ -131,11 +131,11 @@ const { server, port } = await startEmulatorSiteServer(siteDir, {
 // Each staff destination: the nav label to click and the selector its content
 // paints. `blankMs` uses the shell, `contentMs` uses the screen body.
 const DESTINATIONS = [
-  { name: 'Overview', path: '/staff/dashboard', content: '.dash .stat' },
-  { name: 'Menu', path: '/staff/menu', content: '.smenu [data-menu-list] .smenu-item' },
-  { name: 'Reports', path: '/staff/analytics', content: '.rep .rep__main .rcard' },
-  { name: 'Notes', path: '/staff/notes', content: '.snotes [data-notes-body] .snotes-card' },
-  { name: 'Live Orders', path: '/staff/kds', content: '.kds [data-board] .kcol' },
+  { name: 'Overview', path: '/staff/dashboard/', content: '.dash .stat' },
+  { name: 'Menu', path: '/staff/menu/', content: '.smenu [data-menu-list] .smenu-item' },
+  { name: 'Reports', path: '/staff/analytics/', content: '.rep .rep__main .rcard' },
+  { name: 'Notes', path: '/staff/notes/', content: '.snotes [data-notes-body] .snotes-card' },
+  { name: 'Live Orders', path: '/staff/kds/', content: '.kds [data-board] .kcol' },
 ];
 
 const profileDir = mkdtempSync(join(tmpdir(), 'luna-staff-nav-'));
@@ -284,7 +284,7 @@ try {
     await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/staff/kds` });
     const boardMs = await waitFor(`!!document.querySelector('.kds [data-board]')`).catch(() => null);
     const total = Date.now() - t0;
-    runs.push({ phase: 'boot', round: i + 1, destination: 'Live Orders', path: '/staff/kds', blankMs: null, contentMs: total, blankSamples: 0, documents: 1, bytes: 0, boardMs });
+    runs.push({ phase: 'boot', round: i + 1, destination: 'Live Orders', path: '/staff/kds/', blankMs: null, contentMs: total, blankSamples: 0, documents: 1, bytes: 0, boardMs });
     console.log(`boot  ${String(i + 1).padStart(2)} reload       navigate->board ${String(total).padStart(5)}ms`);
   }
   await gotoBoard();
@@ -300,7 +300,7 @@ try {
   for (let round = 0; round < repeats; round += 1) {
     await gotoBoard();
     for (const d of DESTINATIONS) {
-      if (d.path === '/staff/kds') continue;
+      if (d.path === '/staff/kds/') continue;
       await measureNav(d, 'warm', round + 1);
     }
   }

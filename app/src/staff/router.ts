@@ -86,7 +86,6 @@ let screen: StaffScreen | null = null;
 let dispose: (() => void) | null = null;
 let seq = 0;
 let running = false;
-let idleHandle = 0;
 /** The ground the first document shipped, restored when the workspace unmounts. */
 let documentBlush: boolean | null = null;
 const scrollMemo = new Map<string, number>();
@@ -242,17 +241,10 @@ const onIntent = (ev: Event): void => {
   void loadScreen(s).catch(() => prefetched.delete(s));
 };
 
-/** Warms every other screen's chunk once the first screen is settled. */
-function prefetchIdle(): void {
-  const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-  if (conn?.saveData) return;
-  const eff = conn?.effectiveType;
-  if (eff === 'slow-2g' || eff === '2g' || eff === '3g') return;
-  for (const s of STAFF_SCREENS) {
-    if (s === screen) continue;
-    void loadScreen(s).catch(() => {});
-  }
-}
+// Screens are warmed on navigation intent only (pointerover/touchstart/
+// focusin above), never by an idle blanket prefetch: a kitchen tablet on
+// metered mobile data should not download every screen's chunk — and compete
+// with the KDS live listener's first sync — just for opening the board.
 
 const onPopState = (): void => {
   const s = staffScreenFor(location.pathname);
@@ -281,15 +273,12 @@ export function startRouter(hostEl: HTMLElement, getStaff: () => Staff | null): 
 
   const initial = staffScreenFor(location.pathname) ?? STAFF_SCREENS[0]!;
   void show(initial, location.pathname);
-  idleHandle = window.setTimeout(prefetchIdle, 2000);
 }
 
 /** Tears the current screen down; the caller shows the sign-in gate next. */
 export function stopRouter(): void {
   running = false;
   seq += 1;
-  window.clearTimeout(idleHandle);
-  idleHandle = 0;
   setBusy(false);
   setNavigateHook(null);
   document.removeEventListener('click', onDocumentClick);

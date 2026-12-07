@@ -416,7 +416,10 @@ export function applyDeleteCustomMenuItem(
   return { itemId, nextCustomItems };
 }
 
-export const MENU_CONFIG_CACHE_TTL_MS = 30_000;
+// Short enough that a staff price/stock change stops leaking stale reads to
+// other warm instances within seconds, long enough to collapse the burst of
+// concurrent order-placement reads onto one Firestore fetch.
+export const MENU_CONFIG_CACHE_TTL_MS = 5_000;
 const menuConfigCacheByDb = new WeakMap<object, { value: MenuConfigState; expiresAt: number }>();
 
 /** Invalidates the in-memory menu config cache for the given Firestore instance. */

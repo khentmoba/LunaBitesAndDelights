@@ -9,7 +9,7 @@
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { pinIndexDocId } = require('../lib/auth/verify_staff');
+const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
@@ -77,7 +77,7 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
   };
   if (role !== undefined) update.role = role;
   if (password !== undefined) update.passwordHash = await hashPasswordAsync(password);
-  const newPinFp = pin !== undefined ? pinIndexDocId(pin) : null;
+  const newPinFp = pin !== undefined ? pinIndexDocId(pin, staffPinPepperFromEnv()) : null;
   if (pin !== undefined) {
     update.pinHash = await hashPasswordAsync(pin);
     update.pinFingerprint = newPinFp;

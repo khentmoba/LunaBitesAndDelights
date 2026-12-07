@@ -85,6 +85,27 @@ export function mergeKdsOrders(live: KdsOrder[], polled: KdsOrder[], polledWins 
   });
 }
 
+/**
+ * Decides what a live snapshot does to server-polled orders. Normally the live
+ * snapshot supersedes the poll and the poll is dropped. When the live query is
+ * truncated at {@link KDS_LIMIT}, still-active orders older than the newest 200
+ * docs are missing from the snapshot, so the polled set must survive: the union
+ * keeps live data for overlapping ids and polled data only for ids the
+ * snapshot could not fit. Without this the next snapshot silently drops a
+ * Pending ticket the poll had just found.
+ */
+export function preservePolledOnTruncatedLive(
+  liveOrders: KdsOrder[],
+  polled: KdsOrder[],
+  truncated: boolean,
+  polledFresh: boolean,
+): { polled: KdsOrder[]; polledFresh: boolean } {
+  if (truncated && polledFresh && polled.length > 0) {
+    return { polled: mergeKdsOrders(liveOrders, polled, false), polledFresh: true };
+  }
+  return { polled: [], polledFresh: false };
+}
+
 export const isClosedKdsStatus = (status: unknown): boolean => status === 'Completed' || status === 'Cancelled';
 
 export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {

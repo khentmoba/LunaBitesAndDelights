@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { MAX_FEES_TOTAL, normalizeFeeList } from '../../app/src/kiosk/fees.ts';
 import { fetchMenuConfig, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
+import { DASHBOARD_SHEET_LIMIT, orderSheetCountLabel } from '../../app/src/staff/dashboard.ts';
 
 test('A5: normalizeFeeList enforces the total fees cap even when individual lines are legal', () => {
   const raw = [
@@ -34,6 +35,30 @@ test('A3: fetchMenuConfig throws on server/network error when throwOnError is tr
     bypassCache: true,
   });
   assert.deepEqual(empty, { items: {}, customItems: {} });
+});
+
+test('fetchMenuConfig times out instead of hanging on a stalled connection', async () => {
+  const stalledFetch = (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason));
+  });
+  const started = Date.now();
+  const empty = await fetchMenuConfig(stalledFetch, 'https://example.test/menuOverrides', {
+    bypassCache: true,
+    timeoutMs: 20,
+  });
+  assert.deepEqual(empty, { items: {}, customItems: {} });
+  assert.ok(Date.now() - started < 5_000, 'stalled fetch must give up promptly');
+  await assert.rejects(
+    () => fetchMenuConfig(stalledFetch, 'https://example.test/menuOverrides', { throwOnError: true, bypassCache: true, timeoutMs: 20 }),
+    /abort/i,
+  );
+});
+
+test('dashboard sheet label never presents the capped fetch as a total', () => {
+  assert.equal(orderSheetCountLabel(3), '3 total');
+  assert.equal(orderSheetCountLabel(DASHBOARD_SHEET_LIMIT - 1), `${DASHBOARD_SHEET_LIMIT - 1} total`);
+  assert.equal(orderSheetCountLabel(DASHBOARD_SHEET_LIMIT), `Showing latest ${DASHBOARD_SHEET_LIMIT}`);
+  assert.equal(orderSheetCountLabel(DASHBOARD_SHEET_LIMIT + 25), `Showing latest ${DASHBOARD_SHEET_LIMIT}`);
 });
 
 test('F3: syncCartWithOverrides resolves custom items before built-in items sharing the same name', () => {

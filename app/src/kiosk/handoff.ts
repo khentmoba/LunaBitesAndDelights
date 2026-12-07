@@ -38,7 +38,8 @@ export interface Receipt {
   timeStr: string;
   isWalkIn: boolean;
   orderType: OrderType;
-  telegramSent: boolean;
+  /** Legacy receipts carried a Telegram flag the server never reported; accepted on read, no longer written. */
+  telegramSent?: boolean;
   /** Manual charges staff put on the order, when there were any. */
   fees?: OrderFee[];
   /** Firestore document ID + scoped token for live receipt status polling. */
@@ -100,7 +101,7 @@ export function validReceipt(value: unknown): value is Receipt {
     && typeof r.total === 'number' && Number.isFinite(r.total)
     && (r.orderType === 'Pickup' || r.orderType === 'Delivery' || r.orderType === 'Walk-In' || r.orderType === 'Others')
     && typeof r.isWalkIn === 'boolean'
-    && typeof r.telegramSent === 'boolean'
+    && (r.telegramSent === undefined || typeof r.telegramSent === 'boolean')
     && (r.fees === undefined || (Array.isArray(r.fees) && r.fees.every(isOrderFee)))
     && (r.docId === undefined || (typeof r.docId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(r.docId)))
     && (r.statusToken === undefined || (typeof r.statusToken === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(r.statusToken)))

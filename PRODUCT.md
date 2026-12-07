@@ -44,9 +44,9 @@ A neighbourhood kiosk with the prices printed where you can see them: real per-i
 - The owner's dessert and combo uploads add Ube Halo, Mango Graham, Choco Oreo and Vanilla Cheese ice cream at ₱65 each, Luna Leche Flan at ₱20, and D1–D4 fries/drink bundles at ₱55/₱65/₱75/₱89. Combo 2 is wrap + fries (₱99), Super Combo 1 is burger + fries + drink (₱99), Super Combo 2 is wrap + fries + drink (₱128), Combo 3 is two burgers + regular fries + two drinks (₱169), Combo 4 is wrap + burger + fries (₱139), and Combo 6 is wrap + shawarma burger + drink (₱150). Original uploads and crop mappings are in `docs/reference/menu-update/` and `docs/owner-menu-crops.json`.
 - Shawarma Fries and Shawarma Nachos are ₱99. Milo Craze (Dinosaur, Float, Crunch, Oreo) is ₱65; Cream Float Craze is Coke ₱49, Chuckie ₱65, Milo ₱65 and Cookies and Cream ₱65; every Coffee Foam drink is ₱49.
 - Delivery fee: rider-confirmed and charged separately. The storefront, checkout and receipt show a delivery-fee notice without quoting an amount. Checkout totals and online payments cover food only.
-- Checkout supports cash and GCash; staff verify orders in the dashboard.
+- Checkout supports cash; the GCash tile is shown as "coming soon" and disabled in the UI while the PayMongo pipeline stays built but dormant (owner decision to enable or retire is tracked in `docs/DEPLOYMENT_STATE.md` §8). Staff verify orders in the dashboard.
 - Kiosk routes: `/kiosk/`, `/kiosk/menu/`, `/kiosk/cart/`, `/kiosk/map/`, `/kiosk/checkout/`, `/kiosk/gcash/`, `/kiosk/receipt/`. Staff routes: `/staff/`, `/staff/dashboard/`, `/staff/kds/`, `/staff/analytics/`, `/staff/lifetime/`. Old Flutter hash links (`/kiosk/#/menu`) redirect to the new pages.
-- Opening hours are 9am to 8pm, supplied by the owner.
+- Opening hours are 9am to 8pm, supplied by the owner. Ordering is not hard-gated outside those hours: an order placed after close lands on the board for the next opening and the receipt records it without claiming the kitchen is preparing it now.
 - Undecided: a contact phone number. The owner will supply it later. Do not invent one.
 
 ## Brand Commitments
