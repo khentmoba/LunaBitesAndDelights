@@ -16,15 +16,20 @@ function emulatorPorts() {
 /** Served file types whose emulator endpoints need rewriting. */
 export const REWRITTEN_TYPES = new Set(['.html', '.js', '.json', '.webmanifest']);
 
-/** Points every baked-in emulator endpoint at this run's ports. */
+/** Baked-in default port -> the port this run actually uses. */
+const DEFAULT_PORTS = { 9099: 'auth', 8080: 'firestore', 5001: 'functions' };
+
+/**
+ * Points every baked-in emulator endpoint at this run's ports. One regex
+ * pass with a callback, so a rewritten port can never be rewritten again
+ * (chained replaceAll calls could, when one run's port equals another
+ * service's baked-in default). Covers URL strings (`127.0.0.1:5001`) as
+ * well as SDK connect calls (`'127.0.0.1',5001`, `"127.0.0.1",8080`,
+ * `` `127.0.0.1`,5001 ``).
+ */
 export function rewriteEmulatorPorts(text, ports = emulatorPorts()) {
-  return text
-    .replaceAll('127.0.0.1:9099', `127.0.0.1:${ports.auth}`)
-    .replaceAll('127.0.0.1:8080', `127.0.0.1:${ports.firestore}`)
-    .replaceAll('127.0.0.1`,5001', `127.0.0.1\`,${ports.functions}`)
-    .replaceAll('127.0.0.1`,8080', `127.0.0.1\`,${ports.firestore}`)
-    .replaceAll('"127.0.0.1",5001', `"127.0.0.1",${ports.functions}`)
-    .replaceAll("'127.0.0.1',5001", `'127.0.0.1',${ports.functions}`)
-    .replaceAll('"127.0.0.1",8080', `"127.0.0.1",${ports.firestore}`)
-    .replaceAll("'127.0.0.1',8080", `'127.0.0.1',${ports.firestore}`);
+  return text.replace(
+    /(127\.0\.0\.1)(:|[`'"],)(9099|8080|5001)/g,
+    (_match, host, separator, bakedPort) => `${host}${separator}${ports[DEFAULT_PORTS[bakedPort]]}`,
+  );
 }

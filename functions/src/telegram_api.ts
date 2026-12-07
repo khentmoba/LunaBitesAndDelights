@@ -11,7 +11,7 @@ export interface TelegramClient {
   ): Promise<unknown>;
 }
 
-const TELEGRAM_TIMEOUT_MS = 10_000;
+export const TELEGRAM_TIMEOUT_MS = 10_000;
 
 /** Redacts a secret token from transport error text so logs and Firestore never persist credentials. */
 export function redactSecret(text: string, secret: string): string {
@@ -121,6 +121,23 @@ export function hasTelegramConfig(): boolean {
 const DEFAULT_MAX_SEND_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_MS = 500;
 const DEFAULT_MAX_RETRY_AFTER_MS = 5_000;
+
+/**
+ * Worst-case wall clock for one send (one chat, one message/photo) at the
+ * default retry config: `maxAttempts` timeouts plus the exponential backoff
+ * between them. Function timeouts that await Telegram delivery must exceed
+ * the parts of this budget they can stack (see send_notification.ts).
+ * Markdown-fallback and chat-migration retries in sendToChatWithRetry can
+ * each add one more timed-out request on top, so callers should treat this
+ * as a floor, not an exact ceiling.
+ */
+export function telegramWorstCaseSendMs(
+  maxAttempts: number = DEFAULT_MAX_SEND_ATTEMPTS,
+  baseDelayMs: number = DEFAULT_RETRY_BASE_MS,
+): number {
+  const backoffMs = baseDelayMs * (Math.pow(2, Math.max(0, maxAttempts - 1)) - 1);
+  return maxAttempts * TELEGRAM_TIMEOUT_MS + backoffMs;
+}
 
 export interface TelegramRetryConfig {
   maxAttempts: number;

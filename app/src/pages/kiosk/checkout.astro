@@ -300,6 +300,13 @@ let draft: CheckoutDraft = fresh();
 let loading = false;
 /** session.isStaff: a signed-in staff member rings walk-ins up here (POS checkout). */
 let isStaff = false;
+/**
+ * Whether the staff role is known yet. The first restore() usually runs
+ * before watchStaff resolves, while effectiveFees() still reads [] for a POS
+ * draft; reconciling pendingCart in that window would wipe the idempotency
+ * key of a timed-out submit and duplicate the order on retry.
+ */
+let staffResolved = false;
 let phoneTouched = false;
 
 function setPhoneDescribedBy(showError: boolean) {
@@ -483,8 +490,14 @@ function restore() {
   addressInput.value = draft.address;
   phoneTouched = false;
   if ((draft.pendingDocId !== null || draft.idempotencyKey) && draft.pendingCart !== cartKey()) {
-    clearPending();
-    persist();
+    // Before the staff role resolves, cartKey() prices a POS draft without
+    // its fees, so a mismatch here may be fiction. Defer the clear until
+    // syncStaff re-runs restore() with the real role (see staffResolved);
+    // submitCheckoutOrder also re-checks pendingCart against its own cartKey.
+    if (staffResolved) {
+      clearPending();
+      persist();
+    }
   }
   loading = false;
   renderForm();
@@ -568,43 +581,50 @@ async function submit() {
   loading = true;
   renderForm();
 
-  const outcome = await submitCheckoutOrder({
-    items: [...cart.items()],
-    orderType: draft.orderType,
-    paymentMethod: draft.paymentMethod,
-    rawName: nameInput.value,
-    rawPhone: phoneInput.value,
-    rawAddress: addressInput.value,
-    lat: draft.lat,
-    lng: draft.lng,
-    distance: draft.distance,
-    isStaff,
-    fees: effectiveFees(),
-    total: orderTotal(),
-    cartKey: cartKey(),
-    pendingDocId: draft.pendingDocId,
-    pendingNumber: draft.pendingNumber,
-    pendingCart: draft.pendingCart ?? null,
-    idempotencyKey: draft.idempotencyKey ?? null,
-    catalogItems: [...menuItems.values()],
-    onIdempotencyKey: (key, ck) => {
-      draft.idempotencyKey = key;
-      draft.pendingCart = ck;
-      persist();
-    },
-  });
-
-  loading = false;
-  renderForm();
+  let outcome: Awaited<ReturnType<typeof submitCheckoutOrder>>;
+  try {
+    outcome = await submitCheckoutOrder({
+      items: [...cart.items()],
+      orderType: draft.orderType,
+      paymentMethod: draft.paymentMethod,
+      rawName: nameInput.value,
+      rawPhone: phoneInput.value,
+      rawAddress: addressInput.value,
+      lat: draft.lat,
+      lng: draft.lng,
+      distance: draft.distance,
+      isStaff,
+      fees: effectiveFees(),
+      total: orderTotal(),
+      cartKey: cartKey(),
+      pendingDocId: draft.pendingDocId,
+      pendingNumber: draft.pendingNumber,
+      pendingCart: draft.pendingCart ?? null,
+      idempotencyKey: draft.idempotencyKey ?? null,
+      catalogItems: [...menuItems.values()],
+      onIdempotencyKey: (key, ck) => {
+        draft.idempotencyKey = key;
+        draft.pendingCart = ck;
+        persist();
+      },
+    });
+  } catch {
+    // submitCheckoutOrder returns retry outcomes for known failures; an
+    // unexpected throw must not strand the kiosk on a disabled spinner.
+    snack('Could not place your order right now. Please try again.', { color: PINK });
+    loading = false;
+    renderForm();
+    consumePendingStaff();
+    return;
+  } finally {
+    loading = false;
+    renderForm();
+  }
 
   // A staff sign-in/out that landed mid-submit was deferred while loading;
   // consume it for every outcome, not just cart-refresh/retry, or `isStaff`
   // (POS tiles, fees, optional-phone logic) stays stale until reload.
-  if (pendingStaff !== null) {
-    const deferred = pendingStaff;
-    pendingStaff = null;
-    syncStaff(deferred);
-  }
+  consumePendingStaff();
 
   if (outcome.kind === 'invalid') {
     if (outcome.touchPhone) {
@@ -655,22 +675,46 @@ async function submit() {
 cart.subscribe(renderCart);
 window.addEventListener('pageshow', restore);
 let pendingStaff: boolean | null = null;
+/** Applies a staff change deferred while a submit was in flight. */
+function consumePendingStaff() {
+  if (pendingStaff !== null) {
+    const deferred = pendingStaff;
+    pendingStaff = null;
+    syncStaff(deferred);
+  }
+}
 function syncStaff(next: boolean) {
+  const firstResolution = !staffResolved;
+  staffResolved = true;
   const action = resolveStaffCheckoutSync(isStaff, next, loading);
   if (action === 'defer') {
     pendingStaff = next;
     return;
   }
-  if (action === 'noop') return;
+  if (action === 'noop') {
+    // The role is now known but unchanged: re-run restore() so the deferred
+    // pendingCart check finally runs with the correct fee pricing.
+    if (firstResolution) restore();
+    return;
+  }
   isStaff = next;
   renderStaff();
   restore();
 }
 // Only a browser holding a staff user loads Firebase to confirm the role claim.
 void hasStoredStaffUser().then(async (stored) => {
-  if (!stored) return;
+  if (!stored) {
+    // No staff session will ever resolve here: settle as non-staff so the
+    // deferred pendingCart check in restore() runs on this pass.
+    staffResolved = true;
+    restore();
+    return;
+  }
   const { watchStaff } = await import('../../staff/session');
   watchStaff((staff) => syncStaff(staff !== null));
+}).catch(() => {
+  staffResolved = true;
+  restore();
 });
 watchInactivity();
 </script>

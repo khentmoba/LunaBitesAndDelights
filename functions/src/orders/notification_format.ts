@@ -21,10 +21,25 @@ export interface OrderNotificationData {
   timeStr?: string;
   orderType: string;
   deliveryFee?: number;
+  /** Staff-added manual charges already included in `total` (delivery fee, packaging, …). */
+  fees?: Array<{ label: string; amount: number }>;
+  feesTotal?: number;
   paymentMethod?: string;
   paymentStatus?: string;
   lat?: number | null;
   lng?: number | null;
+}
+
+/** Food-only total: `total` minus the staff fees already included in it. */
+export function foodTotalOf(data: OrderNotificationData): number {
+  const feesTotal = data.feesTotal
+    ?? (data.fees ?? []).reduce((sum, fee) => sum + (Number.isFinite(fee.amount) ? fee.amount : 0), 0);
+  return Math.max(0, data.total - (feesTotal > 0 ? feesTotal : 0));
+}
+
+/** True when staff already priced a delivery fee, so the rider line must not also claim one. */
+export function hasDeliveryFee(data: OrderNotificationData): boolean {
+  return (data.fees ?? []).some((fee) => fee.label.toLowerCase().includes('delivery'));
 }
 
 /** Universal Google Maps navigation URL for turn-by-turn directions. */
@@ -50,6 +65,7 @@ export function formatOrderNotification(data: OrderNotificationData): string {
       lines,
       '',
       `💳 *Payment:* ${escapeMd(data.paymentMethod || 'Cash')}  \\-  ✅ *${escapeMd(data.paymentStatus || 'PAID')}*`,
+      ...(data.fees ?? []).map((fee) => `➕ *${escapeMd(fee.label)}:* ₱*${escapeMd(fee.amount.toString())}*`),
       '',
       `💰 *TOTAL:* ₱*${escapeMd(data.total.toString())}*`,
       `🕐 *Time:* ${escapeMd(data.timeStr || '')}`,
@@ -70,11 +86,12 @@ export function formatOrderNotification(data: OrderNotificationData): string {
       `🛒 *Items:*`,
       lines,
       '',
-      ...(isDelivery ? ['🚚 *Delivery Fee:* Confirmed by rider; charged separately'] : []),
+      ...(isDelivery && !hasDeliveryFee(data) ? ['🚚 *Delivery Fee:* Confirmed by rider; charged separately'] : []),
+      ...(data.fees ?? []).map((fee) => `➕ *${escapeMd(fee.label)}:* ₱*${escapeMd(fee.amount.toString())}*`),
       `💳 *Payment Method:* ${escapeMd(data.paymentMethod || 'Cash')}`,
       `📝 *Payment Status:* ${escapeMd(data.paymentStatus || 'NOT PAID')}${data.paymentStatus === 'AWAITING_PAYMENT' ? ' \\(GCash\\)' : ''}`,
       '',
-      `💰 *${isDelivery ? 'FOOD TOTAL' : 'TOTAL'}:* ₱*${escapeMd(data.total.toString())}*`,
+      `💰 *${isDelivery ? 'FOOD TOTAL' : 'TOTAL'}:* ₱*${escapeMd((isDelivery ? foodTotalOf(data) : data.total).toString())}*`,
       `🕐 *Time:* ${escapeMd(data.timeStr || '')}`,
       '',
       `✅ _Please prepare this order\\!_`,
@@ -97,7 +114,7 @@ export function formatDeliverySummaryCaption(data: OrderNotificationData): strin
     `📍 *Address:* ${escapeMd(truncateField(data.customerAddress, addrMax))}`,
     `📞 *Phone:* ${escapeMd(truncateField(data.customerPhone, 32))}`,
     '',
-    `💰 *FOOD TOTAL:* ₱*${escapeMd(data.total.toString())}*`,
+    `💰 *FOOD TOTAL:* ₱*${escapeMd(foodTotalOf(data).toString())}*`,
     `💳 *Payment:* ${escapeMd(data.paymentMethod || 'Cash')}  \\-  *${escapeMd(data.paymentStatus || 'NOT PAID')}*`,
     `🕐 *Time:* ${escapeMd(truncateField(data.timeStr, 40))}`,
     '',
@@ -176,11 +193,17 @@ export function formatPaymentConfirmedMessage(
   paidAtPht: string,
 ): string {
   const wasCancelled = data.status === 'Cancelled';
+  // PayMongo charges the food-only verifiedTotal; totalAmount also carries
+  // staff fees added after checkout, which the customer never paid online.
+  const verifiedTotal = Number(data.verifiedTotal);
+  const amount = Number.isFinite(verifiedTotal) && verifiedTotal > 0
+    ? verifiedTotal
+    : (data.totalAmount || 0);
   return [
     wasCancelled ? `⚠️ *PAYMENT RECEIVED FOR CANCELLED ORDER*` : `✅ *PAYMENT CONFIRMED*`,
     `📄 *Order:* ${escapeMd(String(data.orderId || fallbackOrderLabel))}`,
     `👤 *Customer:* ${escapeMd(String(data.customerName || ''))}`,
-    `💰 *Amount:* \u20B1${escapeMd(String(data.totalAmount || 0))}`,
+    `💰 *Amount:* \u20B1${escapeMd(String(amount))}`,
     `💳 *Payment:* GCash via PayMongo`,
     `📦 *Type:* ${escapeMd(String(data.type || ''))}`,
     `🕐 *Paid at:* ${escapeMd(paidAtPht)}`,

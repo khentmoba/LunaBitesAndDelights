@@ -104,7 +104,9 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
     main.innerHTML = loading
       ? '<div class="rep__center"><span class="rspin" role="progressbar" aria-label="Loading"></span></div>'
       : error !== null
-        ? `<div class="rep__center rerr" role="alert">${icon('error_outline_rounded', 'rerr__icon')}<p class="rerr__msg">${esc(error)}</p><button type="button" class="rerr__btn" data-act="retry">Retry</button></div>`
+        // Keep the range chips on screen: after a failed fetch staff must
+        // still be able to switch range instead of leaving the screen.
+        ? `${r.top?.() ?? ''}<div class="rep__center rerr" role="alert">${icon('error_outline_rounded', 'rerr__icon')}<p class="rerr__msg">${esc(error)}</p><button type="button" class="rerr__btn" data-act="retry">Retry</button></div>`
         : `${r.top?.() ?? ''}<div class="rep__scroll">${r.body(data)}</div>`;
   }
 

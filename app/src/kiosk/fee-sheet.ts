@@ -31,11 +31,17 @@ const rowHtml = (fee: OrderFee, i: number): string => `<li class="feesheet__row"
   <button type="button" class="feesheet__drop" data-remove="${i}" aria-label="Remove ${esc(fee.label)}">${icon('close')}</button>
 </li>`;
 
+/** The one sheet currently open, if any. A double-tap must not stack two dialogs. */
+let activeFeeSheet: Promise<OrderFee[] | null> | null = null;
+
 /**
  * Opens the fee sheet and resolves with the edited list, or null when staff
- * back out. Nothing is persisted here.
+ * back out. Nothing is persisted here. While a sheet is open, further calls
+ * return the same promise instead of opening a second dialog whose save
+ * would silently win over the first.
  */
 export function openFeeSheet(opts: FeeSheetOptions): Promise<OrderFee[] | null> {
+  if (activeFeeSheet) return activeFeeSheet;
   const working: OrderFee[] = opts.fees.map((f) => ({ ...f }));
 
   const dialog = document.createElement('dialog');
@@ -119,6 +125,10 @@ export function openFeeSheet(opts: FeeSheetOptions): Promise<OrderFee[] | null> 
   let settle: (value: OrderFee[] | null) => void = () => {};
   const answered = new Promise<OrderFee[] | null>((r) => {
     settle = r;
+  });
+  activeFeeSheet = answered;
+  void answered.then(() => {
+    if (activeFeeSheet === answered) activeFeeSheet = null;
   });
 
   const finish = (result: OrderFee[] | null) => {

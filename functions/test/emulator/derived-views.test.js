@@ -215,6 +215,16 @@ test('notifyOrderOnce resumes partial multi-chat failures and reconcileMissedOrd
     await db.doc('orders/rec_completed').set(order({
       orderId: 'LU-DONE-REC', type: 'Pickup', status: 'Completed', timestamp: twoMinAgo,
     }));
+    // Same failure shape as the cancelled order above, but Completed: the
+    // sweep must not re-announce a finished order as "please prepare".
+    await db.doc('orders/rec_completed_claimed').set(order({
+      orderId: 'LU-DONE-CLAIMED', type: 'Pickup', status: 'Completed', timestamp: twoMinAgo,
+    }));
+    await db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc('rec_completed_claimed').set({
+      telegramSent: false,
+      telegramStatus: 'failed',
+      attempts: 1,
+    });
     await db.doc('orders/rec_sent').set(order({ orderId: 'LU-SENT-REC', type: 'Pickup', timestamp: twoMinAgo }));
     await db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc('rec_sent').set({
       telegramSent: true,
@@ -252,6 +262,14 @@ test('notifyOrderOnce resumes partial multi-chat failures and reconcileMissedOrd
       !sentLog.some((s) => s.text.includes('LU\\-CANCEL\\-CLAIMED')),
       'a cancelled order with a failed claim must never be announced',
     );
+    assert.ok(
+      !sentLog.some((s) => s.text.includes('LU\\-DONE\\-CLAIMED')),
+      'a completed order with a failed claim must never be re-announced',
+    );
+    const completedNotif = await db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc('rec_completed_claimed').get();
+    assert.strictEqual(completedNotif.get('telegramSent'), false);
+    assert.strictEqual(completedNotif.get('telegramStatus'), 'failed');
+    assert.strictEqual(completedNotif.get('reconcileAttempts'), undefined);
     const cancelledNotif = await db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc('rec_cancelled_claimed').get();
     assert.strictEqual(cancelledNotif.get('telegramSent'), false);
     assert.strictEqual(cancelledNotif.get('telegramStatus'), 'failed');

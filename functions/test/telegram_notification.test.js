@@ -416,6 +416,84 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     assert.equal(data.lat, 9.02);
   });
 
+  test('delivery alert excludes staff fees from FOOD TOTAL and drops the rider-fee line when a delivery fee exists', () => {
+    const { notificationDataFromOrder } = require('../lib/orders/send_notification');
+    const data = notificationDataFromOrder(
+      {
+        orderId: 'LU-FEES-1',
+        customerName: 'Maria',
+        customerAddress: 'Purok 5',
+        customerPhone: '09171234567',
+        items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 2 }],
+        totalAmount: 170,
+        fees: [{ label: 'Delivery fee', amount: 50 }],
+        feesTotal: 50,
+        type: 'Delivery',
+        paymentMethod: 'Cash',
+        paymentStatus: 'NOT PAID',
+        lat: 9.02,
+        lng: 125.51,
+      },
+      'doc123',
+      '2026-11-19  12:00',
+    );
+    assert.deepEqual(data.fees, [{ label: 'Delivery fee', amount: 50 }]);
+    assert.equal(data.feesTotal, 50);
+
+    const msg = formatOrderNotification(data);
+    assert.ok(msg.includes('*FOOD TOTAL:* ₱*120*'), `food total must exclude the fee:\n${msg}`);
+    assert.ok(!msg.includes('charged separately'), `rider line must not re-charge a priced fee:\n${msg}`);
+    assert.ok(msg.includes('Delivery fee'), `fee line must be visible:\n${msg}`);
+    assert.deepEqual(validateMarkdownV2(msg), []);
+
+    // Without fees the rider line and full FOOD TOTAL stay as before.
+    const noFee = formatOrderNotification({ ...data, fees: [], feesTotal: 0, total: 170 });
+    assert.ok(noFee.includes('Delivery Fee:* Confirmed by rider; charged separately'));
+    assert.ok(noFee.includes('*FOOD TOTAL:* ₱*170*'));
+  });
+
+  test('payment-confirmed alert reports the charged verifiedTotal, not totalAmount with staff fees', () => {
+    const { formatPaymentConfirmedMessage } = require('../lib/orders/notification_format');
+    const msg = formatPaymentConfirmedMessage(
+      {
+        orderId: 'LU-PAY-1', customerName: 'Maria', type: 'Delivery', status: 'Pending',
+        paymentMethod: 'GCash', paymentStatus: 'PAID', totalAmount: 220, verifiedTotal: 170,
+      },
+      'fallback',
+      'Dec 8, 2026',
+    );
+    assert.ok(msg.includes('Amount:* ₱170'), msg);
+    assert.ok(!msg.includes('₱220'), msg);
+
+    // Legacy orders without verifiedTotal fall back to totalAmount.
+    const legacy = formatPaymentConfirmedMessage(
+      { orderId: 'LU-PAY-2', customerName: 'Ana', type: 'Pickup', status: 'Pending', totalAmount: 99 },
+      'fallback',
+      'Dec 8, 2026',
+    );
+    assert.ok(legacy.includes('Amount:* ₱99'), legacy);
+  });
+
+  test('Telegram send function timeouts exceed the worst-case split delivery budget', () => {
+    const {
+      TELEGRAM_DELIVERY_BUDGET_MS,
+      TELEGRAM_SEND_TIMEOUT_SECONDS,
+      TELEGRAM_CLAIM_TTL_MS,
+    } = require('../lib/orders/send_notification');
+    const { telegramWorstCaseSendMs } = require('../lib/telegram_api');
+    const { onOrderWritten } = require('../lib/orders/derived');
+    const { sendOrderNotification } = require('../lib/orders/send_notification');
+
+    assert.equal(telegramWorstCaseSendMs(), 31_500);
+    assert.ok(TELEGRAM_DELIVERY_BUDGET_MS > 2 * telegramWorstCaseSendMs());
+    for (const [label, fn] of [['onOrderWritten', onOrderWritten], ['sendOrderNotification', sendOrderNotification]]) {
+      const timeoutMs = fn.__endpoint.timeoutSeconds * 1000;
+      assert.equal(fn.__endpoint.timeoutSeconds, TELEGRAM_SEND_TIMEOUT_SECONDS, label);
+      assert.ok(timeoutMs > TELEGRAM_DELIVERY_BUDGET_MS, `${label} timeout ${timeoutMs}ms must exceed budget ${TELEGRAM_DELIVERY_BUDGET_MS}ms`);
+    }
+    assert.ok(TELEGRAM_SEND_TIMEOUT_SECONDS * 1000 < TELEGRAM_CLAIM_TTL_MS, 'a dead lease must still become reclaimable');
+  });
+
   test('native fetch Telegram client sends JSON messages without node-telegram-bot-api', async () => {
     process.env.TELEGRAM_TOKEN = 'test-token-123';
     process.env.TELEGRAM_CHAT_ID = '555';
