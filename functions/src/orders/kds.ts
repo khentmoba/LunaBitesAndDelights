@@ -122,6 +122,15 @@ const projectFees = (raw: unknown): Array<{ label: string; amount: number }> => 
   return fees;
 };
 
+/** Board sort/elapsed key for a stored order: paid time when paid after placement. */
+const sortTimeIso = (d: FirebaseFirestore.DocumentData): string => {
+  const base = toIsoTimestamp(d.timestamp);
+  const paidAtMs = typeof d.paidAt === 'string' ? Date.parse(d.paidAt) : NaN;
+  return Number.isFinite(paidAtMs) && paidAtMs > Date.parse(base)
+    ? new Date(paidAtMs).toISOString()
+    : base;
+};
+
 // #17: trimmed projection — only what the KDS screen renders. Never ...data.
 export const projectOrder = (id: string, d: FirebaseFirestore.DocumentData) => {
   const rawItems = Array.isArray(d.items) ? d.items : [];
@@ -154,6 +163,7 @@ export const projectOrder = (id: string, d: FirebaseFirestore.DocumentData) => {
     type: String(d.type || ''),
     status: String(d.status || 'Pending'),
     timestamp: toIsoTimestamp(d.timestamp),
+    sortTime: sortTimeIso(d),
   };
 };
 
@@ -265,6 +275,7 @@ export function projectKdsMirrorOrder(id: string, d: FirebaseFirestore.DocumentD
     type: String(d.type || ''),
     status: String(d.status || 'Pending'),
     timestamp: toIsoTimestamp(d.timestamp ?? d.ts),
+    sortTime: d.ts !== undefined ? toIsoTimestamp(d.ts) : sortTimeIso(d),
   };
 }
 

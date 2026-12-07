@@ -9,6 +9,7 @@ import {
   isDelayed,
   mapsDirectionsUrl,
   numText,
+  orderTimeOf,
   qtyOf,
   type KdsOrder,
 } from './kds-data.ts';
@@ -44,7 +45,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   const paid = (o.paymentStatus ?? 'NOT PAID').toUpperCase() === 'PAID';
   const method = o.paymentMethod ?? 'Cash';
   const status = o.status ?? 'Pending';
-  const ts = o.timestamp ?? '';
+  const ts = orderTimeOf(o);
   const total = numText(o.total ?? 0);
   const lower = type.toLowerCase();
   const delivery = lower.includes('delivery');
@@ -126,6 +127,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   <div class="kcard__total">
     <span class="kcard__sum"><span class="kcard__tlabel">${delivery && !feesSum ? 'FOOD TOTAL: ' : 'TOTAL: '}</span><span class="kcard__tval">₱${esc(total)}</span></span>
     <div class="kcard__acts">
+      ${closed ? '' : `<button type="button" class="kcard__alert" data-retry-alert="${esc(id)}"${locked ? ' disabled' : ''} title="Retry the Telegram order alert" aria-label="Retry Telegram alert for order #${esc(num)}">${icon('telegram_rounded')}<span>ALERT</span></button>`}
       ${closed ? '' : `<button type="button" class="kcard__fee${feesSum ? ' is-set' : ''}" data-fee="${esc(id)}"${locked ? ' disabled' : ''} title="Add or edit fees" aria-label="Add or edit fees for order #${esc(num)}">${icon('payments_rounded')}<span>${feesSum ? 'FEES' : 'FEE'}</span></button>`}
       ${closed ? '' : `<button type="button" class="kcard__cancel" data-cancel="${esc(id)}"${locked ? ' disabled' : ''}>Cancel</button>`}
     </div>

@@ -5,6 +5,7 @@ export interface KdsItem {
   variant?: string | null;
   quantity?: number;
   qty?: number;
+  price?: number;
 }
 
 /** A manual charge staff put on the order (delivery fee, lunch box, packaging). */
@@ -28,6 +29,12 @@ export interface KdsOrder {
   paymentMethod?: string;
   status?: string;
   timestamp?: string;
+  /**
+   * Board sort/elapsed key: the mirror doc's `ts` — placement time, or the
+   * later payment time for a GCash order paid after it was placed. Falls
+   * back to `timestamp` (placement) when the server sent no `ts`.
+   */
+  sortTime?: string;
   items?: KdsItem[];
   total?: number;
   fees?: KdsFee[];
@@ -57,14 +64,18 @@ export function shouldReconnectOnVisible(state: {
   return !state.isLive || state.fromCache || state.hiddenMs >= KDS_HIDDEN_RECONNECT_MS;
 }
 
+/** The time the board sorts and ages an order by: payment time when paid late, else placement. */
+export const orderTimeOf = (o: KdsOrder): string => o.sortTime ?? o.timestamp ?? '';
+
 /** Mirror doc → callable-shaped order (`timestamp` as an ISO string). */
 export function kdsOrderFromDoc(id: string, data: Record<string, unknown>, tsToDate: (ts: unknown) => Date | null): KdsOrder {
   const { ts, ...rest } = data;
   const out: KdsOrder = { ...rest };
   out.id ??= id;
-  if (typeof out.timestamp !== 'string') {
-    const date = tsToDate(ts);
-    if (date) out.timestamp = date.toISOString();
+  const date = tsToDate(ts);
+  if (date) out.sortTime = date.toISOString();
+  if (typeof out.timestamp !== 'string' && date) {
+    out.timestamp = date.toISOString();
   }
   return out;
 }
@@ -79,8 +90,8 @@ export function mergeKdsOrders(live: KdsOrder[], polled: KdsOrder[], polledWins 
   for (const o of first) byId.set(keyOf(o), o);
   for (const o of second) byId.set(keyOf(o), o);
   return [...byId.values()].sort((a, b) => {
-    const x = String(b.timestamp ?? '');
-    const y = String(a.timestamp ?? '');
+    const x = orderTimeOf(b);
+    const y = orderTimeOf(a);
     return x < y ? -1 : x > y ? 1 : 0;
   });
 }
@@ -112,7 +123,7 @@ export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {
   return orders
     .map((o) => {
       const items = (o.items ?? [])
-        .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}`)
+        .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}:${i.price ?? ''}`)
         .join(',');
       const fees = (o.fees ?? [])
         .map((f) => `${f.label ?? ''}:${f.amount ?? 0}`)
@@ -124,11 +135,16 @@ export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {
         o.paymentStatus ?? '',
         o.paymentMethod ?? '',
         o.type ?? '',
+        o.entryType ?? '',
+        o.lat ?? '',
+        o.lng ?? '',
+        o.feesTotal ?? '',
         o.customerName ?? '',
         o.customerPhone ?? '',
         o.customerAddress ?? '',
         o.total ?? '',
         o.timestamp ?? '',
+        o.sortTime ?? '',
         items,
         fees,
       ].join('|');
@@ -206,7 +222,7 @@ export function elapsedColor(ts: string, now: number): string {
 }
 
 /** Pending for ten minutes or more. */
-export const isDelayed = (o: KdsOrder, now: number): boolean => (o.status ?? 'Pending') === 'Pending' && (minutesSince(o.timestamp ?? '', now) ?? 0) >= 10;
+export const isDelayed = (o: KdsOrder, now: number): boolean => (o.status ?? 'Pending') === 'Pending' && (minutesSince(orderTimeOf(o), now) ?? 0) >= 10;
 
 export const qtyOf = (i: KdsItem): number => Math.trunc(Number(i.quantity ?? i.qty ?? 1));
 

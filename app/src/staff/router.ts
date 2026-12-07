@@ -102,6 +102,49 @@ function loadScreen(s: StaffScreen): Promise<StaffMount> {
   return pending;
 }
 
+/**
+ * One-shot guard for the chunk-failure full reload below: after one reload
+ * for a given path, a repeat failure renders the mount error instead of
+ * reloading forever (offline tablet holding stale HTML for an evicted chunk).
+ */
+const CHUNK_RELOAD_PREFIX = 'staff-chunk-reload:';
+
+function chunkReloadAttempted(pathname: string): boolean {
+  try {
+    return sessionStorage.getItem(CHUNK_RELOAD_PREFIX + normalize(pathname)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markChunkReloadAttempted(pathname: string): void {
+  try {
+    sessionStorage.setItem(CHUNK_RELOAD_PREFIX + normalize(pathname), '1');
+  } catch {
+    // Storage unavailable: the assign still happens once per navigation.
+  }
+}
+
+function clearChunkReloadAttempt(pathname: string): void {
+  try {
+    sessionStorage.removeItem(CHUNK_RELOAD_PREFIX + normalize(pathname));
+  } catch {
+    // Nothing to clear when storage is unavailable.
+  }
+}
+
+/** Drops every one-shot marker so a fresh staff session starts clean. */
+function clearAllChunkReloadAttempts(): void {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(CHUNK_RELOAD_PREFIX)) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Storage unavailable: markers cannot exist either.
+  }
+}
+
 /** A slim progress line under the nav while the next screen's chunk loads. */
 function setBusy(on: boolean): void {
   if (on) document.documentElement.setAttribute('data-staff-busy', '');
@@ -146,6 +189,17 @@ function renderMountError(s: StaffScreen, path: string): void {
     </div>
   </section>`;
   host.querySelector<HTMLElement>('[data-staff-retry]')?.addEventListener('click', () => {
+    const targetPath = path.split('?')[0] ?? path;
+    if (chunkReloadAttempted(targetPath)) {
+      // Re-importing in this document re-fetches the same stale hashed chunk
+      // and can only fail again; recovery is a real document load (HTML
+      // navigations are network-first, so fresh chunks come with it). Clear
+      // the marker first so the loaded document gets its one automatic
+      // reload back if the chunk is still missing.
+      clearChunkReloadAttempt(targetPath);
+      location.assign(path);
+      return;
+    }
     void show(s, path, { replace: true });
   });
 }
@@ -181,12 +235,22 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
     // A stale deploy or an offline tablet: take the real page load instead —
     // but only when this navigation is still the live one. A stale failure
     // must not yank the user away from a screen they already moved on to.
+    // The reload is one-shot per path: if the reloaded page hits the same
+    // missing chunk (initial mount, or the RETRY button), show the mount
+    // error rather than looping assign() forever.
     if (token === seq && host && running) {
       setBusy(false);
-      location.assign(path);
+      const targetPath = path.split('?')[0] ?? path;
+      if (chunkReloadAttempted(targetPath)) {
+        renderMountError(s, path);
+      } else {
+        markChunkReloadAttempted(targetPath);
+        location.assign(path);
+      }
     }
     return;
   }
+  clearChunkReloadAttempt(path.split('?')[0] ?? path);
   if (token !== seq || !host || !running) return;
   setBusy(false);
   closeAllDialogs();
@@ -305,6 +369,7 @@ export function startRouter(hostEl: HTMLElement, getStaff: () => Staff | null): 
 export function stopRouter(): void {
   running = false;
   seq += 1;
+  clearAllChunkReloadAttempts();
   setBusy(false);
   setNavigateHook(null);
   document.removeEventListener('click', onDocumentClick);

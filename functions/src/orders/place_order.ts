@@ -12,7 +12,7 @@ import {
   MAX_MENU_PRICE,
 } from '../menu/overrides';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
-import { feesTotalOf, normalizeFees, normalizeStoredFees } from './fees';
+import { assertOrderTotalWithinCeiling, feesTotalOf, normalizeFees, normalizeStoredFees } from './fees';
 import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
 import { generateStatusToken } from './order_status';
 
@@ -97,7 +97,7 @@ export function orderPayloadFingerprint(input: {
 function serverOrderNumber(at = new Date()): string {
   const pht = new Date(at.getTime() + 8 * 3600_000);
   const two = (n: number) => String(n).padStart(2, '0');
-  const suffix = crypto.randomBytes(2).toString('hex').toUpperCase().slice(0, 3);
+  const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `LU-${two(pht.getUTCFullYear() % 100)}${two(pht.getUTCMonth() + 1)}${two(pht.getUTCDate())}-${two(pht.getUTCHours())}${two(pht.getUTCMinutes())}${two(pht.getUTCSeconds())}-${suffix}`;
 }
 
@@ -267,6 +267,7 @@ export const placeOrder = onCall(async (request) => {
   });
   const feesTotal = feesTotalOf(fees);
   const totalAmount = itemsTotal + feesTotal;
+  assertOrderTotalWithinCeiling(totalAmount);
 
   const nowTs = Timestamp.now();
   const statusToken = generateStatusToken();

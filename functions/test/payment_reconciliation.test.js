@@ -266,6 +266,7 @@ test('projectOrder projects KDS fields and sums item quantities from quantity or
     type: 'Delivery',
     status: 'Preparing',
     timestamp: '2026-11-16T04:00:00.000Z',
+    sortTime: '2026-11-16T04:00:00.000Z',
   });
 });
 

@@ -5,7 +5,7 @@
     "ci": "node tool/ci-local.mjs",
     "sync:menu": "node tool/sync-menu-catalog.mjs",
     "setup": "node tool/ci-local.mjs --setup-only",
-    "test:site": "node --test \"test/site/*.test.mjs\"",
+    "test:site": "npm --prefix app run build && node --test \"test/site/*.test.mjs\"",
     "e2e": "node tool/e2e.mjs",
     "e2e:order": "node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- firebase-tools emulators:exec --project demo-lunaexpress --only auth,firestore,functions \"node tool/parity/order_e2e.mjs\"",
     "e2e:staff": "node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- firebase-tools emulators:exec --project demo-lunaexpress --only auth,firestore,functions \"node tool/parity/staff_e2e.mjs\"",
