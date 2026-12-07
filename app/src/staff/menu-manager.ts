@@ -191,12 +191,18 @@ async function compressItemImage(file: File): Promise<string> {
   }
 }
 
+/** Key for an unsaved price edit: one per price row (item + optional variant). */
+function dirtyPriceKey(itemId: string, variant?: string): string {
+  return variant ? `${itemId}|${variant}` : itemId;
+}
+
 function renderItemCard(
   entry: CatalogEntry,
   overrides: MenuOverridesMap,
   customItems: CustomMenuItemsMap,
   busy: boolean,
   confirmingDelete: boolean,
+  dirtyPrices?: ReadonlyMap<string, string>,
 ): string {
   const { item, isCustom, subGroupId } = entry;
   const ov = isCustom ? undefined : overrides[item.id];
@@ -218,13 +224,17 @@ function renderItemCard(
       .map((v) => {
         const current = ov?.variantPrices?.[v.label] ?? v.price;
         const customized = current !== v.price;
+        // An unsaved typed value survives re-renders triggered by other items.
+        const dirty = dirtyPrices?.get(dirtyPriceKey(item.id, v.label));
+        const parsedDirty = dirty === undefined ? null : parsePesoInput(dirty);
+        const saveDisabled = busy || parsedDirty === null || parsedDirty === current;
         return `<div class="smenu-price-row" data-price-row data-item-id="${esc(item.id)}" data-variant="${esc(v.label)}" data-current="${current}">
           <span class="smenu-price-row__label">${esc(v.label)}${customized ? ` <span class="smenu-price-row__default">(Default ₱${v.price})</span>` : ''}</span>
           <label class="smenu-price-box" aria-label="${esc(item.name)} ${esc(v.label)} price in pesos">
             <span class="smenu-price-box__peso" aria-hidden="true">₱</span>
-            <input type="text" inputmode="numeric" pattern="[0-9]*" value="${current}" data-price-input ${busy ? 'disabled' : ''}>
+            <input type="text" inputmode="numeric" pattern="[0-9]*" value="${esc(dirty ?? String(current))}" data-price-input ${busy ? 'disabled' : ''}>
           </label>
-          <button type="button" class="smenu-btn" data-save-price disabled>Save</button>
+          <button type="button" class="smenu-btn" data-save-price ${saveDisabled ? 'disabled' : ''}>Save</button>
           ${customized ? `<button type="button" class="smenu-btn smenu-btn--ghost" data-reset-price ${busy ? 'disabled' : ''}>Reset</button>` : ''}
         </div>`;
       })
@@ -233,13 +243,16 @@ function renderItemCard(
     const defPrice = item.price ?? 0;
     const current = ov?.price ?? defPrice;
     const customized = current !== defPrice;
+    const dirty = dirtyPrices?.get(dirtyPriceKey(item.id));
+    const parsedDirty = dirty === undefined ? null : parsePesoInput(dirty);
+    const saveDisabled = busy || parsedDirty === null || parsedDirty === current;
     priceRowsHtml = `<div class="smenu-price-row" data-price-row data-item-id="${esc(item.id)}" data-current="${current}">
       <span class="smenu-price-row__label">Price${customized ? ` <span class="smenu-price-row__default">(Default ₱${defPrice})</span>` : ''}</span>
       <label class="smenu-price-box" aria-label="${esc(item.name)} price in pesos">
         <span class="smenu-price-box__peso" aria-hidden="true">₱</span>
-        <input type="text" inputmode="numeric" pattern="[0-9]*" value="${current}" data-price-input ${busy ? 'disabled' : ''}>
+        <input type="text" inputmode="numeric" pattern="[0-9]*" value="${esc(dirty ?? String(current))}" data-price-input ${busy ? 'disabled' : ''}>
       </label>
-      <button type="button" class="smenu-btn" data-save-price disabled>Save</button>
+      <button type="button" class="smenu-btn" data-save-price ${saveDisabled ? 'disabled' : ''}>Save</button>
       ${customized ? `<button type="button" class="smenu-btn smenu-btn--ghost" data-reset-price ${busy ? 'disabled' : ''}>Reset</button>` : ''}
     </div>`;
   }
@@ -297,11 +310,15 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let entries: CatalogEntry[] = buildCatalogEntries();
   let byId = new Map(entries.map((e) => [e.item.id, e]));
   const busyIds = new Set<string>();
+  /** Unsaved typed price values keyed by dirtyPriceKey; re-renders re-apply them. */
+  const dirtyPrices = new Map<string, string>();
   let confirmDeleteId: string | null = null;
 
   // Add / Edit item form state.
   let formOpen = false;
   let formSaving = false;
+  /** Bumped on every open/close so an in-flight save cannot clobber a newer form. */
+  let formGeneration = 0;
   let formError: string | null = null;
   let editingId: string | null = null;
   let formName = '';
@@ -353,6 +370,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   const refreshBtn = $<HTMLButtonElement>('[data-act="refresh"]', root);
 
   function openAddForm() {
+    formGeneration += 1;
     editingId = null;
     formName = '';
     formPrice = '';
@@ -368,6 +386,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   }
 
   function openEditForm(item: CustomMenuItem) {
+    formGeneration += 1;
     editingId = item.id;
     formName = item.name;
     formPrice = String(item.price);
@@ -383,6 +402,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   }
 
   function closeForm() {
+    formGeneration += 1;
     formOpen = false;
     formError = null;
     editingId = null;
@@ -399,7 +419,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     editorEl.innerHTML = `<section class="smenu-form" aria-labelledby="smenu-form-title">
       <div class="smenu-form__head">
         <h2 class="smenu-form__title" id="smenu-form-title">${editingId ? 'Edit custom item' : 'Add new menu item'}</h2>
-        <button type="button" class="smenu-form__close" data-act="close-form" aria-label="Close form">${icon('close')}</button>
+        <button type="button" class="smenu-form__close" data-act="close-form" aria-label="Close form" ${formSaving ? 'disabled' : ''}>${icon('close')}</button>
       </div>
       ${formError ? `<p class="smenu__banner" role="alert">${esc(formError)}</p>` : ''}
       <form class="smenu-form__body" data-custom-form novalidate>
@@ -475,6 +495,21 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   function renderList() {
     bannerEl.innerHTML = error ? `<p class="smenu__banner" role="alert">${esc(error)}</p>` : '';
+    // Snapshot the focused price input (if any) so a full-list re-render can
+    // restore focus/caret instead of dropping the typist out of the field.
+    const doc = listEl.ownerDocument;
+    const active = doc.activeElement as HTMLElement | null;
+    let focusItemId: string | null = null;
+    let focusVariant = '';
+    let focusSel: number | null = null;
+    if (active && listEl.contains(active) && active.matches?.('[data-price-input]')) {
+      const row = active.closest<HTMLElement>('[data-price-row]');
+      if (row) {
+        focusItemId = row.dataset.itemId ?? null;
+        focusVariant = row.dataset.variant ?? '';
+        focusSel = active instanceof HTMLInputElement ? active.selectionStart : null;
+      }
+    }
     const filtered = filterMenuCatalog(entries, overrides, mode, sectionFilter, searchQuery, customItems);
     if (!filtered.length) {
       listEl.innerHTML = `<div class="smenu__empty">
@@ -497,10 +532,22 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       .map(
         (g) => `<section class="smenu__group">
           <h2 class="smenu__sec">${esc(g.title)}</h2>
-          <div class="smenu__list">${g.entries.map((entry) => renderItemCard(entry, overrides, customItems, busyIds.has(entry.item.id), confirmDeleteId === entry.item.id)).join('')}</div>
+          <div class="smenu__list">${g.entries.map((entry) => renderItemCard(entry, overrides, customItems, busyIds.has(entry.item.id), confirmDeleteId === entry.item.id, dirtyPrices)).join('')}</div>
         </section>`,
       )
       .join('');
+    if (focusItemId) {
+      const row = [...listEl.querySelectorAll<HTMLElement>('[data-price-row]')].find(
+        (r) => r.dataset.itemId === focusItemId && (r.dataset.variant ?? '') === focusVariant,
+      );
+      const input = row?.querySelector<HTMLInputElement>('[data-price-input]');
+      if (input && !input.disabled) {
+        input.focus();
+        if (focusSel !== null) {
+          try { input.setSelectionRange(focusSel, focusSel); } catch { /* caret restore is best-effort */ }
+        }
+      }
+    }
   }
 
   function render() {
@@ -575,6 +622,13 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       }
       if (res.data.success === true && res.data.items) {
         fetchSeq++;
+        // The server now holds this price; the typed copy is no longer dirty.
+        const variantPrices = payload.variantPrices as Record<string, unknown> | undefined;
+        if (variantPrices && typeof variantPrices === 'object') {
+          for (const label of Object.keys(variantPrices)) dirtyPrices.delete(dirtyPriceKey(itemId, label));
+        } else if ('price' in payload) {
+          dirtyPrices.delete(dirtyPriceKey(itemId));
+        }
         overrides = res.data.items;
         if (res.data.customItems) {
           customItems = res.data.customItems;
@@ -606,6 +660,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       renderEditor();
       return;
     }
+    const savingGeneration = formGeneration;
+    const wasEdit = Boolean(editingId);
     formSaving = true;
     formError = null;
     renderEditor();
@@ -634,7 +690,9 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           snack(res.message, { color: '#B3261E', seconds: 4 });
           return;
         }
-        formError = res.message;
+        // A failure from a save whose form was replaced mid-flight must not
+        // paint its banner onto the newer form.
+        if (formGeneration === savingGeneration) formError = res.message;
         return;
       }
       if (res.data.success === true && res.data.customItems) {
@@ -644,12 +702,13 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         rebuildCatalog();
         writeCache('menu-config', { items: overrides, customItems });
         hasCachedMenu = true;
-        const wasEdit = Boolean(editingId);
-        closeForm();
+        // Only close when the form on screen is still the one that was saved;
+        // a form opened mid-save must survive this save completing.
+        if (formGeneration === savingGeneration) closeForm();
         render();
         snack(wasEdit ? `${name} updated` : `${name} added to live menu`, { color: '#1E7A3C', seconds: 3 });
       } else {
-        formError = 'Could not save custom item. Please try again.';
+        if (formGeneration === savingGeneration) formError = 'Could not save custom item. Please try again.';
       }
     } finally {
       formSaving = false;
@@ -770,7 +829,13 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     }
     const input = target.closest<HTMLInputElement>('[data-price-input]');
     const row = input?.closest<HTMLElement>('[data-price-row]');
-    if (row) updatePriceRowButton(row);
+    if (row && input) {
+      updatePriceRowButton(row);
+      const key = dirtyPriceKey(row.dataset.itemId ?? '', row.dataset.variant);
+      const parsed = parsePesoInput(input.value);
+      if (parsed !== null && parsed === Number(row.dataset.current)) dirtyPrices.delete(key);
+      else dirtyPrices.set(key, input.value);
+    }
   }, { signal });
 
   root.addEventListener('change', (ev) => {
@@ -830,7 +895,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       if (actBtn.dataset.act === 'back') go('/staff/dashboard');
       else if (actBtn.dataset.act === 'refresh') void loadOverrides();
       else if (actBtn.dataset.act === 'open-add') openAddForm();
-      else if (actBtn.dataset.act === 'close-form') closeForm();
+      else if (actBtn.dataset.act === 'close-form') { if (!formSaving) closeForm(); }
       else if (actBtn.dataset.act === 'clear-photo') {
         formImageDataUrl = '';
         renderEditor();

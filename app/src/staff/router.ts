@@ -3,7 +3,7 @@
 // frame, no re-download of the Firebase SDK, no second auth round trip.
 import type { StaffSection } from './nav.ts';
 import type { Staff } from './session.ts';
-import { closeAllDialogs, noteAppNavigation, setNavigateHook } from './ui.ts';
+import { closeAllDialogs, esc, noteAppNavigation, setNavigateHook } from './ui.ts';
 
 export type StaffMount = (root: HTMLElement, staff: () => Staff | null) => (() => void) | void;
 
@@ -135,6 +135,21 @@ function focusScreen(el: HTMLElement): void {
   }
 }
 
+/** Error state for a screen whose mount threw, with a retry that remounts it. */
+function renderMountError(s: StaffScreen, path: string): void {
+  if (!host) return;
+  host.innerHTML = `<section class="staff-screen-error">
+    <h1>${esc(s.label)}</h1>
+    <div class="derr" role="alert">
+      <span class="derr__text">This screen failed to load. Tap RETRY to try again.</span>
+      <button type="button" class="dtext" data-staff-retry>RETRY</button>
+    </div>
+  </section>`;
+  host.querySelector<HTMLElement>('[data-staff-retry]')?.addEventListener('click', () => {
+    void show(s, path, { replace: true });
+  });
+}
+
 /**
  * Mounts `s` into the host. The previous screen stays on screen until the new
  * module resolves, so a first visit shows the old page rather than a blank one.
@@ -163,9 +178,13 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
   try {
     mount = await loadScreen(s);
   } catch {
-    // A stale deploy or an offline tablet: take the real page load instead.
-    setBusy(false);
-    location.assign(path);
+    // A stale deploy or an offline tablet: take the real page load instead —
+    // but only when this navigation is still the live one. A stale failure
+    // must not yank the user away from a screen they already moved on to.
+    if (token === seq && host && running) {
+      setBusy(false);
+      location.assign(path);
+    }
     return;
   }
   if (token !== seq || !host || !running) return;
@@ -177,17 +196,24 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
     console.warn('Staff screen teardown failed', e);
   }
   dispose = null;
-  screen = s;
   document.title = s.title;
   document.body.classList.toggle('staff--blush', s.ground === 'blush');
+  let mounted = true;
   try {
     dispose = mount(host, staffOf) ?? null;
+    // Only a successful mount counts as the current screen; otherwise the
+    // `same` fast path above would strand the broken render forever.
+    screen = s;
   } catch (e) {
+    mounted = false;
+    screen = null;
+    dispose = null;
     console.error('Staff screen failed to mount', e);
+    renderMountError(s, path);
   }
   window.scrollTo(0, opts.scrollTo ?? scrollMemo.get(path) ?? 0);
   noteAppNavigation();
-  announce(s.label);
+  announce(mounted ? s.label : `${s.label} failed to load`);
   focusScreen(host);
 }
 

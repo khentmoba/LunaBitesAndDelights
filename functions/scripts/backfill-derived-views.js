@@ -19,12 +19,45 @@ const { kdsMirrorDoc, KDS_MIRROR_TTL_MS } = require('../lib/orders/derived');
 const KDS_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const ORDERS_PAGE_SIZE = 1000;
 
+/** FNV-1a fingerprint over `id@updateTimeMs` pairs: changes if any order is
+ * inserted, deleted, or updated (e.g. a late GCash payment lands mid-scan). */
+function ordersFingerprint(docs, hash = 0x811c9dc5) {
+  let h = hash;
+  for (const d of docs) {
+    const ms = d.updateTime instanceof Timestamp ? d.updateTime.toMillis() : 0;
+    const key = `${d.id}@${ms}\n`;
+    for (let i = 0; i < key.length; i++) {
+      h ^= key.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+  }
+  return h >>> 0;
+}
+
+async function fingerprintOrders(db) {
+  let hash = 0x811c9dc5;
+  let count = 0;
+  let lastDoc = null;
+  for (;;) {
+    let query = db.collection('orders').orderBy(FieldPath.documentId()).limit(ORDERS_PAGE_SIZE);
+    if (lastDoc) query = query.startAfter(lastDoc);
+    const page = await query.get();
+    if (page.empty) break;
+    hash = ordersFingerprint(page.docs, hash);
+    count += page.docs.length;
+    lastDoc = page.docs[page.docs.length - 1];
+    if (page.size < ORDERS_PAGE_SIZE) break;
+  }
+  return `${count}:${hash}`;
+}
+
 async function backfill(db, { apply = false, skipToday = false, log = console.log } = {}) {
   const days = new Map();
   const recent = [];
   const cutoff = Date.now() - KDS_LOOKBACK_MS;
   const todayLabel = skipToday ? phtDateLabel() : null;
   let ordersRead = 0;
+  let scanHash = 0x811c9dc5;
   let lastDoc = null;
 
   for (;;) {
@@ -32,6 +65,7 @@ async function backfill(db, { apply = false, skipToday = false, log = console.lo
     if (lastDoc) query = query.startAfter(lastDoc);
     const page = await query.get();
     if (page.empty) break;
+    scanHash = ordersFingerprint(page.docs, scanHash);
 
     for (const d of page.docs) {
       ordersRead += 1;
@@ -69,6 +103,20 @@ async function backfill(db, { apply = false, skipToday = false, log = console.lo
   log(JSON.stringify(summary, null, 2));
   if (!apply) return summary;
 
+  // Whole-day docs are rewritten below; an order the trigger counted after
+  // the scan (but before the bulk write) would be overwritten by the stale
+  // value, and the stats_events guard would stop the trigger re-applying it.
+  // Re-fingerprint the order set right before writing and abort on any drift
+  // so the operator reruns outside opening hours instead of losing a sale.
+  const rescanned = await fingerprintOrders(db);
+  const scannedFingerprint = `${ordersRead}:${scanHash >>> 0}`;
+  if (rescanned !== scannedFingerprint) {
+    throw new Error(
+      `orders changed during the backfill scan (scan ${scannedFingerprint}, now ${rescanned}); ` +
+      'nothing was written. Rerun outside opening hours.',
+    );
+  }
+
   const writer = db.bulkWriter();
   for (const [date, day] of days) writer.set(db.collection('dailyStats').doc(date), { ...day, updatedAt: Timestamp.now() });
   for (const d of stale) writer.delete(d.ref);
@@ -85,7 +133,7 @@ async function backfill(db, { apply = false, skipToday = false, log = console.lo
   return summary;
 }
 
-module.exports = { backfill };
+module.exports = { backfill, fingerprintOrders, ordersFingerprint };
 
 if (require.main === module) {
   if (!getApps().length) initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'lunaexpress' });

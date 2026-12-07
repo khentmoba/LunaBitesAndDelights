@@ -1,5 +1,5 @@
 import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
-import { getFirestore, FieldValue, Firestore } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, FieldPath, Firestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
@@ -55,6 +55,36 @@ const SEED_CHECK_TTL_MS = 5 * 60 * 1000;
 let staffSeededAt = 0;
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
+
+// PIN verification falls back to scanning staff_accounts. A single `.limit(50)`
+// page silently dropped every account past the first 50 returned: those
+// accounts could never PIN-login (so they never backfilled a staff_pin_index
+// entry) and updateStaffPin could hand their PIN to someone else. Page by
+// document ID up to a generous bound instead.
+export const STAFF_SCAN_PAGE_SIZE = 50;
+export const STAFF_SCAN_MAX_ACCOUNTS = 500;
+
+/** Reads staff_accounts in document-ID order, paging until exhausted or the bound. */
+export async function fetchAllStaffAccountDocs(
+  db: Firestore,
+  fields: readonly string[],
+): Promise<FirebaseFirestore.QueryDocumentSnapshot[]> {
+  const docs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  while (docs.length < STAFF_SCAN_MAX_ACCOUNTS) {
+    let query = db.collection('staff_accounts')
+      .select(...fields)
+      .orderBy(FieldPath.documentId())
+      .limit(Math.min(STAFF_SCAN_PAGE_SIZE, STAFF_SCAN_MAX_ACCOUNTS - docs.length));
+    if (cursor) query = query.startAfter(cursor);
+    const snap = await query.get();
+    if (snap.empty) break;
+    docs.push(...snap.docs);
+    cursor = snap.docs[snap.docs.length - 1];
+    if (snap.docs.length < STAFF_SCAN_PAGE_SIZE) break;
+  }
+  return docs;
+}
 
 /**
  * Deterministic PIN fingerprint for O(1) lookup and atomic uniqueness.
@@ -232,13 +262,10 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   }
 
   if (!match) {
-    const staffAccounts = await db.collection('staff_accounts')
-      .select('pinHash', 'username', 'role')
-      .limit(50)
-      .get();
+    const staffAccountDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role']);
     match = await findMatchingPinAccount(
       pin,
-      staffAccounts.docs.map((doc) => {
+      staffAccountDocs.map((doc) => {
         const d = doc.data();
         return { id: doc.id, pinHash: d.pinHash, payload: { id: doc.id, docRef: doc.ref, data: d } };
       }),
@@ -428,13 +455,10 @@ export const updateStaffPin = onCall(
     throw new HttpsError('permission-denied', 'Invalid current password');
   }
 
-  const allStaff = await db.collection('staff_accounts')
-    .select('pinHash')
-    .limit(50)
-    .get();
+  const allStaffDocs = await fetchAllStaffAccountDocs(db, ['pinHash']);
   const conflict = await findMatchingPinAccount(
     newPin,
-    allStaff.docs
+    allStaffDocs
       .filter((other) => other.id !== username)
       .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id })),
   );

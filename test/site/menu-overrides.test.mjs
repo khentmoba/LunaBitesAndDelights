@@ -8,6 +8,7 @@ import { menuSections } from '../../app/src/data/menu.ts';
 import {
   customItemToMenuItem,
   effectiveMenuItem,
+  fetchMenuConfig,
   parseFirestoreMenuConfig,
   parseFirestoreOverridesDoc,
   syncCartWithOverrides,
@@ -299,5 +300,42 @@ test('built storefront and full menu pages inject custom items into matching sec
       assert.equal(document.querySelector('#tally .tally__count').textContent, '2');
       assert.equal(document.querySelector('#tally .tally__total').textContent, '₱59');
     }
+  }
+});
+
+test('fetchMenuConfig single-flights concurrent cache callers and caches the shared result', async () => {
+  const prevFetch = globalThis.fetch;
+  let calls = 0;
+  let resolveFetch;
+  const payload = {
+    fields: {
+      items: {
+        mapValue: {
+          fields: {
+            e6: { mapValue: { fields: { outOfStock: { booleanValue: true } } } },
+          },
+        },
+      },
+    },
+  };
+  globalThis.fetch = () => {
+    calls += 1;
+    return new Promise((resolve) => {
+      resolveFetch = () => resolve({ status: 200, ok: true, json: async () => payload });
+    });
+  };
+  try {
+    const first = fetchMenuConfig();
+    const second = fetchMenuConfig();
+    assert.equal(calls, 1, 'overlapping cache-using callers share one fetch');
+    resolveFetch();
+    const [a, b] = await Promise.all([first, second]);
+    assert.deepEqual(a.items, { e6: { outOfStock: true } });
+    assert.deepEqual(b, a);
+    const third = await fetchMenuConfig();
+    assert.equal(calls, 1, 'a later call inside the TTL hits the cache, not the network');
+    assert.deepEqual(third, a);
+  } finally {
+    globalThis.fetch = prevFetch;
   }
 });

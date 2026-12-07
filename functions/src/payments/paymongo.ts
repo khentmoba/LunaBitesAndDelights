@@ -1,4 +1,4 @@
-import { getFirestore, DocumentReference } from 'firebase-admin/firestore';
+import { getFirestore, DocumentReference, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
@@ -243,6 +243,8 @@ export function hasPaidPaymentForAmount(
 }
 
 export const PAYMENT_EXCEPTIONS_COLLECTION = 'paymentExceptions';
+/** Every sighting refreshes expireAt; TTL deletion needs the fieldOverride deploy in docs/DEPLOYMENT_STATE.md §8. */
+export const PAYMENT_EXCEPTION_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
 export interface PaymentExceptionRecord {
   sessionId: string;
@@ -285,6 +287,7 @@ export async function recordPaymentException(
       // A failed read must not overwrite a status we could not inspect.
       ...(readFailed || (priorStatus && priorStatus !== 'OPEN') ? {} : { status: 'OPEN' }),
       lastSeenAt: nowIso,
+      expireAt: Timestamp.fromMillis(Date.now() + PAYMENT_EXCEPTION_TTL_MS),
     },
     { merge: true },
   );

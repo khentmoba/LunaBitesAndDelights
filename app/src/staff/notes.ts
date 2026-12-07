@@ -87,6 +87,7 @@ export function renderNoteCard(note: CustomerNote, busy: boolean): string {
   return `<article class="snotes-card${isDone ? ' is-done' : ''}" data-note-id="${esc(note.id)}">
   <div class="snotes-card__top">
     <span class="snotes-tag ${meta.cls}">${esc(meta.label)}</span>
+    ${note.telegramSent ? '' : '<span class="snotes-tag snotes-tag--undelivered">Not delivered to Telegram</span>'}
     ${time ? `<span class="snotes-card__time">${esc(time)}</span>` : ''}
   </div>
   <p class="snotes-card__msg">${esc(note.message)}</p>

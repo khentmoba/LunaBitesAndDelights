@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -338,16 +338,20 @@ describe('staff auth: scrypt PIN and password verification', () => {
       collection(name) {
         return {
           doc: (id) => docRef(name, id),
-          select: () => ({
-            limit: () => ({
+          select: () => {
+            const q = {
+              orderBy: () => q,
+              limit: () => q,
+              startAfter: () => q,
               async get() {
                 const docs = [...store.entries()]
                   .filter(([k]) => k.startsWith(`${name}/`))
                   .map(([k, v]) => ({ id: k.slice(name.length + 1), data: () => ({ ...v }) }));
-                return { docs };
+                return { docs, empty: docs.length === 0 };
               },
-            }),
-          }),
+            };
+            return q;
+          },
         };
       },
       async runTransaction(fn) {
@@ -420,5 +424,34 @@ describe('staff auth: scrypt PIN and password verification', () => {
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
     }
+  });
+
+  test('fetchAllStaffAccountDocs pages past 50 accounts instead of truncating', async () => {
+    const all = Array.from({ length: 120 }, (_, i) => ({ id: `user${i}` }));
+    let pages = 0;
+    const db = {
+      collection: () => ({
+        select: () => {
+          const q = {
+            _after: null,
+            _limit: 50,
+            orderBy: () => q,
+            limit: (n) => { q._limit = n; return q; },
+            startAfter: (doc) => { q._after = doc; return q; },
+            get: async () => {
+              pages += 1;
+              const start = q._after ? all.findIndex((d) => d.id === q._after.id) + 1 : 0;
+              const docs = all.slice(start, start + q._limit);
+              return { empty: docs.length === 0, docs };
+            },
+          };
+          return q;
+        },
+      }),
+    };
+    const docs = await fetchAllStaffAccountDocs(db, ['pinHash']);
+    assert.equal(docs.length, 120, 'every account is seen, not just the first page');
+    assert.equal(docs[119].id, 'user119');
+    assert.equal(pages, 3, 'fetched in 50-doc pages');
   });
 });

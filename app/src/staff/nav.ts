@@ -1,5 +1,5 @@
 import { cart } from '../kiosk/cart.ts';
-import type { IconName } from '../kiosk/icons.ts';
+import { glyph, type IconName } from '../kiosk/icons.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { staffCall } from './call.ts';
 import { logout, type Staff } from './session.ts';
@@ -77,12 +77,18 @@ export function syncTelegramBusy(scope: ParentNode, busy: boolean): void {
       if (btn.dataset.snav === 'report') btn.classList.add('is-busy');
       const titleEl = btn.querySelector<HTMLElement>('.daction__title');
       if (titleEl) titleEl.textContent = 'Sending...';
+      // The dashboard action swaps its glyph while sending; restore it too,
+      // or the hourglass sticks until the next full dashboard render.
+      const glyphEl = btn.querySelector<HTMLElement>('.tint-box .icon');
+      if (glyphEl) glyphEl.innerHTML = glyph('hourglass_empty_rounded');
     } else {
       btn.removeAttribute('aria-busy');
       btn.removeAttribute('aria-disabled');
       btn.classList.remove('is-busy');
       const titleEl = btn.querySelector<HTMLElement>('.daction__title');
       if (titleEl) titleEl.textContent = 'Daily Summary';
+      const glyphEl = btn.querySelector<HTMLElement>('.tint-box .icon');
+      if (glyphEl) glyphEl.innerHTML = glyph('telegram_rounded');
     }
   }
   const live = scope.querySelector<HTMLElement>('[data-snav-live]');

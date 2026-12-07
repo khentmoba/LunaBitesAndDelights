@@ -277,3 +277,58 @@ test('deliverFeedbackTelegram routes through sendToAll in plain text and handles
   });
   assert.equal(failed, false);
 });
+
+test('reconcileUndeliveredFeedback retries stale undelivered notes, bounded', async () => {
+  const { reconcileUndeliveredFeedback } = require('../lib/feedback/notes');
+  const nowMs = Date.parse('2026-12-08T04:00:00.000Z');
+  const iso = (msAgo) => new Date(nowMs - msAgo).toISOString();
+  const updates = [];
+  const makeDoc = (id, patch) => ({
+    id,
+    data: () => ({
+      category: 'idea',
+      message: `msg ${id}`,
+      contact: '',
+      page: '',
+      orderNumber: '',
+      viewport: '',
+      status: 'open',
+      telegramSent: false,
+      ...patch,
+    }),
+    ref: { update: async (p) => { updates.push({ id, patch: p }); } },
+  });
+  const docs = [
+    makeDoc('old1', { createdAtIso: iso(60 * 60 * 1000), telegramAttempts: 1 }),
+    makeDoc('fresh1', { createdAtIso: iso(1000), telegramAttempts: 1 }),
+    makeDoc('capped1', { createdAtIso: iso(60 * 60 * 1000), telegramAttempts: 5 }),
+    makeDoc('fail1', { createdAtIso: iso(60 * 60 * 1000), telegramAttempts: 0, message: 'fail note please' }),
+  ];
+  const db = {
+    collection: () => ({
+      where: () => ({
+        limit: () => ({
+          get: async () => ({ docs }),
+        }),
+      }),
+    }),
+  };
+  const sentTexts = [];
+  const send = async (text) => {
+    sentTexts.push(text);
+    return Object.assign([], { deliveredChatIds: text.includes('fail note') ? [] : ['chat'] });
+  };
+
+  const summary = await reconcileUndeliveredFeedback(db, { nowMs, hasConfig: () => true, send });
+  assert.deepEqual(summary, { checked: 2, retried: 2, sent: 1, failed: 1 });
+  assert.equal(sentTexts.length, 2, 'fresh and attempt-capped notes are skipped');
+  const oldPatch = updates.find((u) => u.id === 'old1')?.patch;
+  assert.equal(oldPatch.telegramSent, true);
+  assert.equal(oldPatch.telegramAttempts, 2);
+  const failPatch = updates.find((u) => u.id === 'fail1')?.patch;
+  assert.equal(failPatch.telegramAttempts, 1);
+  assert.equal('telegramSent' in failPatch, false);
+
+  const skipped = await reconcileUndeliveredFeedback(db, { nowMs, hasConfig: () => false, send });
+  assert.deepEqual(skipped, { checked: 0, retried: 0, sent: 0, failed: 0 });
+});
