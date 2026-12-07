@@ -732,6 +732,18 @@ test('resolveStaffCheckoutSync defers staff updates while checkout submission is
   assert.equal(resolveStaffCheckoutSync(true, true, true), 'defer');
 });
 
+test('isSamePinnedLocation only matches an already-pinned draft at (near-)identical coordinates', async () => {
+  const { isSamePinnedLocation } = await import('../../app/src/kiosk/handoff.ts');
+  const pinned = { pinned: true, lat: 9.02, lng: 125.51 };
+  assert.equal(isSamePinnedLocation(pinned, 9.02, 125.51), true);
+  assert.equal(isSamePinnedLocation(pinned, 9.02 + 5e-7, 125.51 - 5e-7), true);
+  assert.equal(isSamePinnedLocation(pinned, 9.03, 125.51), false);
+  assert.equal(isSamePinnedLocation(pinned, 9.02, 125.52), false);
+  assert.equal(isSamePinnedLocation({ ...pinned, pinned: false }, 9.02, 125.51), false);
+  assert.equal(isSamePinnedLocation(null, 9.02, 125.51), false);
+  assert.equal(isSamePinnedLocation(undefined, 9.02, 125.51), false);
+});
+
 test('submitCheckoutOrder classifies validation, menu resync, retry, GCash handoff, and placed receipt without JSDOM', async () => {
   const { submitCheckoutOrder } = await import('../../app/src/kiosk/checkout-submit.ts');
   const { menuItems } = await import('../../app/src/data/menu.ts');
@@ -830,4 +842,49 @@ test('submitCheckoutOrder classifies validation, menu resync, retry, GCash hando
   assert.equal(resynced.kind, 'cart-refreshed');
   assert.equal(resynced.updatedItems.length, 0);
   assert.equal(resynced.clearPending, true);
+
+  // Price mismatch with an UNVERIFIED menu refresh (null or a throw) must not
+  // wipe the cart: the mismatch may only mean the client never loaded a live
+  // price override. The cart and pending idempotency state survive for a retry.
+  const mismatchSubmit = async () => ({
+    docId: null, telegramSent: false, errorCode: 'invalid-argument', errorMessage: `Price mismatch for ${sampleItem.name}`,
+  });
+  for (const loadMenuConfig of [
+    async () => null,
+    async () => { throw new Error('menu config unreachable'); },
+  ]) {
+    const unverified = await submitCheckoutOrder(baseInput, { submitOrder: mismatchSubmit, loadMenuConfig });
+    assert.equal(unverified.kind, 'retry');
+    assert.equal(unverified.clearPending, false);
+    assert.notEqual(unverified.resetCart, true);
+    assert.match(unverified.message, /could not verify/i);
+  }
+
+  // Price mismatch with a VERIFIED config showing the new price resyncs the
+  // cart in place instead of resetting it.
+  const plainItem = [...menuItems.values()].find((i) => !i.isHeader && !i.variants?.length);
+  assert.ok(plainItem, 'test fixture needs a variant-free menu item');
+  const plainInput = {
+    ...baseInput,
+    items: [{ id: plainItem.id, menuItemId: plainItem.id, name: plainItem.name, variant: '', price: plainItem.price, quantity: 1 }],
+    total: plainItem.price,
+  };
+  const priceResynced = await submitCheckoutOrder(plainInput, {
+    submitOrder: async () => ({
+      docId: null, telegramSent: false, errorCode: 'invalid-argument', errorMessage: `Price mismatch for ${plainItem.name}`,
+    }),
+    loadMenuConfig: async () => ({ items: { [plainItem.id]: { price: plainItem.price + 5 } }, customItems: {} }),
+  });
+  assert.equal(priceResynced.kind, 'cart-refreshed');
+  assert.equal(priceResynced.updatedItems[0].price, plainItem.price + 5);
+
+  // Price mismatch with a VERIFIED config that explains nothing (genuinely
+  // stale bundle/catalog drift) keeps the reset recovery.
+  const verifiedReset = await submitCheckoutOrder(baseInput, {
+    submitOrder: mismatchSubmit,
+    loadMenuConfig: async () => ({ items: {}, customItems: {} }),
+  });
+  assert.equal(verifiedReset.kind, 'retry');
+  assert.equal(verifiedReset.resetCart, true);
+  assert.equal(verifiedReset.clearPending, true);
 });

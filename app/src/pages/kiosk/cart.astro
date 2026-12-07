@@ -27,6 +27,7 @@ import { glyph } from '../../kiosk/icons';
           <h2 class="slip__title" id="slip-title">Order slip</h2>
           <span class="slip__count" data-count></span>
         </div>
+        <p class="config-warn" data-config-warn hidden role="status">Live prices unavailable — prices below may be outdated. Please refresh before checkout.</p>
         <div class="slip__double" aria-hidden="true"></div>
         <div class="slip__cols" aria-hidden="true"><span>ITEM</span><span>AMOUNT</span></div>
         <div class="slip__rule" aria-hidden="true"></div>
@@ -67,6 +68,7 @@ body { overflow: hidden; }
 .slip__head { display: flex; align-items: flex-end; }
 .slip__title { flex: 1; margin: 0; color: var(--pink); font-size: 34px; font-weight: 800; letter-spacing: -.6px; line-height: 1.08; }
 .slip__count { font-family: var(--hand); font-size: 26px; font-weight: 600; line-height: 1.1; letter-spacing: .25px; }
+.config-warn { margin: 12px 0 0; padding: 10px 12px; border-radius: var(--radius); background: var(--butter); color: var(--ink); font-size: 13px; font-weight: 700; line-height: 1.4; }
 .slip__double { height: 4px; margin-top: 12px; border-top: 1px solid var(--pink); border-bottom: 1px solid var(--pink); }
 .slip__cols { display: flex; justify-content: space-between; padding: 14px 0 6px; font-size: 11.5px; font-weight: 700; letter-spacing: 1.5px; line-height: 1.2; color: var(--pink-ink); }
 .slip__rule { height: 2px; background: var(--pink); }
@@ -163,6 +165,18 @@ function row(item: CartItem): string {
 }
 
 function render() {
+  // Rebuilding the rows destroys the focused stepper button, so a keyboard or
+  // switch user would lose their place after every quantity change. Remember
+  // the focused step button and restore it (or its nearest surviving row).
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const activeStep = active?.closest<HTMLElement>('[data-step]');
+  const activeRow = activeStep?.closest<HTMLElement>('.row');
+  const focusId = activeRow?.dataset.id;
+  const focusDir = activeStep?.dataset.step;
+  const focusIndex = activeRow
+    ? [...document.querySelectorAll<HTMLElement>('[data-rows] .row')].indexOf(activeRow)
+    : -1;
+
   const items = cart.items();
   const empty = items.length === 0;
   $<HTMLElement>('[data-empty]').hidden = !empty;
@@ -173,6 +187,19 @@ function render() {
   $('[data-count]').textContent = `${n} ${n === 1 ? 'item' : 'items'}`;
   $('[data-total]').textContent = peso(cart.totalPrice());
   $('[data-rows]').innerHTML = items.map(row).join('');
+
+  if (focusId && focusDir) {
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-rows] .row')];
+    const targetRow = rows.find((r) => r.dataset.id === focusId)
+      ?? rows[Math.min(Math.max(focusIndex, 0), rows.length - 1)];
+    const btn = targetRow?.querySelector<HTMLElement>(`[data-step="${focusDir}"]`);
+    // The rebuilt + button is disabled at quantity 99 and cannot take focus;
+    // land on the row's − button instead of dropping focus to the body.
+    const fallback = btn instanceof HTMLButtonElement && btn.disabled
+      ? targetRow?.querySelector<HTMLElement>('[data-step="-1"]')
+      : btn;
+    fallback?.focus({ preventScroll: true });
+  }
 }
 
 $('[data-rows]').addEventListener('error', (e) => {
@@ -230,7 +257,7 @@ for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('cl
 $('[data-cancel]').addEventListener('click', resetKiosk);
 
 cart.subscribe(render);
-void fetchMenuConfig().then((config) => {
+void fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => {
   if ((!Object.keys(config.items).length && !Object.keys(config.customItems).length) || !cart.items().length) return;
   const allMenuItems = menuSections.flatMap((s) => s.items);
   const { updated, removedNames, priceChangedCount, renamedCount } = syncCartWithOverrides(
@@ -245,6 +272,10 @@ void fetchMenuConfig().then((config) => {
   if (removedNames.length) parts.push(`Removed out-of-stock: ${removedNames.join(', ')}`);
   if (priceChangedCount) parts.push('Updated item prices to current menu');
   if (parts.length) snack(parts.join(' · '), { color: '#B45309', seconds: 5 });
+}).catch(() => {
+  // A failed refresh leaves possibly-stale prices on the slip; say so instead
+  // of silently trusting them (checkout still re-verifies with the server).
+  $<HTMLElement>('[data-config-warn]').hidden = false;
 });
 watchInactivity();
 </script>

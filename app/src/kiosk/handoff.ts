@@ -142,3 +142,23 @@ export function resolveStaffCheckoutSync(
   if (wasStaff === nextStaff) return 'noop';
   return 'apply';
 }
+
+/**
+ * True when `lat`/`lng` are the draft's already-pinned location (within
+ * float noise). The map page uses this to decide whether re-confirming the
+ * pin may keep the draft's pending idempotency state: re-confirming the same
+ * spot must not mint a fresh key (which would duplicate an order the server
+ * may already have committed), while a genuinely moved pin is a new delivery
+ * destination whose old pending state would conflict server-side anyway.
+ */
+export function isSamePinnedLocation(
+  draft: Pick<CheckoutDraft, 'pinned' | 'lat' | 'lng'> | null | undefined,
+  lat: number,
+  lng: number,
+): boolean {
+  return Boolean(
+    draft?.pinned
+    && Math.abs(draft.lat - lat) <= 1e-6
+    && Math.abs(draft.lng - lng) <= 1e-6,
+  );
+}

@@ -534,7 +534,10 @@ export const createCheckoutSession = onCall(
           data: {
             attributes: {
               line_items: lineItems,
-              payment_method_types: ['gcash', 'paymaya'],
+              // GCash only: eligibility, stored paymentMethod, and the
+              // confirmation copy all assume GCash. Offering PayMaya here let a
+              // Maya payment settle an order recorded as GCash.
+              payment_method_types: ['gcash'],
               success_url: 'https://lunabitesanddelights.web.app/payment/success',
               cancel_url: 'https://lunabitesanddelights.web.app/payment/cancel',
               reference_number: orderId,
