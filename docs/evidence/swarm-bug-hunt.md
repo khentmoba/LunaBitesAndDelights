@@ -123,7 +123,7 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
 ## Deploy notes
 
 - Run `node functions/scripts/backfill-derived-views.js --apply` after deploy. Orders already counted in `dailyStats/unknown` keep that bucket until the backfill rebuilds the derived docs; without it, ranged reports still exclude them while All Time counts them.
-- `firestore.rules` is untouched, so `rules-drift.yml` stays green and SEC-01 stays production-gated.
+- `firestore.rules` was untouched by this PR; SEC-01 is closed by a separate rules release that denies client `orders` writes.
 
 ## Known follow-up
 

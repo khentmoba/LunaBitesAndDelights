@@ -10,39 +10,13 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.role == 'admin';
     }
 
-    // ──── Orders: kiosk creates, nobody reads via client (#4 + #7) ────
-    // Reads/updates go through staff-only callables (KDS). Create is
-    // field-validated so clients can't inject junk (#8).
+    // ──── Orders: server-only (SEC-01) ────
+    // Orders are written by the `placeOrder` callable through the Admin SDK,
+    // which bypasses these rules. The old client-create fallback is gone
+    // (SEC-11), so any direct client write here would bypass server pricing,
+    // the per-IP rate limit and the idempotency fingerprint. Deny it outright.
     match /orders/{orderId} {
-      allow create: if request.resource.data.keys().hasOnly([
-          'orderId', 'customerName', 'customerAddress', 'customerPhone',
-          'items', 'totalAmount', 'type', 'entryType', 'paymentMethod',
-          'paymentStatus', 'deliveryFee', 'totalDistance', 'lat', 'lng',
-          'timestamp', 'dateLabel', 'status',
-          'checkoutSessionId', 'paymongoPaymentId'
-        ])
-        && request.resource.data.customerName is string
-        && request.resource.data.customerName.size() >= 1
-        && request.resource.data.customerName.size() <= 100
-        && request.resource.data.items is list
-        && request.resource.data.items.size() >= 1
-        && request.resource.data.items.size() <= 50
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount >= 0
-        && request.resource.data.totalAmount <= 1000000
-        && (
-          isStaff()
-          || (
-            request.resource.data.totalAmount <= 50000
-            && (!('type' in request.resource.data) || request.resource.data.type in ['Pickup', 'Delivery'])
-            && (!('paymentMethod' in request.resource.data) || request.resource.data.paymentMethod in ['Cash', 'GCash'])
-            && (!('dateLabel' in request.resource.data) || (request.resource.data.dateLabel is string && request.resource.data.dateLabel.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
-            && (!('status' in request.resource.data) || request.resource.data.status == 'Pending')
-            && (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus in ['NOT PAID', 'AWAITING_PAYMENT'])
-            && (!('entryType' in request.resource.data) || request.resource.data.entryType == 'Kiosk')
-          )
-        );
-      allow read, update, delete: if false;
+      allow read, write: if false;
     }
 
     // ──── Kitchen-screen mirror: staff read, server writes ────

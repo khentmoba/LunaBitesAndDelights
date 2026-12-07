@@ -27,7 +27,7 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 
 | ID | Priority | Status | Type | Area | Summary |
 |---|---|---|---|---|---|
-| **SEC-01** | Critical | Partially resolved (client half done; rules prod-gated) | Prod-gated | `firestore.rules` | Direct unauthenticated client `create` on `orders/{orderId}` bypasses `placeOrder` |
+| **SEC-01** | Critical | Resolved | Code-only | `firestore.rules` | Direct client `create` on `orders/{orderId}` is denied; `placeOrder` (Admin SDK) is the only writer |
 | **SEC-02** | High | Pending (prod-gated) | Prod-gated | `firestore.rules` | Legacy `pasugo_errands` / `pasugo_sessions` / `riders` rules expose public PII & allow unauthenticated writes |
 | **SEC-03** | High | Resolved (secret provisioned; HMAC required) | Code-only | `functions/src/payments/webhook.ts` | `PAYMONGO_WEBHOOK_SECRET` is bound via `defineSecret`; webhook signature verification fails closed when missing or invalid |
 | **SEC-04** | High | Pending (prod-gated) | Prod-gated | Public `onCall` functions | `enforceAppCheck: true` not enabled on public callables |
@@ -43,10 +43,9 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 ### Details
 
 #### SEC-01 — Lock down direct client writes to `orders/{orderId}`
-- **Where:** `firestore.rules:14-39`, `app/src/kiosk/order.ts`
-- **Risk:** Although the kiosk now submits orders through `placeOrder`, Firestore rules still permit unauthenticated `create` on `orders/{orderId}` with client-chosen `totalAmount`, `items`, `dateLabel`, and payment fields. Because `onOrderWritten` triggers on every `orders` document write, a direct client write bypasses `placeOrder` rate limits and server pricing, injects fake Cash orders into `kds_orders`, pollutes `dailyStats`, and triggers kitchen Telegram alerts.
-- **Remediation:** Once `placeOrder` is confirmed live in production, remove the direct-write fallback in `app/src/kiosk/order.ts` and change `orders/{orderId}` in `firestore.rules` to `allow read, write: if false;` (deploying rules with explicit approval).
-- **Client half done (SEC-11):** the kiosk no longer holds any direct Firestore write path; a missing or failing callable now surfaces as a save error instead of an unvalidated write. The rules change remains production-gated.
+- **Where:** `firestore.rules`, `app/src/kiosk/order.ts`
+- **Risk:** Although the kiosk submits orders through `placeOrder`, Firestore rules previously permitted unauthenticated `create` on `orders/{orderId}` with client-chosen `totalAmount`, `items`, `dateLabel`, and payment fields. Because `onOrderWritten` triggers on every `orders` document write, a direct client write bypassed `placeOrder` rate limits and server pricing, injected fake Cash orders into `kds_orders`, polluted `dailyStats`, and triggered kitchen Telegram alerts.
+- **Resolution:** `orders/{orderId}` is `allow read, write: if false;`. The kiosk writes only through `placeOrder` (Admin SDK, which bypasses rules); the client fallback was removed in SEC-11. The rules emulator suite asserts that anonymous, staff and admin clients cannot create, read, update or delete an order.
 
 #### SEC-02 — Retire legacy `pasugo_*` and `riders` Firestore rules
 - **Where:** `firestore.rules:66-163`
