@@ -1,4 +1,5 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
@@ -26,6 +27,11 @@ export const FEEDBACK_MAX_MESSAGE = 500;
 export const FEEDBACK_MAX_LIST_LIMIT = 200;
 export const FEEDBACK_FALLBACK_MAX_SCAN = 1000;
 const FEEDBACK_FALLBACK_PAGE_SIZE = 200;
+/** Bounded retries for notes whose first Telegram delivery failed transiently. */
+export const FEEDBACK_TELEGRAM_MAX_ATTEMPTS = 5;
+export const FEEDBACK_TELEGRAM_SCAN_LIMIT = 50;
+/** A note younger than this may still be mid-delivery in submitFeedback. */
+export const FEEDBACK_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
 
 const CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
 const STATUS_SET = new Set<string>(FEEDBACK_STATUSES);
@@ -296,6 +302,90 @@ export async function deliverFeedbackTelegram(
   }
 }
 
+export interface FeedbackReconcileDb {
+  collection(name: string): {
+    where(field: string, op: '==', value: boolean): {
+      limit(n: number): { get(): Promise<{ docs: Array<{ id: string; ref: { update(patch: Record<string, unknown>): Promise<unknown> }; data(): Record<string, unknown> | undefined }> }> };
+    };
+  };
+}
+
+/**
+ * Retries Telegram delivery for notes still flagged `telegramSent: false`
+ * (mirrors the order-notification reconciler). Bounded by scan limit and a
+ * per-note attempt cap so a permanently broken bot cannot loop forever;
+ * staff see the undelivered state as a badge in the Notes screen.
+ */
+export async function reconcileUndeliveredFeedback(
+  db: FeedbackReconcileDb,
+  opts: {
+    nowMs?: number;
+    maxAttempts?: number;
+    limit?: number;
+    minAgeMs?: number;
+    send?: typeof sendToAll;
+    hasConfig?: () => boolean;
+  } = {},
+): Promise<{ checked: number; retried: number; sent: number; failed: number }> {
+  const empty = { checked: 0, retried: 0, sent: 0, failed: 0 };
+  if (!(opts.hasConfig ?? hasTelegramConfig)()) {
+    logger.warn('reconcileUndeliveredFeedback: Telegram config missing; skipping');
+    return empty;
+  }
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxAttempts = opts.maxAttempts ?? FEEDBACK_TELEGRAM_MAX_ATTEMPTS;
+  const minAgeMs = opts.minAgeMs ?? FEEDBACK_RETRY_MIN_AGE_MS;
+  const snap = await db.collection(FEEDBACK_COLLECTION)
+    .where('telegramSent', '==', false)
+    .limit(opts.limit ?? FEEDBACK_TELEGRAM_SCAN_LIMIT)
+    .get();
+
+  let checked = 0;
+  let retried = 0;
+  let sent = 0;
+  let failed = 0;
+  for (const doc of snap.docs) {
+    const note = normalizeFeedbackDoc(doc.id, doc.data());
+    const attempts = typeof doc.data()?.telegramAttempts === 'number' ? (doc.data()!.telegramAttempts as number) : 0;
+    if (attempts >= maxAttempts) continue;
+    const createdMs = Date.parse(note.createdAt);
+    if (Number.isFinite(createdMs) && nowMs - createdMs < minAgeMs) continue;
+    checked += 1;
+    retried += 1;
+    const delivered = await deliverFeedbackTelegram(note, doc.id, opts.send);
+    const patch: Record<string, unknown> = {
+      telegramAttempts: attempts + 1,
+      telegramLastAttemptAt: FieldValue.serverTimestamp(),
+      ...(delivered ? { telegramSent: true } : {}),
+    };
+    await doc.ref.update(patch).catch((err) => {
+      logger.warn('reconcileUndeliveredFeedback failed to persist attempt state', {
+        noteId: doc.id,
+        error: String((err as any)?.message || err || 'unknown'),
+      });
+    });
+    if (delivered) sent += 1;
+    else failed += 1;
+  }
+  return { checked, retried, sent, failed };
+}
+
+export const reconcileFeedbackTelegram = onSchedule(
+  {
+    schedule: 'every 10 minutes',
+    timeZone: 'Asia/Manila',
+    memory: '256MiB',
+    timeoutSeconds: 540,
+    // A long sweep must not overlap the next run and double-send.
+    maxInstances: 1,
+    secrets: [telegramToken, telegramChatIds],
+  },
+  async () => {
+    const summary = await reconcileUndeliveredFeedback(getFirestore());
+    if (summary.retried > 0) logger.info('Feedback Telegram reconciliation completed', summary);
+  },
+);
+
 export const submitFeedback = onCall(
   { secrets: [telegramToken, telegramChatIds] },
   async (request) => {
@@ -347,6 +437,7 @@ export const submitFeedback = onCall(
         ...validated.payload,
         status: 'open',
         telegramSent: false,
+        telegramAttempts: hasTelegramConfig() ? 1 : 0,
         ...(fingerprint ? { idempotencyFingerprint: fingerprint } : {}),
         createdAt: FieldValue.serverTimestamp(),
         createdAtIso: nowIso,

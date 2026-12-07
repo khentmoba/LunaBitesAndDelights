@@ -597,6 +597,15 @@ async function submit() {
   loading = false;
   renderForm();
 
+  // A staff sign-in/out that landed mid-submit was deferred while loading;
+  // consume it for every outcome, not just cart-refresh/retry, or `isStaff`
+  // (POS tiles, fees, optional-phone logic) stays stale until reload.
+  if (pendingStaff !== null) {
+    const deferred = pendingStaff;
+    pendingStaff = null;
+    syncStaff(deferred);
+  }
+
   if (outcome.kind === 'invalid') {
     if (outcome.touchPhone) {
       phoneTouched = true;
@@ -609,11 +618,6 @@ async function submit() {
   }
 
   if (outcome.kind === 'cart-refreshed' || outcome.kind === 'retry') {
-    if (pendingStaff !== null) {
-      const deferred = pendingStaff;
-      pendingStaff = null;
-      syncStaff(deferred);
-    }
     if (outcome.kind === 'cart-refreshed') {
       cart.replace(outcome.updatedItems);
     }

@@ -104,6 +104,7 @@ test('renderNoteCard escapes untrusted HTML and renders open/done states', async
   assert.match(openHtml, /Menu wish/);
   assert.match(openHtml, /ORD-77/);
   assert.match(openHtml, /Mark Done/);
+  assert.doesNotMatch(openHtml, /Not delivered to Telegram/);
 
   const doneHtml = renderNoteCard(
     {
@@ -124,6 +125,7 @@ test('renderNoteCard escapes untrusted HTML and renders open/done states', async
   );
   assert.match(doneHtml, /is-done/);
   assert.match(doneHtml, /Reopen/);
+  assert.match(doneHtml, /Not delivered to Telegram/, 'undelivered notes are visibly flagged for staff');
 });
 
 test('formatNoteTime renders month/day and time without duplicating the ISO date', async () => {

@@ -461,3 +461,81 @@ test('D5: evaluateProdConfigHealth flags drift and passes healthy prod reports',
   assert.equal(broken.ok, false);
   assert.equal(broken.issues.length, 4);
 });
+
+test('REL-02: recordPaymentException stamps expireAt for TTL collection', async () => {
+  const { Timestamp } = require('firebase-admin/firestore');
+  const { PAYMENT_EXCEPTION_TTL_MS } = require('../lib/payments/paymongo');
+  const writes = [];
+  const fakeDb = {
+    collection() {
+      return {
+        doc() {
+          return {
+            async get() { return { exists: false, data: () => undefined }; },
+            async set(payload) { writes.push(payload); },
+          };
+        },
+      };
+    },
+  };
+  const before = Date.now();
+  await recordPaymentException(fakeDb, {
+    sessionId: 'cs_ttl',
+    reason: 'amount_mismatch',
+    source: 'webhook',
+  });
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].expireAt instanceof Timestamp, 'exception doc carries a TTL timestamp');
+  const delta = writes[0].expireAt.toMillis() - before;
+  assert.ok(delta > 0 && delta <= PAYMENT_EXCEPTION_TTL_MS + 5000, 'expireAt is within the TTL window');
+});
+
+test('REL-03: backfill --apply aborts when an order changes during the scan', async () => {
+  const { backfill } = require('../scripts/backfill-derived-views');
+  const { Timestamp } = require('firebase-admin/firestore');
+  const makeDoc = (id, ms) => ({
+    id,
+    updateTime: Timestamp.fromMillis(ms),
+    data: () => ({}),
+    get: () => undefined,
+    ref: {},
+  });
+  // First scan pass sees o2@2000; the pre-write rescan sees a late payment
+  // touch o2@9999. The stale whole-day rewrite must be refused.
+  const passes = [
+    [makeDoc('o1', 1000), makeDoc('o2', 2000)],
+    [makeDoc('o1', 1000), makeDoc('o2', 9999)],
+  ];
+  let getCalls = 0;
+  let writerSets = 0;
+  const ordersQuery = () => {
+    const q = {
+      orderBy: () => q,
+      limit: () => q,
+      startAfter: () => q,
+      get: async () => {
+        const docs = passes[Math.min(getCalls++, passes.length - 1)];
+        return { empty: false, docs, size: docs.length };
+      },
+    };
+    return q;
+  };
+  const db = {
+    collection(name) {
+      if (name === 'orders') return { orderBy: () => ordersQuery() };
+      if (name === 'dailyStats') return { get: async () => ({ docs: [] }) };
+      return {};
+    },
+    bulkWriter: () => ({
+      set: () => { writerSets += 1; },
+      delete: () => {},
+      close: async () => {},
+    }),
+    doc: () => ({ set: async () => {} }),
+  };
+  await assert.rejects(
+    backfill(db, { apply: true, log: () => {} }),
+    /orders changed during the backfill scan/,
+  );
+  assert.equal(writerSets, 0, 'nothing is written when the scan went stale');
+});

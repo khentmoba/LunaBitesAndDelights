@@ -61,6 +61,10 @@ export function parseFirestoreOverridesDoc(doc: unknown): MenuOverridesMap {
 
 const MENU_CONFIG_CACHE_TTL_MS = 60_000;
 let menuConfigCache: { endpoint: string; data: MenuConfigData; expiresAt: number } | null = null;
+/** One shared in-flight fetch per endpoint: overlapping page loads must not
+ * race each other or let an older response overwrite a fresher cache entry. */
+let menuConfigInFlight: { endpoint: string; promise: Promise<MenuConfigData> } | null = null;
+let menuConfigFetchSeq = 0;
 
 export const MENU_CONFIG_FETCH_TIMEOUT_MS = 8_000;
 
@@ -85,41 +89,58 @@ export async function fetchMenuConfig(
   if (useCache && menuConfigCache && menuConfigCache.endpoint === endpoint && Date.now() < menuConfigCache.expiresAt) {
     return menuConfigCache.data;
   }
-  // Bound the fetch: checkout and storefront picks await this, so a stalled
-  // connection must surface as an error/retry instead of an endless spinner.
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? MENU_CONFIG_FETCH_TIMEOUT_MS);
-  const onCallerAbort = () => controller.abort();
-  if (opts.signal) {
-    if (opts.signal.aborted) controller.abort();
-    else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+  // Single-flight: a second cache-using caller for the same endpoint shares
+  // the pending fetch instead of starting a competing one whose older
+  // snapshot could land in the cache after a fresher response.
+  if (useCache && menuConfigInFlight?.endpoint === endpoint) {
+    return menuConfigInFlight.promise;
   }
-  try {
-    const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default', signal: controller.signal });
-    if (res.status === 404) {
-      const empty: MenuConfigData = { items: {}, customItems: {} };
-      if (useCache) menuConfigCache = { endpoint, data: empty, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
-      return empty;
+  const startedSeq = useCache ? ++menuConfigFetchSeq : 0;
+  const canCache = () => useCache && startedSeq === menuConfigFetchSeq;
+  const promise = (async (): Promise<MenuConfigData> => {
+    // Bound the fetch: checkout and storefront picks await this, so a stalled
+    // connection must surface as an error/retry instead of an endless spinner.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? MENU_CONFIG_FETCH_TIMEOUT_MS);
+    const onCallerAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
     }
-    if (!res.ok) {
-      if (opts.throwOnError) {
-        throw new Error(`Menu config fetch failed (HTTP ${res.status})`);
+    try {
+      const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default', signal: controller.signal });
+      if (res.status === 404) {
+        const empty: MenuConfigData = { items: {}, customItems: {} };
+        if (canCache()) menuConfigCache = { endpoint, data: empty, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
+        return empty;
       }
+      if (!res.ok) {
+        if (opts.throwOnError) {
+          throw new Error(`Menu config fetch failed (HTTP ${res.status})`);
+        }
+        return { items: {}, customItems: {} };
+      }
+      const json: unknown = await res.json();
+      const parsed = parseFirestoreMenuConfig(json);
+      if (canCache()) {
+        menuConfigCache = { endpoint, data: parsed, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
+      }
+      return parsed;
+    } catch (err) {
+      if (opts.throwOnError) throw err;
       return { items: {}, customItems: {} };
+    } finally {
+      clearTimeout(timeout);
+      opts.signal?.removeEventListener('abort', onCallerAbort);
     }
-    const json: unknown = await res.json();
-    const parsed = parseFirestoreMenuConfig(json);
-    if (useCache) {
-      menuConfigCache = { endpoint, data: parsed, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
-    }
-    return parsed;
-  } catch (err) {
-    if (opts.throwOnError) throw err;
-    return { items: {}, customItems: {} };
-  } finally {
-    clearTimeout(timeout);
-    opts.signal?.removeEventListener('abort', onCallerAbort);
+  })();
+  if (useCache) {
+    menuConfigInFlight = { endpoint, promise };
+    void promise.finally(() => {
+      if (menuConfigInFlight?.promise === promise) menuConfigInFlight = null;
+    });
   }
+  return promise;
 }
 
 /** Converts a CustomMenuItem into a kiosk MenuItem. */

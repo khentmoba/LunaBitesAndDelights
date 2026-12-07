@@ -47,6 +47,8 @@ html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; ri
 .login__error .icon { font-size: 18px; color: var(--error); flex: none; }
 .login__section { display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: 18px; }
 .login__error + .login__section { margin-top: 16px; }
+.staff-screen-error { padding: 16px; }
+.staff-screen-error h1 { margin: 0 0 4px; font-size: 22px; font-weight: 800; letter-spacing: 1px; }
 .login__pinlabel { margin: 0; font-size: 12px; font-weight: 800; letter-spacing: 2px; line-height: 1.4; color: var(--pink-ink); text-align: center; }
 .login__slots { display: flex; justify-content: center; margin-top: 14px; max-width: 100%; }
 .login__slot { display: grid; place-items: center; width: 20px; height: 20px; margin: 0 6px; background: var(--paper); border: 1.5px solid var(--rule); }
