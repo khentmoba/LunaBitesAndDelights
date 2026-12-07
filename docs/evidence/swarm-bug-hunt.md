@@ -75,7 +75,7 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
 - **Orders without `dateLabel` landed in `dailyStats/unknown`.** `contributionOf` derives the PHT day from `timestamp` when the label is missing.
   Proof: functions tests (225 pass), including a timestamp fallback that derives `2026-12-07` from `2026-12-06T16:30Z`; the rest of the derivation is the shared `phtDateLabel` helper.
 - **Feedback list silently truncated at 200.** The Notes screen now says "Showing the latest N of M notes" when `counts.total > notes.length`.
-  Proof: staff.test.mjs (67 pass) renders the screen; the banner is a pure comparison.
+  Proof: `feedback.test.mjs` renders the notes screen; the banner is a pure comparison against the active tab's count.
 
 ### Tooling / CI
 - **`publish_evidence` published any readable file to the public branch.** Now refuses paths outside the repo, non-image extensions, and duplicate target paths.

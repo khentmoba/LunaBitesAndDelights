@@ -157,7 +157,7 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   );
   // Reserve a global failure slot *before* verifying: checking a counter and
   // incrementing it after the fact lets a concurrent burst all pass the check.
-  // A correct PIN clears the budget below.
+  // A correct PIN refunds its own slot below; earlier failures stay counted.
   await checkAndRecordWindowFailure(
     GLOBAL_PIN_FAIL_KEY,
     GLOBAL_PIN_FAIL_MAX,
@@ -253,7 +253,9 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
 
   const [, , , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(pinRateKey),
-    releaseWindowSlot(GLOBAL_PIN_FAIL_KEY),
+    // Best-effort: credentials are already verified, so a transient counter
+    // failure must not reject the login (the slot simply stays reserved).
+    releaseWindowSlot(GLOBAL_PIN_FAIL_KEY).catch(() => {}),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
       : Promise.resolve(),
@@ -289,7 +291,8 @@ async function verifyPasswordLogin(
   const userFailKey = `staff:pw_user:${username}`;
   await checkRateLimit(rateKey);
   // Reserve the account's failure slot before verification so concurrent
-  // guesses cannot all pass the check; a successful login clears it below.
+  // guesses cannot all pass the check; a successful login refunds its own slot
+  // below and leaves earlier failures counted.
   await checkAndRecordWindowFailure(
     userFailKey,
     PASSWORD_USER_FAIL_MAX,
@@ -332,7 +335,7 @@ async function verifyPasswordLogin(
 
   const [, , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(rateKey),
-    releaseWindowSlot(userFailKey),
+    releaseWindowSlot(userFailKey).catch(() => {}),
     staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
     createStaffToken(username, data.role),
   ]);

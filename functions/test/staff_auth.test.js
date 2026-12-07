@@ -177,7 +177,7 @@ describe('staff auth: scrypt PIN and password verification', () => {
     }
   });
 
-  test('verifyStaff enforces and clears per-username password failure budget across rotating IPs', async () => {
+  test('verifyStaff refunds its own slot and enforces the per-username password failure budget across rotating IPs', async () => {
     const firestoreMod = require('firebase-admin/firestore');
     const authMod = require('firebase-admin/auth');
     const { verifyStaff } = require('../lib/auth/verify_staff');
