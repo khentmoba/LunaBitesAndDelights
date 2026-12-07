@@ -402,14 +402,14 @@ test('marking rows fills the tally and builds the kiosk link with those picks', 
   assert.equal(doc.querySelector('.tally__total').textContent, '₱220');
   assert.equal(
     doc.querySelector('.tally .stamp').getAttribute('href'),
-    '/kiosk/menu?pick=s1%23Solo&pick=f3&pick=b4',
+    '/kiosk/menu/?pick=s1%23Solo&pick=f3&pick=b4',
     'the link stops at the kiosk menu, never at checkout',
   );
 
   doc.querySelector('.tally__clear').dispatchEvent(new window.Event('click', { bubbles: true }));
   assert.equal(tally.classList.contains('is-open'), false);
   assert.equal(doc.querySelectorAll('.row__tick input:checked').length, 0);
-  assert.equal(doc.querySelector('.tally .stamp').getAttribute('href'), '/kiosk/menu');
+  assert.equal(doc.querySelector('.tally .stamp').getAttribute('href'), '/kiosk/menu/');
 });
 
 test('tapping a dish name opens its photo, one at a time, without marking it', () => {
@@ -445,9 +445,9 @@ test('every menu row carries a kiosk pick and a photo path', () => {
 
 test('notice pages render expected headings, links, and inline styles', () => {
   const cases = [
-    { file: join(root, 'build', 'app', '404.html'), heading: 'Page not found', links: ['/kiosk/menu', '/menu/', '/'] },
-    { file: join(root, 'build', 'app', 'payment', 'cancel', 'index.html'), heading: 'GCash payment cancelled', links: ['/kiosk/menu', '/'] },
-    { file: join(root, 'build', 'app', 'payment', 'success', 'index.html'), heading: 'GCash payment received', links: ['/kiosk/menu', '/'] },
+    { file: join(root, 'build', 'app', '404.html'), heading: 'Page not found', links: ['/kiosk/menu/', '/menu/', '/'] },
+    { file: join(root, 'build', 'app', 'payment', 'cancel', 'index.html'), heading: 'GCash payment cancelled', links: ['/kiosk/menu/', '/'] },
+    { file: join(root, 'build', 'app', 'payment', 'success', 'index.html'), heading: 'GCash payment received', links: ['/kiosk/menu/', '/'] },
   ];
   for (const c of cases) {
     const html = readFileSync(c.file, 'utf8');

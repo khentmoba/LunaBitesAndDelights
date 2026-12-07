@@ -2,7 +2,7 @@
 
 Canonical performance benchmark for the Luna Bites & Delights static storefront (`site/`), measured with headless Chrome over CDP against a local HTTP server enforcing `firebase.json` headers and level-9 gzip (`tool/perf_probe.mjs`).
 
-**Caching policy:** `firebase.json` serves HTML, JSON, and kiosk shell assets with `Cache-Control: no-cache`, while static fonts and images (`**/*.@(woff2|webp|avif|png|jpg|jpeg|svg|ico)`) use `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`.
+**Caching policy:** `firebase.json` serves HTML, JSON, and kiosk shell assets with `Cache-Control: no-cache`, while fonts (`**/*.woff2`) use `Cache-Control: public, max-age=2592000, stale-while-revalidate=604800` and static images (`**/*.@(webp|avif|png|jpg|jpeg|svg|ico)`) use `Cache-Control: public, max-age=604800, stale-while-revalidate=604800`.
 
 ## How to Run
 

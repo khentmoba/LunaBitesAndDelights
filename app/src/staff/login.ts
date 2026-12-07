@@ -36,7 +36,7 @@ export function mountLogin(root: HTMLElement): () => void {
 </section></div></div>`;
   const body = root.querySelector<HTMLElement>('[data-body]')!;
 
-  const cancel = () => location.assign('/kiosk/menu');
+  const cancel = () => location.assign('/kiosk/menu/');
 
   function render(focus?: string) {
     const canSubmit = pin.length >= 4;

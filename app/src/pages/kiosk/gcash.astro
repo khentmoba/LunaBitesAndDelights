@@ -115,7 +115,7 @@ function cancel() {
   // A direct visit to /kiosk/gcash reads PENDING, so backing out must clear it
   // too — otherwise the abandoned order can be re-opened for payment.
   save(PENDING, null);
-  popTo('/kiosk/checkout');
+  popTo('/kiosk/checkout/');
 }
 
 function show(state: 'loading' | 'error' | 'ready') {
@@ -176,7 +176,7 @@ async function start(p: PendingPayment) {
       save(DRAFT, null);
       save(PENDING, null);
       save(RECEIPT, p.receipt);
-      location.replace('/kiosk/receipt');
+      location.replace('/kiosk/receipt/');
       return;
     }
     const parsed = parseCheckoutSessionResponse(data);
@@ -210,7 +210,7 @@ async function verify(p: PendingPayment) {
       save(DRAFT, null);
       save(PENDING, null);
       save(RECEIPT, p.receipt);
-      location.replace('/kiosk/receipt');
+      location.replace('/kiosk/receipt/');
       return;
     }
     setVerifying(false);
@@ -228,7 +228,7 @@ if (!validPending(pending)) {
   // No usable handoff: clearing it stops a stale entry from re-opening a
   // finished order, and checkout has the cart the shopper actually built.
   save(PENDING, null);
-  location.replace('/kiosk/checkout');
+  location.replace('/kiosk/checkout/');
 } else {
   $('[data-summary]').textContent = `Order #${pending.orderId} · ₱${pending.amount}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', cancel));

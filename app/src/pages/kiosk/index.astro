@@ -3,7 +3,7 @@ import Kiosk from '../../layouts/Kiosk.astro';
 ---
 <Kiosk
   title="Order · Luna Bites & Delights"
-  fonts={['/kiosk/fonts/Bricolage-800.woff2', '/kiosk/fonts/Caveat-600.woff2']}
+  fonts={['/kiosk/fonts/Bricolage-var.woff2', '/kiosk/fonts/Caveat-600.woff2']}
 >
 <link slot="head" rel="preload" as="image" href="/img/luna-logo-240.avif" type="image/avif" fetchpriority="high">
 <link slot="head" rel="prefetch" href="/kiosk/menu/">
@@ -22,7 +22,7 @@ import Kiosk from '../../layouts/Kiosk.astro';
         <div class="splash__dots" aria-hidden="true"><span></span><span></span><span></span></div>
       </div>
       <div class="splash__cta">
-        <a class="splash__start" href="/kiosk/menu"><span>Start my order</span></a>
+        <a class="splash__start" href="/kiosk/menu/"><span>Start my order</span></a>
       </div>
     </div>
   </div>
@@ -38,9 +38,9 @@ import { registerKioskServiceWorker } from '../../kiosk/inactivity';
 registerKioskServiceWorker();
 
 const routes: Record<string, string> = {
-  '#/menu': '/kiosk/menu', '#/cart': '/kiosk/cart', '#/checkout_process': '/kiosk/checkout',
-  '#/kds': '/staff/kds', '#/staff': '/staff/kds', '#/orders': '/staff/kds',
-  '#/dashboard': '/staff/dashboard', '#/analytics': '/staff/analytics', '#/lifetime-analytics': '/staff/lifetime',
+  '#/menu': '/kiosk/menu/', '#/cart': '/kiosk/cart/', '#/checkout_process': '/kiosk/checkout/',
+  '#/kds': '/staff/kds/', '#/staff': '/staff/kds/', '#/orders': '/staff/kds/',
+  '#/dashboard': '/staff/dashboard/', '#/analytics': '/staff/analytics/', '#/lifetime-analytics': '/staff/lifetime/',
 };
 const to = routes[location.hash];
 if (to) {
@@ -49,11 +49,11 @@ if (to) {
   const start = document.querySelector<HTMLAnchorElement>('.splash__start');
   // Storefront picks (?pick=...) ride along to the menu after the splash.
   if (location.search && start) {
-    start.href = '/kiosk/menu' + location.search;
+    start.href = '/kiosk/menu/' + location.search;
   } else {
     // Staff go from the splash to the admin dashboard, as _onStart does for session.isStaff.
     void hasStoredStaffUser().then((staff) => {
-      if (staff && !location.search && start) start.href = '/staff/dashboard';
+      if (staff && !location.search && start) start.href = '/staff/dashboard/';
     });
   }
 }

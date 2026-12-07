@@ -246,3 +246,19 @@ test('every interactive kiosk page wires watchInactivity and staff sw.js asset p
     );
   }
 });
+
+test('every kiosk/staff font referenced by CSS or preload exists in app/public', () => {
+  // A deleted or uncommitted WOFF2 would 404 silently and every kiosk/staff page would
+  // fall back to Bricolage Fallback with the rest of the suite still green.
+  const referenced = new Set();
+  const tokens = readFileSync(join(root, 'app', 'src', 'kiosk', 'tokens.css'), 'utf8');
+  for (const m of tokens.matchAll(/url\('(\/kiosk\/fonts\/[^']+\.woff2)'\)/g)) referenced.add(m[1]);
+  for (const layout of ['Kiosk.astro', 'Staff.astro']) {
+    const src = readFileSync(join(root, 'app', 'src', 'layouts', layout), 'utf8');
+    for (const m of src.matchAll(/href="(\/kiosk\/fonts\/[^"]+\.woff2)"/g)) referenced.add(m[1]);
+  }
+  assert.ok(referenced.size >= 3, `expected font references from tokens.css and both layouts, found ${referenced.size}`);
+  for (const url of referenced) {
+    assert.ok(existsSync(join(root, 'app', 'public', url)), `${url} is referenced but missing from app/public`);
+  }
+});

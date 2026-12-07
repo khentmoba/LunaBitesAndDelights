@@ -42,7 +42,7 @@ import { glyph } from '../../kiosk/icons';
         </div>
         <div class="bar__actions">
           <button type="button" class="outlined" data-back><span class="ellipsis"><span class="m">Add more</span><span class="d">Add more food</span></span></button>
-          <a class="checkout" href="/kiosk/checkout">Checkout</a>
+          <a class="checkout" href="/kiosk/checkout/">Checkout</a>
         </div>
       </div>
     </footer>
@@ -226,7 +226,7 @@ const release = () => {
 window.addEventListener('pointerup', release);
 window.addEventListener('pointercancel', release);
 
-for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => popTo('/kiosk/menu'));
+for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => popTo('/kiosk/menu/'));
 $('[data-cancel]').addEventListener('click', resetKiosk);
 
 cart.subscribe(render);

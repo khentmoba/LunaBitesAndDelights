@@ -442,12 +442,12 @@ async function confirm() {
     lat: STORE.lat, lng: STORE.lng, pinned: false, distance: 0, pendingDocId: null, pendingNumber: null,
   };
   save(DRAFT, { ...base, address, lat, lng, pinned: true, distance: deliveryDistance(lat, lng), pendingDocId: null, pendingNumber: null, pendingCart: undefined, idempotencyKey: undefined });
-  popTo('/kiosk/checkout');
+  popTo('/kiosk/checkout/');
 }
 
 document.querySelectorAll('[data-confirm]').forEach((b) => b.addEventListener('click', () => void confirm()));
 $('[data-locate]').addEventListener('click', () => void goToMyLocation());
-$('[data-back]').addEventListener('click', () => popTo('/kiosk/checkout'));
+$('[data-back]').addEventListener('click', () => popTo('/kiosk/checkout/'));
 window.addEventListener('pagehide', () => {
   const pending = { searchTimer, addressTimer, searchAbort, reverseAbort };
   disposePendingLookups(pending);

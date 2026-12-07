@@ -222,7 +222,7 @@ type of 24px and up.
 
 ## Typography
 
-**Print font:** Bricolage Grotesque (self-hosted WOFF2 on the storefront; static `Bricolage` TTFs 400–800 in the app)
+**Print font:** Bricolage Grotesque (self-hosted WOFF2 on the storefront; one variable `Bricolage` WOFF2, weights 400–800, in the app)
 **Hand font:** Caveat (600/700)
 
 **Character:** Bricolage is the printed form, sturdy, slightly quirky, at home in a price column. Caveat is the

@@ -228,7 +228,7 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 | **PERF-04** | Medium | Pending (prod-gated) | Prod-gated | `functions/src/auth/verify_staff.ts` | Peppered `pinLookupHash` requires new `PIN_PEPPER_SECRET` in Secret Manager + backfill |
 | **PERF-05** | Medium | Deferred | Code-only | `functions/src/reporting/lifetime_report.ts` | All-time report reads every `dailyStats` doc; add yearly rollups once `dailyStats` exceeds ~500 docs |
 | **PERF-06** | Low | Resolved | Code-only | `app/src/staff/reports.ts` | `fitTitle` resize listener now throttled with `requestAnimationFrame` + `cancelAnimationFrame` on dispose |
-| **PERF-07** | Low | Deferred | Code-only | `firebase.json:59-64` | Static images use 1-day `max-age=86400`; hashed assets can use immutable caching |
+| **PERF-07** | Low | Resolved (7-day cache) | Code-only | `firebase.json` (image block) | Static images now use `max-age=604800` plus a week of stale-while-revalidate; hashed `/_astro/**` assets already use immutable caching |
 | **PERF-08** | Low | Pending (prod-gated) | Prod-gated | `functions/src/index.ts`, customer callables | Evaluate `minInstances: 1` for `placeOrder` / `createCheckoutSession` from Cloud Monitoring p95 telemetry |
 | **PERF-09** | Low | Resolved | Code-only | `app/src/kiosk/order.ts`, `app/src/kiosk/firebase.ts` | Removing the direct-write fallback removed the reachable `firebase/firestore/lite` chunk (114,614 B raw) from the kiosk build and stops the shared `./firebase` module from carrying an unused getter |
 
@@ -264,9 +264,8 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 - **Improvement:** Wrap in `requestAnimationFrame` with `cancelAnimationFrame` on dispose (matching `app/src/kiosk/fit.ts` and `app/src/staff/dashboard.ts`).
 
 #### PERF-07 — Long-term immutable caching for versioned image assets
-- **Where:** `firebase.json:59-64`
-- **Bottleneck:** Public images use `max-age=86400` (24 hours), causing unnecessary conditional revalidations for returning kiosk and storefront visitors.
-- **Improvement:** Route menu/storefront images through Astro's hashed asset pipeline (`/_astro/**`, `max-age=31536000, immutable`) or extend `max-age` on immutable versioned filenames.
+- **Where:** `firebase.json` (image block, `**/*.@(webp|avif|png|jpg|jpeg|svg|ico)`)
+- **Resolution:** Static images now use `max-age=604800` (7 days) with `stale-while-revalidate=604800`, up from `max-age=86400`. Unhashed filenames keep a one-week staleness bound if a photo is replaced in place; hashed `/_astro/**` assets keep the year-long immutable policy.
 
 #### PERF-08 — Measure and tune Cloud Functions cold-start latency
 - **Where:** `functions/src/index.ts`, `functions/src/orders/place_order.ts`, `functions/src/payments/create_checkout.ts`
@@ -301,7 +300,7 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 ### Phase 3 — Scale & Operational Maturity
 1. **PERF-02:** Split/lazy-load Cloud Function imports to cut cold-start times.
 2. **REL-04 & REL-06:** Add daily report idempotency guard and scheduled cleanup for abandoned `AWAITING_PAYMENT` orders.
-3. **PERF-03, PERF-04, PERF-05, PERF-07, PERF-08:** Slim dashboard payloads, add `O(1)` peppered PIN lookup if staff grows, add yearly rollups for multi-year stats, and tune image caching / `minInstances` from real telemetry.
+3. **PERF-03, PERF-04, PERF-05, PERF-08:** Slim dashboard payloads, add `O(1)` peppered PIN lookup if staff grows, add yearly rollups for multi-year stats, and tune `minInstances` from real telemetry.
 
 ---
 
