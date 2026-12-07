@@ -32,6 +32,13 @@ export const FEEDBACK_TELEGRAM_MAX_ATTEMPTS = 5;
 export const FEEDBACK_TELEGRAM_SCAN_LIMIT = 50;
 /** A note younger than this may still be mid-delivery in submitFeedback. */
 export const FEEDBACK_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
+/**
+ * Wall-clock budget for one sweep. Each note can take ~31.5s worst-case
+ * (3 × 10s Telegram timeout + backoff) during an outage, so the 50-note scan
+ * could otherwise run ~26 minutes past the 540s function timeout; notes not
+ * yet attempted keep their attempt count for the next sweep.
+ */
+export const FEEDBACK_RECONCILE_BUDGET_MS = 480_000;
 
 const CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
 const STATUS_SET = new Set<string>(FEEDBACK_STATUSES);
@@ -323,6 +330,8 @@ export async function reconcileUndeliveredFeedback(
     maxAttempts?: number;
     limit?: number;
     minAgeMs?: number;
+    budgetMs?: number;
+    clock?: () => number;
     send?: typeof sendToAll;
     hasConfig?: () => boolean;
   } = {},
@@ -333,6 +342,9 @@ export async function reconcileUndeliveredFeedback(
     return empty;
   }
   const nowMs = opts.nowMs ?? Date.now();
+  const clock = opts.clock ?? Date.now;
+  const budgetMs = opts.budgetMs ?? FEEDBACK_RECONCILE_BUDGET_MS;
+  const startedAtMs = clock();
   const maxAttempts = opts.maxAttempts ?? FEEDBACK_TELEGRAM_MAX_ATTEMPTS;
   const minAgeMs = opts.minAgeMs ?? FEEDBACK_RETRY_MIN_AGE_MS;
   const snap = await db.collection(FEEDBACK_COLLECTION)
@@ -350,6 +362,15 @@ export async function reconcileUndeliveredFeedback(
     if (attempts >= maxAttempts) continue;
     const createdMs = Date.parse(note.createdAt);
     if (Number.isFinite(createdMs) && nowMs - createdMs < minAgeMs) continue;
+    // Stop starting new notes past the budget so the sweep always returns
+    // (and persists the attempts it made) before the platform timeout.
+    if (clock() - startedAtMs > budgetMs) {
+      logger.warn('reconcileUndeliveredFeedback: time budget exhausted; deferring remaining notes to the next sweep', {
+        elapsedMs: clock() - startedAtMs,
+        budgetMs,
+      });
+      break;
+    }
     checked += 1;
     retried += 1;
     const delivered = await deliverFeedbackTelegram(note, doc.id, opts.send);

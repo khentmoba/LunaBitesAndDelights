@@ -232,6 +232,21 @@ try {
       setTimeout(() => clearInterval(timer), 15000);
     })();`,
   });
+  // Seed the state a timed-out POS submit leaves behind: an idempotency key
+  // whose pendingCart was priced WITH the fee. The first restore() runs
+  // before the staff role resolves (fees price as []), so reconciling
+  // pendingCart there would wipe the key and duplicate the order on retry.
+  await evaluate(`(() => {
+    const items = JSON.parse(sessionStorage.getItem('luna.cart')).map((i) => ({
+      ...(i.menuItemId ? { menuItemId: i.menuItemId } : {}),
+      name: i.name, variant: i.variant, price: i.price, quantity: i.quantity,
+    }));
+    const draft = JSON.parse(sessionStorage.getItem('luna.checkout'));
+    draft.idempotencyKey = 'fees-e2e-pending-key-0001';
+    draft.pendingCart = JSON.stringify({ items, fees: [{ label: 'Delivery fee', amount: 30 }] });
+    sessionStorage.setItem('luna.checkout', JSON.stringify(draft));
+    return true;
+  })()`);
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
   await waitFor(`document.readyState === 'complete'`);
   await waitFor(`!!document.querySelector('[data-add-fee]') && !document.querySelector('[data-add-fee]').hidden`);
@@ -246,6 +261,7 @@ try {
     feeRows: await evaluate(`document.querySelectorAll('.co-fees__row').length`),
     total: await evaluate(`document.querySelector('[data-total]').textContent`),
     feeButton: await evaluate(`document.querySelector('[data-fee-label]').textContent`),
+    idempotencyKeyKept: await evaluate(`JSON.parse(sessionStorage.getItem('luna.checkout'))?.idempotencyKey ?? null`),
   });
 
   await evaluate(`document.querySelector('[data-confirm]').click(), true`);
@@ -331,6 +347,7 @@ const ok = live?.orderFeesTotal === 20
   && reload?.preStaffPersists > 0
   && reload?.feeRows === 1
   && reload?.total === '₱168'
+  && reload?.idempotencyKeyKept === 'fees-e2e-pending-key-0001'
   && pos?.feesTotal === 30
   && pos?.totalAmount === 138 + 30
   && shopper?.staffSessionDropped === true

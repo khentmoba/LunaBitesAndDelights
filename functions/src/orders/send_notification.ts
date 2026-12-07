@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getFirestore, Timestamp, Firestore } from 'firebase-admin/firestore';
-import { sendToAll, sendPhotoToAll, isPermanentTelegramError, hasTelegramConfig } from '../telegram_api';
+import { sendToAll, sendPhotoToAll, isPermanentTelegramError, hasTelegramConfig, telegramWorstCaseSendMs } from '../telegram_api';
 import { telegramToken, telegramChatIds, googleMapsApiKey } from '../secrets';
 import { logger } from 'firebase-functions';
 import { ALNUM_DOC_ID, cleanStr, requireStaff } from '../util/security';
@@ -152,6 +152,21 @@ export function notificationDataFromOrder(
   const total = finiteNumber(orderData.totalAmount);
   const deliveryFee = finiteNumber(orderData.deliveryFee);
 
+  // Staff fees already included in totalAmount (set by applyOrderFees). Read
+  // defensively like normalizeStoredFees: a hand-edited doc must not crash a retry.
+  const fees = (Array.isArray(orderData.fees) ? orderData.fees : [])
+    .slice(0, 8)
+    .flatMap((entry: any) => {
+      if (!entry || typeof entry !== 'object') return [];
+      const label = String(entry.label || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+      const amount = finiteNumber(entry.amount);
+      return label && Number.isInteger(amount) && amount > 0 ? [{ label, amount }] : [];
+    });
+  const storedFeesTotal = finiteNumber(orderData.feesTotal);
+  const feesTotal = storedFeesTotal > 0
+    ? storedFeesTotal
+    : fees.reduce((sum, fee) => sum + fee.amount, 0);
+
   return {
     orderNumber: String(orderData.orderId || fallbackOrderId),
     customerName: String(orderData.customerName || ''),
@@ -162,6 +177,8 @@ export function notificationDataFromOrder(
     timeStr,
     orderType,
     deliveryFee: deliveryFee > 0 ? deliveryFee : 0,
+    fees,
+    feesTotal,
     paymentMethod: String(orderData.paymentMethod || 'Cash'),
     paymentStatus: String(orderData.paymentStatus || 'NOT PAID'),
     lat,
@@ -174,6 +191,19 @@ export function notificationDataFromOrder(
 // send is still running and re-delivers the alert to every chat. Kept below the
 // reconciler interval so a genuinely dead lease is still reclaimable.
 export const TELEGRAM_CLAIM_TTL_MS = 180_000;
+
+/**
+ * Worst-case wall clock for a split delivery alert (map fetch + photo send +
+ * text send), with one extra timed-out request of slack per send for the
+ * MarkdownV2-fallback / chat-migration retries that sit outside the counted
+ * attempts. Callers that await delivery (onOrderWritten, the staff retry
+ * callable) must allow more than this or the platform kills a send whose
+ * Telegram side effect already landed but whose `sent` state never persisted.
+ */
+export const TELEGRAM_DELIVERY_BUDGET_MS = 3_000 + 2 * (telegramWorstCaseSendMs() + 10_000);
+
+/** Function timeout (seconds) covering TELEGRAM_DELIVERY_BUDGET_MS, still below the claim TTL. */
+export const TELEGRAM_SEND_TIMEOUT_SECONDS = 120;
 
 export type ClaimStatus = 'claimed' | 'already-sent' | 'in-flight' | 'missing' | 'failed-permanent';
 
@@ -671,7 +701,11 @@ export async function reconcileMissedOrderNotifications(
     const data = doc.data();
     if (!isOrderVisibleInKds(data)) return false;
     if (data.telegramSent === true) return false;
-    if (data.status === 'Cancelled') return false;
+    // Terminal orders must never be re-announced: a transient Telegram failure
+    // left a failed claim behind, and `telegramSent` on the order doc is never
+    // written any more, so without this the sweep would send the full
+    // "please prepare" alert for food that is already done (or cancelled).
+    if (data.status === 'Cancelled' || data.status === 'Completed') return false;
     const readyMs = orderReadyTimeMs(data);
     if (readyMs > 0 && nowMs - readyMs < minAgeMs) return false;
     if (isSettledCached(ORDER_NOTIFICATION_KIND, db, doc.id, nowMs)) return false;
@@ -808,7 +842,9 @@ export const reconcileOrderNotifications = onSchedule(
 // learned both arm a retry, so staff auth is required now. Reads strictly
 // from the Firestore order doc and deduplicates atomically.
 export const sendOrderNotification = onCall(
-  { secrets: [telegramToken, telegramChatIds, googleMapsApiKey] },
+  // The default 60s callable timeout is shorter than the worst-case split
+  // delivery send (~86s budget); see TELEGRAM_DELIVERY_BUDGET_MS.
+  { secrets: [telegramToken, telegramChatIds, googleMapsApiKey], timeoutSeconds: TELEGRAM_SEND_TIMEOUT_SECONDS },
   async (request) => {
     requireStaff(request);
 

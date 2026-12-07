@@ -332,3 +332,45 @@ test('reconcileUndeliveredFeedback retries stale undelivered notes, bounded', as
   const skipped = await reconcileUndeliveredFeedback(db, { nowMs, hasConfig: () => false, send });
   assert.deepEqual(skipped, { checked: 0, retried: 0, sent: 0, failed: 0 });
 });
+
+test('reconcileUndeliveredFeedback stops past its time budget without touching later notes', async () => {
+  const { reconcileUndeliveredFeedback } = require('../lib/feedback/notes');
+  const nowMs = Date.parse('2026-12-08T04:00:00.000Z');
+  const iso = (msAgo) => new Date(nowMs - msAgo).toISOString();
+  const updates = [];
+  const makeDoc = (id) => ({
+    id,
+    data: () => ({
+      category: 'idea', message: `msg ${id}`, contact: '', page: '', orderNumber: '',
+      viewport: '', status: 'open', telegramSent: false, telegramAttempts: 1,
+      createdAtIso: iso(60 * 60 * 1000),
+    }),
+    ref: { update: async (p) => { updates.push({ id, patch: p }); } },
+  });
+  const docs = [makeDoc('n1'), makeDoc('n2'), makeDoc('n3')];
+  const db = {
+    collection: () => ({
+      where: () => ({
+        limit: () => ({
+          get: async () => ({ docs }),
+        }),
+      }),
+    }),
+  };
+  // Each send burns 250s of fake wall-clock; the 480s budget must stop the
+  // sweep before the third note starts, leaving its attempts untouched.
+  let fakeNow = 1_000_000;
+  const send = async () => {
+    fakeNow += 250_000;
+    return Object.assign([], { deliveredChatIds: ['chat'] });
+  };
+  const summary = await reconcileUndeliveredFeedback(db, {
+    nowMs,
+    hasConfig: () => true,
+    send,
+    budgetMs: 480_000,
+    clock: () => fakeNow,
+  });
+  assert.deepEqual(summary, { checked: 2, retried: 2, sent: 2, failed: 0 });
+  assert.deepEqual(updates.map((u) => u.id), ['n1', 'n2'], 'n3 must be deferred untouched');
+});

@@ -10,7 +10,8 @@
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -133,8 +134,25 @@ try {
   };
   const shoot = async (name) => {
     const { data } = await s.send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(join(outDir, name), Buffer.from(data, 'base64'));
-    return name;
+    const file = join(outDir, name);
+    writeFileSync(file, Buffer.from(data, 'base64'));
+    // A screenshot check must prove a real, painted page landed on disk: a
+    // decodable PNG of plausible size with many distinct sampled colors.
+    // (This used to report PASS unconditionally, so a blank capture passed.)
+    let distinctColors = 0;
+    let bytes = 0;
+    try {
+      bytes = statSync(file).size;
+      const png = PNG.sync.read(readFileSync(file));
+      const seen = new Set();
+      for (let i = 0; i < png.data.length && seen.size <= 50; i += 4 * 251) {
+        seen.add(`${png.data[i]},${png.data[i + 1]},${png.data[i + 2]}`);
+      }
+      distinctColors = seen.size;
+    } catch {
+      distinctColors = 0;
+    }
+    return { name, bytes, distinctColors };
   };
   const state = () =>
     evaluate(
@@ -226,8 +244,8 @@ try {
     for (const screen of [{ nav: 'Overview', href: '/staff/dashboard/' }, { nav: 'Menu', href: '/staff/menu/' }, { nav: 'Live Orders', href: '/staff/kds/' }]) {
       await evaluate(`document.querySelector('.snav__link[href="${screen.href}"]').click(), true`);
       await sleep(900);
-      const name = await shoot(`ts-staff-nav-${screen.href.split('/').filter(Boolean).pop()}-${w}.png`);
-      check(`screenshot ${name}`, true);
+      const shot = await shoot(`ts-staff-nav-${screen.href.split('/').filter(Boolean).pop()}-${w}.png`);
+      check(`screenshot ${shot.name}`, shot.bytes > 2000 && shot.distinctColors > 8, JSON.stringify({ bytes: shot.bytes, distinctColors: shot.distinctColors }));
     }
   }
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

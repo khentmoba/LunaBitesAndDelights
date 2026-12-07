@@ -5,7 +5,7 @@ import {
   isOrderVisibleInKds,
   kdsMirrorDoc,
 } from './kds';
-import { notifyOrderOnce, notifyPaymentConfirmedOnce } from './send_notification';
+import { notifyOrderOnce, notifyPaymentConfirmedOnce, TELEGRAM_SEND_TIMEOUT_SECONDS } from './send_notification';
 import { isPermanentTelegramError, hasTelegramConfig } from '../telegram_api';
 import { dayDeltas, incrementPayload } from '../reporting/daily_stats';
 import { telegramToken, telegramChatIds, googleMapsApiKey } from '../secrets';
@@ -136,7 +136,10 @@ export const onOrderWritten = onDocumentWritten(
   {
     document: 'orders/{orderId}',
     retry: true,
-    timeoutSeconds: 45,
+    // Must exceed the worst-case split delivery send (TELEGRAM_DELIVERY_BUDGET_MS
+    // ≈ 86s) or the platform kills a send mid-flight and the reconciler
+    // re-delivers an alert Telegram already received. Still below the 180s claim TTL.
+    timeoutSeconds: TELEGRAM_SEND_TIMEOUT_SECONDS,
     secrets: [telegramToken, telegramChatIds, googleMapsApiKey],
   },
   async (event) => {
