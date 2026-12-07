@@ -93,6 +93,9 @@ test('D1: recordPaymentException writes durable OPEN record and markOrderPaidOnc
       return {
         doc(id) {
           return {
+            async get() {
+              return { exists: false, data: () => undefined };
+            },
             async set(payload) {
               written.set(`${col}/${id}`, payload);
             },
@@ -282,6 +285,15 @@ test('B7: isStaleUnpaidOrder matches both AWAITING_PAYMENT and PAYMENT_FAILED pa
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', timestamp: oldIso }, now), true);
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', timestamp: freshIso }, now), false);
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAID', timestamp: oldIso }, now), false);
+  // A fresh checkout session re-opens the payment window even on an old order.
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: oldIso, checkoutCreatedAt: now - 5 * 60_000 }, now),
+    false,
+  );
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: oldIso, checkoutCreatedAt: now - STALE_UNPAID_AGE_MS - 1000 }, now),
+    true,
+  );
 });
 
 test('B5: validateAndPriceItems resolves custom items even when named like a retired legacy MENU_PRICES entry', () => {

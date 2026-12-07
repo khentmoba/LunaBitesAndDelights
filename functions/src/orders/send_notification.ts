@@ -171,7 +171,11 @@ export function notificationDataFromOrder(
   };
 }
 
-export const TELEGRAM_CLAIM_TTL_MS = 60_000;
+// Must exceed the worst-case delivery send (map fetch + photo + text, each up to
+// 3 x 10s timeout + backoff) or the 5-minute reconciler reclaims a lease whose
+// send is still running and re-delivers the alert to every chat. Kept below the
+// reconciler interval so a genuinely dead lease is still reclaimable.
+export const TELEGRAM_CLAIM_TTL_MS = 180_000;
 
 export type ClaimStatus = 'claimed' | 'already-sent' | 'in-flight' | 'missing' | 'failed-permanent';
 

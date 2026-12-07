@@ -127,7 +127,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
     <span class="kcard__sum"><span class="kcard__tlabel">${delivery && !feesSum ? 'FOOD TOTAL: ' : 'TOTAL: '}</span><span class="kcard__tval">₱${esc(total)}</span></span>
     <div class="kcard__acts">
       ${closed ? '' : `<button type="button" class="kcard__fee${feesSum ? ' is-set' : ''}" data-fee="${esc(id)}"${locked ? ' disabled' : ''} title="Add or edit fees" aria-label="Add or edit fees for order #${esc(num)}">${icon('payments_rounded')}<span>${feesSum ? 'FEES' : 'FEE'}</span></button>`}
-      ${status === 'Pending' ? `<button type="button" class="kcard__cancel" data-cancel="${esc(id)}"${locked ? ' disabled' : ''}>Cancel</button>` : ''}
+      ${closed ? '' : `<button type="button" class="kcard__cancel" data-cancel="${esc(id)}"${locked ? ' disabled' : ''}>Cancel</button>`}
     </div>
   </div>
   ${action}

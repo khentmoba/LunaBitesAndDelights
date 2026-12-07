@@ -261,6 +261,15 @@ test('built storefront and full menu pages inject custom items into matching sec
       cb.dispatchEvent(new window.Event('change', { bubbles: true }));
       assert.equal(document.querySelector('#tally .tally__count').textContent, '1');
       assert.equal(document.querySelector('#tally .tally__total').textContent, '₱59');
+      // A section-shortcut row (`@drinks`) opens a section; it must not add a
+      // phantom drink price to the running total.
+      const shortcut = document.querySelector('.row[data-pick="@drinks"]');
+      assert.ok(shortcut, 'the @drinks shortcut row must exist');
+      const shortcutBox = shortcut.querySelector('input[type="checkbox"]');
+      shortcutBox.checked = true;
+      shortcutBox.dispatchEvent(new window.Event('change', { bubbles: true }));
+      assert.equal(document.querySelector('#tally .tally__count').textContent, '2');
+      assert.equal(document.querySelector('#tally .tally__total').textContent, '₱59');
     }
   }
 });

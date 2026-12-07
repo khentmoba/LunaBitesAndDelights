@@ -37,9 +37,11 @@ export function sameFeeList(a: readonly OrderFee[], b: readonly OrderFee[]): boo
  * rounded, because a fee is never charged in centavos.
  */
 export function parseFeeAmount(v: string): number | null {
-  const m = /^\s*₱?\s*(\d+)(?:[.,](\d+))?\s*$/.exec(v);
+  // A grouped number ("1,000") is a thousands separator, not a fraction; a
+  // short group ("50,00") stays a decimal comma for staff who type it that way.
+  const m = /^\s*₱?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:[.,](\d+))?\s*$/.exec(v);
   if (!m) return null;
-  const whole = Number(m[1]);
+  const whole = Number((m[1] ?? '').replace(/,/g, ''));
   // '.00' is how people write a whole amount; anything else is a fraction.
   if ((m[2] ?? '').split('').some((d) => d !== '0')) return null;
   return Number.isSafeInteger(whole) && whole > 0 ? whole : null;
@@ -48,6 +50,9 @@ export function parseFeeAmount(v: string): number | null {
 /** Keeps the amount field to `digits[.digits]`, so a typed decimal is never glued into the whole part. */
 export function sanitizeFeeAmountInput(v: string): string {
   const raw = v.replace(/[^\d.,]/g, '');
+  // Preserve grouped thousands while the staffer types "1,000".
+  const grouped = /^(\d{1,3}(?:,\d{3})+)(?:\.(\d{0,2}))?$/.exec(raw);
+  if (grouped) return `${grouped[1]}${grouped[2] !== undefined ? `.${grouped[2]}` : ''}`;
   const sep = raw.search(/[.,]/);
   if (sep === -1) return raw.slice(0, 5);
   const whole = raw.slice(0, sep).slice(0, 5);

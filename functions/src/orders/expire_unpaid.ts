@@ -22,7 +22,14 @@ export function isStaleUnpaidOrder(
   const iso = toIsoTimestamp(data.timestamp);
   const tsMs = Date.parse(iso);
   if (!Number.isFinite(tsMs) || tsMs <= 0) return false;
-  return nowMs - tsMs >= STALE_UNPAID_AGE_MS;
+  // A fresh PayMongo session re-opens the payment window: the customer can still
+  // be mid-GCash on an order older than 24h, so measure from the later of the
+  // order timestamp and the last session minted for it.
+  const checkoutMs = typeof data.checkoutCreatedAt === 'number' && Number.isFinite(data.checkoutCreatedAt)
+    ? data.checkoutCreatedAt
+    : 0;
+  const lastActivityMs = Math.max(tsMs, checkoutMs);
+  return nowMs - lastActivityMs >= STALE_UNPAID_AGE_MS;
 }
 
 /** Builds the expiration patch without clobbering existing terminal statuses or cancellation reasons. */

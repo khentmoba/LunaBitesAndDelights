@@ -12,12 +12,15 @@ export const MAX_NAME_LENGTH = 100;
 export const MAX_PHONE_LENGTH = 32;
 
 /** Status fields a new order may carry under firestore.rules. */
-export function statusesFor(isStaff: boolean, paymentMethod: PaymentMethod) {
-  if (isStaff) return { status: 'Pending', paymentStatus: 'PAID', entryType: 'Staff' } as const;
+export function statusesFor(isStaff: boolean, paymentMethod: PaymentMethod, orderType?: string) {
+  // Only POS-only types are prepaid at the counter; customer-facing types keep
+  // the normal payment flow even on a staff-signed-in device.
+  const posSale = isStaff && (orderType === 'Walk-In' || orderType === 'Others');
+  if (posSale) return { status: 'Pending', paymentStatus: 'PAID', entryType: 'Staff' } as const;
   return {
     status: 'Pending',
     paymentStatus: paymentMethod === 'GCash' ? 'AWAITING_PAYMENT' : 'NOT PAID',
-    entryType: 'Kiosk',
+    entryType: isStaff ? 'Staff' : 'Kiosk',
   } as const;
 }
 

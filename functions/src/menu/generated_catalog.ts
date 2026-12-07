@@ -556,3 +556,13 @@ export const GENERATED_VARIANT_PRICES: Record<string, Record<string, number>> = 
     "Barkada (3–5 pax)": 150
   }
 };
+
+/** Section-header labels; a custom item may not reuse one or it collides in the kiosk list. */
+export const GENERATED_SECTION_TITLES: string[] = [
+  "Coolers",
+  "LEMON SERIES",
+  "OREO CRAZE",
+  "MILO CRAZE",
+  "CREAM FLOAT CRAZE",
+  "COFFEE FOAM"
+];

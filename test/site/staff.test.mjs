@@ -2750,3 +2750,24 @@ test('a changed staff identity tears the screen down and drops the previous payl
     dom.window.close();
   }
 });
+
+test('the KDS card offers Cancel for every open status and hides it once closed', async () => {
+  const { renderKdsCard } = await import('../../app/src/staff/kds-view.ts');
+  const ctx = { now: Date.now(), checked: new Set(), updating: new Set(), authHalted: false };
+  const base = {
+    id: 'ord_cancel_probe',
+    orderNumber: 'LU-261207-001',
+    customerName: 'Ana Reyes',
+    type: 'Pickup',
+    paymentStatus: 'PAID',
+    paymentMethod: 'Cash',
+    total: 100,
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+  };
+  for (const status of ['Pending', 'Preparing', 'Ready']) {
+    assert.match(renderKdsCard({ ...base, status }, ctx), /data-cancel="ord_cancel_probe"/, status);
+  }
+  for (const status of ['Completed', 'Cancelled']) {
+    assert.doesNotMatch(renderKdsCard({ ...base, status }, ctx), /data-cancel=/, status);
+  }
+});

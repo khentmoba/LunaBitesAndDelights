@@ -64,6 +64,12 @@ test('fee amounts are read from whatever the staff typed', () => {
   // '.00' is how a whole amount gets typed; a real fraction is refused, never rounded or glued on.
   assert.equal(fees.parseFeeAmount('50.00'), 50);
   assert.equal(fees.parseFeeAmount('50,00'), 50);
+  // A three-digit group is a thousands separator, not a fraction.
+  assert.equal(fees.parseFeeAmount('1,000'), 1000);
+  assert.equal(fees.parseFeeAmount('10,000'), 10000);
+  assert.equal(fees.parseFeeAmount('2,500'), 2500);
+  assert.equal(fees.sanitizeFeeAmountInput('1,000'), '1,000');
+  assert.equal(fees.sanitizeFeeAmountInput('10,000'), '10,000');
   assert.equal(fees.parseFeeAmount('5.50'), null);
   assert.equal(fees.parseFeeAmount('5.5'), null);
   assert.equal(fees.parseFeeAmount('0'), null);
@@ -289,7 +295,12 @@ test('the cart merges same name and variant, and counts and totals lines', () =>
 test('new orders carry only the statuses firestore.rules allows', () => {
   assert.deepEqual(order.statusesFor(false, 'Cash'), { status: 'Pending', paymentStatus: 'NOT PAID', entryType: 'Kiosk' });
   assert.deepEqual(order.statusesFor(false, 'GCash'), { status: 'Pending', paymentStatus: 'AWAITING_PAYMENT', entryType: 'Kiosk' });
-  assert.deepEqual(order.statusesFor(true, 'GCash'), { status: 'Pending', paymentStatus: 'PAID', entryType: 'Staff' });
+  // Only POS-only types are prepaid; a staff session must not mark a customer
+  // Pickup/Delivery order PAID.
+  assert.deepEqual(order.statusesFor(true, 'Cash', 'Walk-In'), { status: 'Pending', paymentStatus: 'PAID', entryType: 'Staff' });
+  assert.deepEqual(order.statusesFor(true, 'GCash', 'Others'), { status: 'Pending', paymentStatus: 'PAID', entryType: 'Staff' });
+  assert.deepEqual(order.statusesFor(true, 'GCash', 'Pickup'), { status: 'Pending', paymentStatus: 'AWAITING_PAYMENT', entryType: 'Staff' });
+  assert.deepEqual(order.statusesFor(true, 'Cash', 'Delivery'), { status: 'Pending', paymentStatus: 'NOT PAID', entryType: 'Staff' });
   assert.match(order.rejectionFor('', 1), /enter a name/);
   assert.match(order.rejectionFor('x'.repeat(101), 1), /too long/);
   assert.match(order.rejectionFor('Ana', 51), /up to 50/);

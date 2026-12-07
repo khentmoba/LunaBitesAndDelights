@@ -25,7 +25,7 @@ import {
   type KdsOrder,
   type TypeFilter,
 } from './kds-data.ts';
-import { createKdsFeed, type KdsFeedSnapshot } from './kds-feed.ts';
+import { createKdsFeed, KDS_POLL_MS, type KdsFeedSnapshot } from './kds-feed.ts';
 import { renderKdsColumnList, type KdsColumnDef, type KdsColumnStatus } from './kds-view.ts';
 import { logout, type Staff } from './session.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
@@ -320,7 +320,13 @@ ${staffNav('kds', getStaff())}
     if (snap.mode === 'cached') return { color: '#B45309', short: 'Cached', long: 'Reconnecting (cached)', label: 'Reconnecting to live orders, showing cached data' };
     if (snap.mode === 'live') return { color: SUCCESS, short: 'Live', long: 'Live', label: 'Orders update live' };
     if (snap.mode === 'connecting') return { color: INK_SOFT, short: 'Connecting', long: 'Connecting…', label: 'Connecting to live orders' };
-    return { color: '#B45309', short: '10s', long: 'Auto-sync every 10s', label: 'Live updates unavailable, refreshing every 10 seconds' };
+    const pollSeconds = Math.round(KDS_POLL_MS / 1000);
+    return {
+      color: '#B45309',
+      short: `${pollSeconds}s`,
+      long: `Auto-sync every ${pollSeconds}s`,
+      label: `Live updates unavailable, refreshing every ${pollSeconds} seconds`,
+    };
   }
 
   function renderBar() {

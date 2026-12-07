@@ -266,7 +266,12 @@ export async function recordPaymentException(
   if (typeof db.collection !== 'function') return;
   const docId = String(entry.sessionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) || 'unknown';
   const nowIso = new Date().toISOString();
-  await db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(docId).set(
+  const ref = db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(docId);
+  // A resolved exception is terminal: a webhook redelivery or a repeated verify
+  // poll must not flip it back to OPEN and make reconciled money look outstanding.
+  const existing = await ref.get().catch(() => null);
+  const priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
+  await ref.set(
     {
       sessionId: entry.sessionId,
       paymentId: entry.paymentId ? String(entry.paymentId).slice(0, 128) : '',
@@ -276,7 +281,7 @@ export async function recordPaymentException(
       expectedCentavos: entry.expectedCentavos ?? null,
       reason: String(entry.reason).slice(0, 300),
       source: entry.source,
-      status: 'OPEN',
+      ...(priorStatus && priorStatus !== 'OPEN' ? {} : { status: 'OPEN' }),
       lastSeenAt: nowIso,
     },
     { merge: true },
@@ -318,6 +323,17 @@ export async function markOrderPaidOnce(
     }
     const data = snap.data()!;
     if (data.paymentStatus === 'PAID') {
+      // A different paid payment for an already-paid order is a double charge,
+      // not a redelivery: refuse it so settlement records a reconciliation entry
+      // instead of silently swallowing the second payment.
+      const storedPaymentId = typeof data.paymongoPaymentId === 'string' ? data.paymongoPaymentId : '';
+      if (paymentId && storedPaymentId && paymentId !== storedPaymentId) {
+        logger.warn(
+          `Refusing to mark order ${orderRef.id} PAID again: stored payment ${storedPaymentId}, incoming ${paymentId}`,
+        );
+        refusalInfo = { reason: `duplicate_payment (stored=${storedPaymentId}, incoming=${paymentId})` };
+        return { transitioned: false, alreadyPaid: false };
+      }
       return { transitioned: false, alreadyPaid: true };
     }
     if (expectedSessionId && !hasMatchingCheckoutSession(data, expectedSessionId)) {

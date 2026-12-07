@@ -434,9 +434,15 @@ function renderForm() {
     tile.setAttribute('aria-checked', String(on));
   }
   $('[data-gcash]').hidden = draft.paymentMethod !== 'GCash';
-  const pricedDelivery = effectiveFees().some((f) => f.label.toLowerCase().includes('delivery'));
+  const fees = effectiveFees();
+  const pricedDelivery = fees.some((f) => f.label.toLowerCase().includes('delivery'));
   $('[data-delivery]').hidden = !delivery || pricedDelivery;
-  $('[data-total-label]').textContent = delivery && !pricedDelivery ? 'FOOD TOTAL' : 'TOTAL';
+  // Any fee line makes the number a grand total, matching the receipt. Labelling
+  // it FOOD TOTAL while it already includes a packaging/lunch-box fee tells the
+  // customer another charge is coming for money they are already paying.
+  $('[data-total-label]').textContent = fees.length
+    ? 'GRAND TOTAL'
+    : (delivery ? 'FOOD TOTAL' : 'TOTAL');
   $('[data-details-label]').textContent = delivery ? 'DELIVERY DETAILS' : 'CUSTOMER DETAILS';
   $('[data-delivery-fields]').hidden = !delivery;
 
@@ -614,6 +620,10 @@ async function submit() {
       persist();
     }
     snack(outcome.message, { color: ERROR, seconds: 6 });
+    if (outcome.kind === 'retry' && outcome.resetCart) {
+      cart.clear();
+      location.assign('/kiosk/menu');
+    }
     return;
   }
 

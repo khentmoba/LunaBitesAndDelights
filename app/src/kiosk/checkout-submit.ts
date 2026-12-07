@@ -52,7 +52,7 @@ export interface CheckoutSubmitInput {
 export type CheckoutSubmitOutcome =
   | { kind: 'invalid'; message: string; focus?: 'name' | 'phone'; touchPhone?: boolean }
   | { kind: 'cart-refreshed'; updatedItems: CartItem[]; message: string; clearPending: true }
-  | { kind: 'retry'; message: string; clearPending: boolean }
+  | { kind: 'retry'; message: string; clearPending: boolean; resetCart?: boolean }
   | { kind: 'needs-payment'; docId: string; orderNumber: string; cartKey: string; pending: PendingPayment }
   | { kind: 'placed'; receipt: Receipt };
 
@@ -100,7 +100,8 @@ export async function submitCheckoutOrder(
 
   let total = input.total;
   const timeStr = localStamp(now);
-  const statuses = statusesFor(input.isStaff, input.paymentMethod);
+  const posSale = input.isStaff && (input.orderType === 'Walk-In' || input.orderType === 'Others');
+  const statuses = statusesFor(input.isStaff, input.paymentMethod, input.orderType);
   let docId = input.pendingDocId;
   let orderNumber = input.pendingNumber ?? orderNumberFor(now);
   let telegramSent = true;
@@ -132,7 +133,7 @@ export async function submitCheckoutOrder(
   let serverFees: OrderFee[] = input.fees;
   let statusToken: string | undefined;
 
-  if (docId === null || input.paymentMethod !== 'GCash' || input.isStaff) {
+  if (docId === null || input.paymentMethod !== 'GCash' || posSale) {
     let key = input.idempotencyKey;
     if (!key || input.pendingCart !== input.cartKey) {
       key = generateKey();
@@ -181,6 +182,17 @@ export async function submitCheckoutOrder(
       };
     }
     if (errorCode === 'invalid-argument') {
+      // A price or variant mismatch means the deployed menu moved under a stale
+      // kiosk bundle. The name/phone copy sends the customer in circles; the only
+      // recovery is to drop the stale cart and pick again.
+      if (/price mismatch|invalid variant|unknown item/i.test(errorMessage ?? '')) {
+        return {
+          kind: 'retry',
+          message: 'The menu changed while you were ordering. Please pick your items again.',
+          clearPending: true,
+          resetCart: true,
+        };
+      }
       return {
         kind: 'retry',
         message: 'Please check your name, phone number, and delivery address (max 300 characters) and try again.',
@@ -210,7 +222,7 @@ export async function submitCheckoutOrder(
     ...(docId && statusToken ? { docId, statusToken } : {}),
   };
 
-  if (order.paymentMethod === 'GCash' && !input.isStaff) {
+  if (order.paymentMethod === 'GCash' && !posSale) {
     const pending: PendingPayment = {
       orderDocId: docId,
       orderId: orderNumber,
