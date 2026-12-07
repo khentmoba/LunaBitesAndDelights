@@ -194,6 +194,24 @@ test('live orders win over polled ones by default, and polledWins lets manual sy
   assert.equal(kds.kdsTabTitle(3), '(3) Luna Live Operations');
 });
 
+test('a truncated live snapshot preserves polled active orders it could not fit', () => {
+  const oldPending = { id: 'old', status: 'Pending', timestamp: '2026-12-01T01:00:00.000Z' };
+  const liveNew = { id: 'new', status: 'Pending', timestamp: '2026-12-08T01:00:00.000Z' };
+  // Truncated live + fresh poll: the old Pending ticket survives the snapshot.
+  const kept = kds.preservePolledOnTruncatedLive([liveNew], [oldPending, liveNew], true, true);
+  assert.equal(kept.polledFresh, true);
+  assert.deepEqual(kept.polled.map((o) => o.id), ['new', 'old']);
+  // Live data wins for overlapping ids (a completion must not resurrect as Pending).
+  const completed = { ...liveNew, status: 'Completed' };
+  const merged = kds.preservePolledOnTruncatedLive([completed], [{ ...liveNew, status: 'Pending' }, oldPending], true, true);
+  assert.equal(merged.polled.find((o) => o.id === 'new').status, 'Completed');
+  assert.ok(merged.polled.some((o) => o.id === 'old'));
+  // A complete live snapshot still supersedes the poll entirely.
+  assert.deepEqual(kds.preservePolledOnTruncatedLive([liveNew], [oldPending], false, true), { polled: [], polledFresh: false });
+  // A stale poll must never be preserved.
+  assert.deepEqual(kds.preservePolledOnTruncatedLive([liveNew], [oldPending], true, false), { polled: [], polledFresh: false });
+});
+
 test('mirror docs become callable-shaped orders', () => {
   const o = kds.kdsOrderFromDoc('x1', { ts: 'T', status: 'Pending' }, () => new Date('2026-11-15T00:00:00.000Z'));
   assert.deepEqual(o, { id: 'x1', status: 'Pending', timestamp: '2026-11-15T00:00:00.000Z' });
@@ -551,6 +569,54 @@ test('createKdsFeed skips unchanged metadata snapshots, falls back to polling, a
   // Sync after halt is a no-op.
   await feed.sync({ force: true });
   assert.equal(syncCalls, 1);
+  feed.dispose();
+});
+
+test('createKdsFeed keeps polling while truncated so preserved orders reconcile', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  const old = { id: 'old', orderNumber: '100', status: 'Pending', timestamp: '2026-12-01T00:00:00Z' };
+  const newer = { id: 'new', orderNumber: '200', status: 'Pending', timestamp: '2026-12-08T00:00:00Z' };
+  let serverOrders = [old];
+  let syncCalls = 0;
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => {
+        syncCalls++;
+        return { success: true, orders: serverOrders, truncated: false, scanned: serverOrders.length };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+
+  await feed.open();
+  await feed.sync();
+  assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['old']);
+
+  // Truncated live snapshot (200-doc cap): the polled old ticket is preserved.
+  onEvent({ orders: [newer], fromCache: false, docCount: 200, hasDocChanges: true });
+  assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['new', 'old']);
+  const callsBeforePoll = syncCalls;
+
+  // The old ticket completes server-side, so the active poll no longer has it.
+  // The retained 20s poll must replace `polled` and evict it from the board.
+  serverOrders = [newer];
+  clock.advance(20_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(syncCalls > callsBeforePoll, 'truncated live window must keep polling');
+  assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['new']);
+  // The poll's own scan was complete (truncated: false), but the live window
+  // is still truncated, so the snapshot must keep reporting truncated.
+  assert.equal(feed.getSnapshot().truncated, true);
   feed.dispose();
 });
 

@@ -223,7 +223,7 @@ ${staffNav('kds', getStaff())}
       if (data.success === true) {
         if (data.changed === false) staffSnack(`Order already ${status}`, INK_SOFT);
         else staffSnack(`Order updated: ${status}`, SUCCESS);
-        if (!snap.isLive || snap.fromCache || data.changed === false) await feed.sync({ silent: true, force: true });
+        if (!snap.isLive || snap.fromCache || snap.truncated || data.changed === false) await feed.sync({ silent: true, force: true });
       } else {
         staffSnack(`Error: ${data.message}`, ERROR);
       }
@@ -279,7 +279,7 @@ ${staffNav('kds', getStaff())}
           fees.length ? `Fees saved · new total ${peso(data.totalAmount ?? 0)}` : 'Fees cleared',
           SUCCESS,
         );
-        if (!snap.isLive || snap.fromCache || data.changed === false) await feed.sync({ silent: true, force: true });
+        if (!snap.isLive || snap.fromCache || snap.truncated || data.changed === false) await feed.sync({ silent: true, force: true });
       } else {
         staffSnack(`Error: ${data.message}`, ERROR);
       }

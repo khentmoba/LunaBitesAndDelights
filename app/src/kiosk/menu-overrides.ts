@@ -62,11 +62,17 @@ export function parseFirestoreOverridesDoc(doc: unknown): MenuOverridesMap {
 const MENU_CONFIG_CACHE_TTL_MS = 60_000;
 let menuConfigCache: { endpoint: string; data: MenuConfigData; expiresAt: number } | null = null;
 
+export const MENU_CONFIG_FETCH_TIMEOUT_MS = 8_000;
+
 export interface FetchMenuConfigOptions {
   /** Throw on network or non-404 HTTP errors instead of returning empty config. */
   throwOnError?: boolean;
   /** Bypass the short in-memory cache and HTTP cache. */
   bypassCache?: boolean;
+  /** Caller cancellation, combined with the fetch timeout below. */
+  signal?: AbortSignal;
+  /** Fetch deadline in ms (default {@link MENU_CONFIG_FETCH_TIMEOUT_MS}). */
+  timeoutMs?: number;
 }
 
 /** Fetches live menu overrides + custom items via Firestore REST API. */
@@ -79,8 +85,17 @@ export async function fetchMenuConfig(
   if (useCache && menuConfigCache && menuConfigCache.endpoint === endpoint && Date.now() < menuConfigCache.expiresAt) {
     return menuConfigCache.data;
   }
+  // Bound the fetch: checkout and storefront picks await this, so a stalled
+  // connection must surface as an error/retry instead of an endless spinner.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? MENU_CONFIG_FETCH_TIMEOUT_MS);
+  const onCallerAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
   try {
-    const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default' });
+    const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default', signal: controller.signal });
     if (res.status === 404) {
       const empty: MenuConfigData = { items: {}, customItems: {} };
       if (useCache) menuConfigCache = { endpoint, data: empty, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
@@ -101,6 +116,9 @@ export async function fetchMenuConfig(
   } catch (err) {
     if (opts.throwOnError) throw err;
     return { items: {}, customItems: {} };
+  } finally {
+    clearTimeout(timeout);
+    opts.signal?.removeEventListener('abort', onCallerAbort);
   }
 }
 

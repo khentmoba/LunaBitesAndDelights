@@ -3,7 +3,7 @@ import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import { phtDateLabel } from '../util';
-import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
+import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlot } from '../util/security';
 import { validateAndPriceItems } from '../payments/create_checkout';
 import {
   buildCustomItemsByName,
@@ -130,14 +130,25 @@ export const placeOrder = onCall(async (request) => {
   const role = (request.auth?.token as any)?.role;
   const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
   const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+  const rateLimitKey = `orders:place:${clientIp}`;
+  let rateCharged = false;
   if (!isStaff) {
     await enforceFixedWindowRateLimit(
-      `orders:place:${clientIp}`,
+      rateLimitKey,
       PLACE_ORDER_RATE_MAX,
       PLACE_ORDER_RATE_WINDOW_MS,
       'Too many orders submitted from this connection. Please wait a few minutes.',
     );
+    rateCharged = true;
   }
+  // An idempotent retry of an already-committed order is not a new order: refund
+  // its slot so timed-out-but-saved submissions cannot lock out a shared-IP
+  // (carrier NAT / shop Wi-Fi) connection. Genuinely distinct orders keep the charge.
+  const refundRateSlot = async (): Promise<void> => {
+    if (!rateCharged) return;
+    rateCharged = false;
+    await releaseWindowSlot(rateLimitKey).catch(() => {});
+  };
 
   const type = cleanStr(d.type, 16, 'type');
   if (!ORDER_TYPES.has(type)) {
@@ -229,6 +240,7 @@ export const placeOrder = onCall(async (request) => {
     const currentHash = orderPayloadFingerprint(fpInput);
     const legacyHash = legacyOrderPayloadFingerprint(fpInput);
     if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
+      await refundRateSlot();
       logger.info(`Order ${String(existing.orderId || '')} (${idempotentRef.id}) deduplicated via idempotencyKey`);
       return {
         success: true,
@@ -326,6 +338,7 @@ export const placeOrder = onCall(async (request) => {
       return { deduplicated: false, orderId, totalAmount, items, fees, statusToken };
     });
     if (outcome.deduplicated) {
+      await refundRateSlot();
       logger.info(`Order ${outcome.orderId} (${ref.id}) deduplicated via idempotencyKey`);
       return {
         success: true,

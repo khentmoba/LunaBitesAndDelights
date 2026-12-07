@@ -516,7 +516,11 @@ form.addEventListener('input', () => {
   draft.name = nameInput.value;
   draft.phone = phoneInput.value;
   draft.address = addressInput.value;
-  clearPending();
+  // Typing details must not discard an already-placed GCash order: name/phone/
+  // address are not part of `cartKey()`, so clearing pending here would mint a
+  // new idempotency key on resubmit and duplicate the order. Pending is only
+  // cleared when the priced cart/fees, order type, or payment method changes
+  // (tile and fee-sheet handlers above, and `restore()`'s cartKey check).
   persist();
   renderPhoneState(false);
 });

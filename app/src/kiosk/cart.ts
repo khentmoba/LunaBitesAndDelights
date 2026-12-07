@@ -110,16 +110,24 @@ export const cart = {
     write(next.map((c) => ({ ...c, quantity: clampQty(c.quantity) })));
   },
 
-  /** Runs now and after every change. */
-  subscribe(fn: () => void): void {
-    window.addEventListener(EVENT, fn);
-    window.addEventListener('storage', (e) => {
+  /**
+   * Runs now and after every change. Returns an unsubscribe that removes both
+   * listeners; documents that are discarded automatically can ignore it.
+   */
+  subscribe(fn: () => void): () => void {
+    const onStorage = (e: StorageEvent) => {
       if (e.key === KEY) {
         memory = null;
         fn();
       }
-    });
+    };
+    window.addEventListener(EVENT, fn);
+    window.addEventListener('storage', onStorage);
     fn();
+    return () => {
+      window.removeEventListener(EVENT, fn);
+      window.removeEventListener('storage', onStorage);
+    };
   },
 };
 

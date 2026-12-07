@@ -50,9 +50,26 @@ let staffSeededAt = 0;
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
-/** Deterministic SHA-256 fingerprint of a staff PIN for O(1) lookup and atomic uniqueness. */
-export function pinIndexDocId(pin: string): string {
+/**
+ * Deterministic PIN fingerprint for O(1) lookup and atomic uniqueness.
+ * With a server pepper this is HMAC-SHA256(pepper, pin): the document ID in
+ * `staff_pin_index` then no longer yields the PIN to offline brute force over
+ * the ≤10⁸ space. Without one it stays the legacy unsalted SHA-256 so existing
+ * deployments keep working until the pepper secret is provisioned and bound
+ * (see docs/DEPLOYMENT_STATE.md) — then logins backfill peppered doc IDs and
+ * delete the legacy ones.
+ */
+export function pinIndexDocId(pin: string, pepper?: string): string {
+  if (pepper) {
+    return crypto.createHmac('sha256', pepper).update(`luna-staff-pin-v1:${pin}`).digest('hex');
+  }
   return crypto.createHash('sha256').update(`luna-staff-pin-v1:${pin}`).digest('hex');
+}
+
+/** The PIN pepper from `STAFF_PIN_PEPPER`, or undefined when not provisioned. */
+export function staffPinPepperFromEnv(env: Record<string, string | undefined> = process.env): string | undefined {
+  const pepper = env.STAFF_PIN_PEPPER?.trim();
+  return pepper ? pepper : undefined;
 }
 
 export interface PinAccountEntry<T = any> {
@@ -165,14 +182,20 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     'Too many failed PIN attempts. Please sign in with username and password.',
   );
 
-  const pinFp = pinIndexDocId(pin);
+  const pepper = staffPinPepperFromEnv();
+  const pinFp = pinIndexDocId(pin, pepper);
+  const legacyPinFp = pepper ? pinIndexDocId(pin) : pinFp;
   let match: { entry: PinAccountEntry<{ id: string; docRef: FirebaseFirestore.DocumentReference; data: Record<string, any> }>; result: 'ok' | 'ok-legacy' } | null = null;
   let indexedHit = false;
 
-  // O(1) fast path via staff_pin_index; falls back to collection scan for legacy accounts.
+  // O(1) fast path via staff_pin_index (peppered doc first, legacy doc second
+  // while the pepper rolls out); falls back to collection scan for legacy accounts.
+  // A legacy hit still backfills the peppered doc below and deletes the legacy one.
   const indexRef = db.collection(PIN_INDEX_COLLECTION).doc(pinFp);
-  const indexSnap = await indexRef.get();
-  if (indexSnap.exists) {
+  const tryIndexRef = async (ref: FirebaseFirestore.DocumentReference, isPrimary: boolean): Promise<void> => {
+    const indexSnap = await ref.get();
+    if (!indexSnap.exists) return;
+    let hit = false;
     const staffDocId = typeof indexSnap.data()?.staffDocId === 'string' ? indexSnap.data()!.staffDocId : '';
     if (staffDocId) {
       const staffSnap = await db.collection('staff_accounts').doc(staffDocId).get();
@@ -185,16 +208,21 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
               entry: { id: staffSnap.id, pinHash: d.pinHash, payload: { id: staffSnap.id, docRef: staffSnap.ref, data: d } },
               result: check,
             };
-            indexedHit = true;
+            hit = true;
+            if (isPrimary) indexedHit = true;
           }
         }
       }
     }
-    if (!indexedHit) {
-      await indexRef.delete().catch((err) => {
-        logger.warn(`Failed to prune stale staff_pin_index doc ${pinFp.slice(0, 8)}`, err);
+    if (!hit) {
+      await ref.delete().catch((err) => {
+        logger.warn(`Failed to prune stale staff_pin_index doc ${ref.id.slice(0, 8)}`, err);
       });
     }
+  };
+  await tryIndexRef(indexRef, true);
+  if (!match && legacyPinFp !== pinFp) {
+    await tryIndexRef(db.collection(PIN_INDEX_COLLECTION).doc(legacyPinFp), false);
   }
 
   if (!match) {
@@ -411,7 +439,7 @@ export const updateStaffPin = onCall(
 
   const newPinHash = await hashPasswordAsync(newPin);
   const upgradedPasswordHash = pwCheck === 'ok-legacy' ? await hashPasswordAsync(currentPassword) : null;
-  const newPinFp = pinIndexDocId(newPin);
+  const newPinFp = pinIndexDocId(newPin, staffPinPepperFromEnv());
   const newIndexRef = db.collection(PIN_INDEX_COLLECTION).doc(newPinFp);
 
   try {

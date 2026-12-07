@@ -185,10 +185,8 @@ import { $, esc } from '../../kiosk/dom';
 import { mountReceiptFeedback } from '../../kiosk/feedback';
 import { fitLabels } from '../../kiosk/fit';
 import { RECEIPT, load, save, validReceipt } from '../../kiosk/handoff';
-import { glyph } from '../../kiosk/icons';
 import { watchInactivity } from '../../kiosk/inactivity';
 import { mountReceiptStatus } from '../../kiosk/receipt-status';
-import { snack } from '../../kiosk/snackbar';
 
 const loaded: unknown = load(RECEIPT);
 const r = validReceipt(loaded) ? loaded : null;
@@ -199,11 +197,10 @@ if (!r) {
   watchInactivity();
   const pickup = r.orderType === 'Pickup';
   const delivery = r.orderType === 'Delivery';
-  const others = r.orderType === 'Others';
   $('[data-headline]').textContent = r.isWalkIn ? 'ORDER COMPLETE' : pickup ? 'PICKUP CONFIRMED!' : 'ORDER PLACED!';
   $('[data-sub]').textContent = r.isWalkIn
     ? 'Thank you for dining with us!'
-    : pickup ? 'Your order will be ready for pickup soon.' : others ? 'Your order has been recorded!' : 'We are preparing your delivery now!';
+    : pickup ? 'Your order will be ready for pickup soon.' : 'Your order has been recorded!';
   $('[data-number]').textContent = `ORDER # ${r.orderNumber}`;
 
   const rows: [string, string][] = [];
@@ -235,13 +232,6 @@ if (!r) {
   $('[data-again]').textContent = r.isWalkIn ? 'NEW WALK-IN ORDER' : 'ORDER AGAIN';
   $('[data-receipt]').hidden = false;
   fitLabels();
-
-  if (!r.telegramSent) {
-    snack('Order saved! Telegram notification could not be sent. Please inform a staff member.', {
-      color: '#EF6C00', seconds: 6, action: 'OK', icon: glyph('warning_amber_rounded'),
-    });
-    save(RECEIPT, { ...r, telegramSent: true });
-  }
 
   let disposeStatus: (() => void) | null = null;
   const armStatus = () => {

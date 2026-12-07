@@ -238,7 +238,7 @@ export function newIdempotencyKey(): string {
 export async function placeOrder(
   order: Order,
   idempotencyKey?: string,
-): Promise<{ docId: string | null; telegramSent: boolean; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string; errorMessage?: string }> {
+): Promise<{ docId: string | null; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string; errorMessage?: string }> {
   const { callFn } = await import('./firebase');
   try {
     const res = await callFn<{
@@ -249,7 +249,6 @@ export async function placeOrder(
       totalAmount?: number;
       items?: OrderItem[];
       fees?: OrderFee[];
-      telegramSent?: boolean;
     }>('placeOrder', {
       orderId: order.orderId,
       items: order.items,
@@ -265,11 +264,11 @@ export async function placeOrder(
       ...(idempotencyKey ? { idempotencyKey } : {}),
     });
     if (res.success === true && typeof res.docId === 'string' && res.docId) {
+      // No Telegram delivery state is returned: `onOrderWritten` + the reconciler
+      // own async delivery, so the receipt must not claim (or warn about) a signal
+      // the server cannot know at placement time.
       return {
         docId: res.docId,
-        // Kitchen Telegram alerts are delivered asynchronously by onOrderWritten + reconciler;
-        // honor an explicit `false` if the server ever reports a delivery failure.
-        telegramSent: res.telegramSent !== false,
         orderId: typeof res.orderId === 'string' && res.orderId ? res.orderId : order.orderId,
         ...(typeof res.statusToken === 'string' && res.statusToken ? { statusToken: res.statusToken } : {}),
         totalAmount: typeof res.totalAmount === 'number' && Number.isFinite(res.totalAmount)
@@ -279,7 +278,7 @@ export async function placeOrder(
         ...(Array.isArray(res.fees) ? { fees: normalizeFeeList(res.fees) } : {}),
       };
     }
-    return { docId: null, telegramSent: false };
+    return { docId: null };
   } catch (e: unknown) {
     const code = typeof (e as { code?: unknown })?.code === 'string'
       ? String((e as { code?: unknown }).code).replace(/^functions\//, '')
@@ -290,7 +289,6 @@ export async function placeOrder(
     console.error(`Error placing order ${order.orderId}`, e);
     return {
       docId: null,
-      telegramSent: false,
       ...(code ? { errorCode: code } : {}),
       ...(message ? { errorMessage: message } : {}),
     };

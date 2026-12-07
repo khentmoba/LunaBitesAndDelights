@@ -1098,7 +1098,7 @@ test('multi-chunk Telegram failure forces a full resend for every chat', async (
 
 test('report retries, photo idempotency, cache TTLs and reconciler headroom are guarded', () => {
   const reportSrc = fs.readFileSync(path.resolve(__dirname, '../src/reporting/daily_report.ts'), 'utf8');
-  assert.match(reportSrc, /retryCount: 3/);
+  assert.match(reportSrc, /retryCount: 5/);
   assert.match(reportSrc, /scheduledReportDate\(event\.scheduleTime\)/);
   assert.match(reportSrc, /function scheduledReportDate\([\s\S]*phtDateLabel\(parsed\)/);
 

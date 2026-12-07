@@ -34,6 +34,10 @@ test('receipt handoff rejects corrupt shapes so the page never blanks out', () =
   };
   assert.equal(validReceipt(good), true);
   assert.equal(validReceipt({ ...good, orderType: 'Others' }), true);
+  // New receipts carry no telegram flag (the server never reported one);
+  // legacy stored receipts that do are still accepted, corrupt ones are not.
+  assert.equal(validReceipt({ ...good, telegramSent: undefined }), true);
+  assert.equal(validReceipt({ ...good, telegramSent: 'yes' }), false);
   for (const bad of [
     null, {}, { ...good, items: null }, { ...good, items: [{}] },
     { ...good, total: '99' }, { ...good, orderType: 'Bogus' },
@@ -42,8 +46,22 @@ test('receipt handoff rejects corrupt shapes so the page never blanks out', () =
     assert.equal(validReceipt(bad), false, JSON.stringify(bad));
   }
   const receiptSrc = readFileSync(new URL('../../app/src/pages/kiosk/receipt.astro', import.meta.url), 'utf8');
-  assert.match(receiptSrc, /others \? 'Your order has been recorded!'/);
+  assert.match(receiptSrc, /'Your order has been recorded!'/);
+  assert.doesNotMatch(receiptSrc, /telegramSent/, 'receipt must not warn from a Telegram signal the server never sends');
   assert.match(receiptSrc, /if \(delivery\) rows\.push\(\['ADDRESS'/);
+});
+
+test('cart.subscribe returns an unsubscribe that removes both listeners', () => {
+  let calls = 0;
+  const unsubscribe = cart.subscribe(() => { calls++; });
+  assert.equal(calls, 1);
+  const storageEvent = new Event('storage');
+  storageEvent.key = 'luna.cart';
+  window.dispatchEvent(storageEvent);
+  assert.equal(calls, 2);
+  unsubscribe();
+  window.dispatchEvent(storageEvent);
+  assert.equal(calls, 2, 'storage listener must be gone after unsubscribe');
 });
 
 test('a fee is a name and whole pesos, and the rules say why not otherwise', () => {
@@ -390,7 +408,7 @@ test('placeOrder only writes through the server callable and fails closed when i
     // client-supplied prices.
     const result = await placeOrder(o, 'abcdef0123456789abcdef0123456789');
     assert.equal(result.docId, null);
-    assert.equal(result.telegramSent, false);
+    assert.equal('telegramSent' in result, false);
     assert.equal(result.errorCode, 'not-found');
   } finally {
     hooks.deregister();
@@ -772,6 +790,25 @@ test('submitCheckoutOrder classifies validation, menu resync, retry, GCash hando
   );
   assert.equal(gcash.kind, 'needs-payment');
   assert.equal(gcash.pending.orderDocId, 'ord_2');
+
+  // A fee-carrying GCash order sends the food-only amount to PayMongo while
+  // the receipt total stays fee-inclusive.
+  const gcashWithFee = await submitCheckoutOrder(
+    { ...baseInput, paymentMethod: 'GCash', fees: [{ label: 'Delivery fee', amount: 40 }], total: sampleItem.price + 40 },
+    {
+      generateIdempotencyKey: () => 'idem457',
+      submitOrder: async () => ({
+        docId: 'ord_3',
+        orderId: 'LU-103',
+        totalAmount: sampleItem.price + 40,
+        items: [{ name: sampleItem.name, variant: '', price: sampleItem.price, quantity: 1 }],
+        fees: [{ label: 'Delivery fee', amount: 40 }],
+      }),
+    },
+  );
+  assert.equal(gcashWithFee.kind, 'needs-payment');
+  assert.equal(gcashWithFee.pending.amount, sampleItem.price);
+  assert.equal(gcashWithFee.pending.receipt.total, sampleItem.price + 40);
 
   // already-exists clears pending state and asks the shopper to retry.
   const conflict = await submitCheckoutOrder(baseInput, {
