@@ -20,7 +20,7 @@ import { join } from 'node:path';
 test('ci-local reads every pr-checks job with its working directory', () => {
   const jobs = Object.fromEntries(loadSteps().map((j) => [j.job, j.steps.map((s) => `${s.cwd}: ${s.run.trim()}`)]));
   assert.deepEqual(Object.keys(jobs).sort(), ['e2e', 'functions', 'rules', 'site']);
-  assert.ok(jobs.e2e.some((s) => s.endsWith('npm run e2e -- order staff')), 'e2e job runs the emulator-backed order+staff suites');
+  assert.ok(jobs.e2e.some((s) => s.endsWith('npm run e2e')), 'e2e job runs every emulator-backed suite (order, staff, fees, nav)');
   for (const step of ['functions: npm run build', 'functions: npm run lint', 'functions: npm test']) assert.ok(jobs.functions.includes(step), step);
   for (const step of ['functions: npm run test:rules', 'functions: npm run test:derived']) assert.ok(jobs.rules.includes(step), step);
   const functionsScripts = JSON.parse(fs.readFileSync(new URL('../../functions/package.json', import.meta.url), 'utf8')).scripts;
@@ -28,7 +28,7 @@ test('ci-local reads every pr-checks job with its working directory', () => {
   assert.match(functionsScripts['test:derived'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:rules'], /--ephemeral-emulators/);
   assert.match(functionsScripts['test:derived'], /--ephemeral-emulators/);
-  for (const step of ['.: npm ci', 'app: npm run check', 'app: npm run lint', 'app: npm run build', '.: npm run test:site']) assert.ok(jobs.site.includes(step), step);
+  for (const step of ['.: npm ci', 'app: npm run check', 'app: npm run lint', 'app: npm run build', '.: node --test "test/site/*.test.mjs"']) assert.ok(jobs.site.includes(step), step);
 });
 
 test('ci-local keeps step env and flags steps that need PR context', () => {

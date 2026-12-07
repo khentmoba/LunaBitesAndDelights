@@ -160,7 +160,7 @@ async function ensureStaffSeeded(db: Firestore): Promise<void> {
       pinHash,
       createdAt: new Date(),
     });
-    logger.warn(`SEEDED staff account ${s.username} (role: ${s.role}); run functions/scripts/reset-staff-credentials.js to set credentials`);
+    logger.error(`SEEDED staff account ${s.username} (role: ${s.role}) with random unknown credentials; logins stay dead until functions/scripts/reset-staff-credentials.js sets real ones`);
   }
   try {
     await batch.commit();

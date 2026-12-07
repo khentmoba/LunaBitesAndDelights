@@ -421,10 +421,12 @@ export function applyDeleteCustomMenuItem(
 // concurrent order-placement reads onto one Firestore fetch.
 export const MENU_CONFIG_CACHE_TTL_MS = 5_000;
 const menuConfigCacheByDb = new WeakMap<object, { value: MenuConfigState; expiresAt: number }>();
+const menuConfigInFlightByDb = new WeakMap<object, Promise<MenuConfigState>>();
 
 /** Invalidates the in-memory menu config cache for the given Firestore instance. */
 export function invalidateMenuConfigCache(db: object = getFirestore()): void {
   menuConfigCacheByDb.delete(db);
+  menuConfigInFlightByDb.delete(db);
 }
 
 /** Loads live menu overrides and custom items from Firestore (`config/menuOverrides`) with a short bounded TTL cache. */
@@ -433,15 +435,29 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
   if (cached && nowMs < cached.expiresAt) {
     return cached.value;
   }
-  const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
-  const value: MenuConfigState = !snap.exists
-    ? { items: {}, customItems: {} }
-    : {
-        items: normalizeMenuOverrides(snap.data()?.items),
-        customItems: normalizeCustomMenuItems(snap.data()?.customItems),
-      };
-  menuConfigCacheByDb.set(db, { value, expiresAt: nowMs + MENU_CONFIG_CACHE_TTL_MS });
-  return value;
+  // Single-flight: concurrent cold callers on one warm instance share one
+  // fetch instead of each reading the config doc (mirrors the client cache).
+  const pending = menuConfigInFlightByDb.get(db);
+  if (pending) return pending;
+  const fetchPromise = (async (): Promise<MenuConfigState> => {
+    const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
+    const value: MenuConfigState = !snap.exists
+      ? { items: {}, customItems: {} }
+      : {
+          items: normalizeMenuOverrides(snap.data()?.items),
+          customItems: normalizeCustomMenuItems(snap.data()?.customItems),
+        };
+    menuConfigCacheByDb.set(db, { value, expiresAt: nowMs + MENU_CONFIG_CACHE_TTL_MS });
+    return value;
+  })();
+  menuConfigInFlightByDb.set(db, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    if (menuConfigInFlightByDb.get(db) === fetchPromise) {
+      menuConfigInFlightByDb.delete(db);
+    }
+  }
 }
 
 /** Applies a validated out-of-stock or price mutation to a live custom menu item. */

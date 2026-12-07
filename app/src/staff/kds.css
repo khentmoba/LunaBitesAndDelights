@@ -141,7 +141,7 @@
 .kempty p { margin: 12px 0 0; font-size: 13px; line-height: 1.4; color: var(--ink-soft); }
 
 /* ---- Order card ---- */
-.kcard { margin-bottom: 12px; padding: 14px; background: var(--card); border: 1px solid var(--rule); box-shadow: 0 3px 10px rgb(0 0 0 / .45); }
+.kcard { margin-bottom: 12px; padding: 14px; background: var(--card); border: 1px solid var(--rule); box-shadow: 0 3px 10px rgb(0 0 0 / .45); container-type: inline-size; }
 .kcard.is-delayed { border: 2px solid var(--error); }
 .kcard__top { display: flex; align-items: flex-start; gap: 8px; }
 .kcard__ids { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
@@ -183,7 +183,7 @@
 .kcard__total { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 .kcard__sum { min-width: 0; }
 .kcard__acts { flex: none; display: flex; align-items: center; gap: 2px; }
-.kcard__tlabel { color: var(--pink-ink); font-size: 11px; font-weight: 700; letter-spacing: 1px; line-height: 1.4; }
+.kcard__tlabel { color: var(--pink-ink); font-size: 11px; font-weight: 700; letter-spacing: 1px; line-height: 1.4; white-space: nowrap; }
 .kcard__tval { font-size: 20px; font-weight: 800; line-height: 1.02; letter-spacing: -.4px; }
 /* The fee lines sit under the food, priced the same way, so the total reads as a sum. */
 .kcard__fees { margin: 6px 0 0; padding: 6px 0 0; border-top: 1px dashed var(--rule); list-style: none; }
@@ -195,9 +195,21 @@
 .kcard__fee.is-set { background: var(--blush-light); }
 .kcard__fee:hover:not(:disabled) { background: rgb(179 14 82 / .1); }
 .kcard__fee:disabled { opacity: .65; cursor: default; }
+.kcard__alert { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border-radius: 20px; color: var(--pink-ink); font-size: 11px; font-weight: 800; letter-spacing: 1px; line-height: 1.4; }
+.kcard__alert .icon { font-size: 14px; }
+.kcard__alert:hover:not(:disabled) { background: rgb(179 14 82 / .1); }
+.kcard__alert:disabled { opacity: .65; cursor: default; }
 .kcard__cancel { min-width: 64px; min-height: 32px; padding: 0 12px; border-radius: 20px; color: var(--error); font-size: 11px; font-weight: 700; line-height: 1.4; }
 .kcard__cancel:hover:not(:disabled) { background: rgb(179 38 30 / .08); }
 .kcard__cancel:disabled { opacity: .65; cursor: default; }
+/* Narrow cards (phones, and 3–4 column boards on tablet/laptop widths) go
+   icon-only for ALERT/FEE so the total keeps its column; keyed to the card,
+   not the viewport, because column count changes card width at any size. */
+@container (max-width: 340px) {
+  .kcard__alert span:not(.icon),
+  .kcard__fee span:not(.icon) { display: none; }
+  .kcard__alert, .kcard__fee, .kcard__cancel { padding: 0 8px; }
+}
 .kact { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 6px; padding: 12px 8px; border: 1px solid rgb(179 14 82 / .4); color: var(--on-plate); font-size: 12px; font-weight: 800; letter-spacing: 1.5px; line-height: 1.4; }
 .kact .icon { font-size: 16px; }
 .kact--plate { background: var(--plate); }
@@ -246,7 +258,7 @@
 .kslip-print { display: none; }
 
 @media print {
-  .kbar, .kctl, .kerr, .kcard__ib, .kact, .kcard__cancel, .kcard__fee { display: none !important; }
+  .kbar, .kctl, .kerr, .kcard__ib, .kact, .kcard__cancel, .kcard__fee, .kcard__alert { display: none !important; }
   .kds { height: auto; }
   .kcol__body, .kpane { overflow: visible; }
   body.is-printing-slip .kds,

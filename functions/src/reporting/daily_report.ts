@@ -89,6 +89,19 @@ export async function runDailySalesReport(
   const db = opts.db ?? getFirestore();
   const aggregate = opts.aggregate ?? aggregateDailySales;
   const guardRef = db.collection(DAILY_REPORTS_SENT_COLLECTION).doc(dateLabel);
+
+  // Aggregate BEFORE claiming the lease (mirrors manual_report.ts): the lease
+  // TTL is 2 minutes, and a slow aggregation inside it let the scheduler's
+  // retry reclaim the day and double-send. The claim timestamp is taken
+  // after aggregating so claimedAt is fresh, not stale by the aggregation.
+  logger.info(`Running daily report for ${dateLabel}`);
+  const report = await aggregate(dateLabel);
+  const message = !report
+    ? `📊 *Daily Sales Report — ${escapeMd(dateLabel)}*\n\n_No orders recorded today\\._`
+    : salesReportMessage(report, {
+        title: 'Daily Sales Report',
+        footer: '✅ _All records persisted to Firestore_',
+      });
   const nowMs = Date.now();
   const expireAt = Timestamp.fromMillis(nowMs + DAILY_REPORT_TTL_MS);
 
@@ -120,21 +133,6 @@ export async function runDailySalesReport(
   if (claimStatus !== 'claimed') {
     logger.info(`Daily report for ${dateLabel} already sent or permanently failed; skipping duplicate run`);
     return { sent: false, skipped: true, inFlight: false };
-  }
-
-  logger.info(`Running daily report for ${dateLabel}`);
-  let message: string;
-  try {
-    const report = await aggregate(dateLabel);
-    message = !report
-      ? `📊 *Daily Sales Report — ${escapeMd(dateLabel)}*\n\n_No orders recorded today\\._`
-      : salesReportMessage(report, {
-          title: 'Daily Sales Report',
-          footer: '✅ _All records persisted to Firestore_',
-        });
-  } catch (err) {
-    await guardRef.set({ status: 'failed' }, { merge: true }).catch(() => {});
-    throw err;
   }
 
   let newlyDelivered: string[];
@@ -198,8 +196,9 @@ export const dailySalesReport = onSchedule({
   timeZone: 'Asia/Manila',
   memory: '256MiB',
   secrets: [telegramToken, telegramChatIds],
-  // A transient aggregation/Telegram failure marks the guard `failed`; the next
-  // attempt reclaims it. Without retries, that day's report is never sent.
+  // A transient Telegram failure marks the guard `failed` (aggregation runs
+  // before the claim and writes nothing on failure); the next attempt
+  // reclaims it. Without retries, that day's report is never sent.
   retryCount: 5,
 }, async (event) => {
   // A delayed retry just after midnight must still report the day the

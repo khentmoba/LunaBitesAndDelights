@@ -4,7 +4,7 @@ import { getFirestore, Timestamp, Firestore } from 'firebase-admin/firestore';
 import { sendToAll, sendPhotoToAll, isPermanentTelegramError, hasTelegramConfig } from '../telegram_api';
 import { telegramToken, telegramChatIds, googleMapsApiKey } from '../secrets';
 import { logger } from 'firebase-functions';
-import { ALNUM_DOC_ID, cleanStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
+import { ALNUM_DOC_ID, cleanStr, requireStaff } from '../util/security';
 import { finiteNumber } from '../util';
 import { isOrderVisibleInKds } from './kds';
 import { matchesIdempotentOrderDocId } from './idempotency';
@@ -33,8 +33,6 @@ export {
   type OrderNotificationData,
 };
 
-const NOTIF_RATE_WINDOW_MS = 10 * 60 * 1000;
-const NOTIF_RATE_MAX = 20;
 const ORDER_NOTIF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const ORDER_TYPES = ['Walk-In', 'Pickup', 'Delivery', 'Others'];
@@ -803,22 +801,16 @@ export const reconcileOrderNotifications = onSchedule(
   },
 );
 
-// Legacy/public kiosk endpoint: reads strictly from the Firestore order doc and
-// deduplicates atomically with onOrderWritten.
+// Staff-only recovery endpoint: the kitchen alert is normally emitted by
+// onOrderWritten, so the only legitimate caller left is a signed-in staff
+// member retrying an alert that failed permanently (forceRetry below). The
+// old public proof (doc id + guessable display number) let anyone who
+// learned both arm a retry, so staff auth is required now. Reads strictly
+// from the Firestore order doc and deduplicates atomically.
 export const sendOrderNotification = onCall(
   { secrets: [telegramToken, telegramChatIds, googleMapsApiKey] },
   async (request) => {
-    const role = (request.auth?.token as any)?.role;
-    const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
-    const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
-    if (!isStaff) {
-      await enforceFixedWindowRateLimit(
-        `notif:send:${clientIp}`,
-        NOTIF_RATE_MAX,
-        NOTIF_RATE_WINDOW_MS,
-        'Too many notification requests. Please try again shortly.',
-      );
-    }
+    requireStaff(request);
 
     const d = request.data || {};
     const orderDocId =
@@ -843,7 +835,7 @@ export const sendOrderNotification = onCall(
 
     try {
       // Ignore caller-supplied timeStr; derive strictly from the stored order timestamp.
-      const result = await notifyOrderOnce(orderDocId, orderData, '', { forceRetry: isStaff });
+      const result = await notifyOrderOnce(orderDocId, orderData, '', { forceRetry: true });
       if (result.permanentFailure) {
         throw new HttpsError('failed-precondition', 'Telegram notification failed permanently');
       }

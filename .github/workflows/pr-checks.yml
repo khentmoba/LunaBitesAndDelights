@@ -115,7 +115,9 @@ jobs:
         working-directory: app
 
       - name: Storefront tests
-        run: npm run test:site
+        # The build step above already produced build/app; test:site rebuilds
+        # for fresh checkouts, so CI calls the test runner directly here.
+        run: node --test "test/site/*.test.mjs"
 
       - name: Verify PR proof and attribution
         env:
@@ -170,5 +172,5 @@ jobs:
       - run: npm ci
         working-directory: functions
 
-      - name: E2E order + staff flows (emulator, real Chrome)
-        run: npm run e2e -- order staff
+      - name: E2E order + staff + fees + nav flows (emulator, real Chrome)
+        run: npm run e2e

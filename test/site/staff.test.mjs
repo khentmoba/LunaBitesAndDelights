@@ -214,7 +214,24 @@ test('a truncated live snapshot preserves polled active orders it could not fit'
 
 test('mirror docs become callable-shaped orders', () => {
   const o = kds.kdsOrderFromDoc('x1', { ts: 'T', status: 'Pending' }, () => new Date('2026-11-15T00:00:00.000Z'));
-  assert.deepEqual(o, { id: 'x1', status: 'Pending', timestamp: '2026-11-15T00:00:00.000Z' });
+  assert.deepEqual(o, { id: 'x1', status: 'Pending', timestamp: '2026-11-15T00:00:00.000Z', sortTime: '2026-11-15T00:00:00.000Z' });
+});
+
+test('a late-paid order sorts and ages by its payment time, not placement', () => {
+  const placedEarlier = { id: 'cash', timestamp: '2026-11-15T02:00:00.000Z' };
+  const paidLate = {
+    id: 'gcash',
+    timestamp: '2026-11-15T01:00:00.000Z',
+    sortTime: '2026-11-15T03:00:00.000Z',
+  };
+  // Newest first by sortTime: the GCash order paid at 03:00 leads even though
+  // it was placed at 01:00, before the 02:00 cash order.
+  assert.deepEqual(kds.mergeKdsOrders([placedEarlier], [paidLate]).map((o) => o.id), ['gcash', 'cash']);
+  assert.equal(kds.orderTimeOf(paidLate), '2026-11-15T03:00:00.000Z');
+  // Ten minutes after payment it is delayed; before payment time it is not
+  // (placement-relative aging would have flagged it an hour early).
+  assert.equal(kds.isDelayed({ ...paidLate, status: 'Pending' }, Date.parse('2026-11-15T03:09:00.000Z')), false);
+  assert.equal(kds.isDelayed({ ...paidLate, status: 'Pending' }, Date.parse('2026-11-15T03:10:00.000Z')), true);
 });
 
 test('ticket age, colour and the ten-minute delay flag', () => {
@@ -2347,6 +2364,14 @@ test('kdsSnapshotSignature stays stable for identical orders and detects field o
     kdsSnapshotSignature(base),
     kdsSnapshotSignature([{ ...base[0], items: [{ name: 'Shawarma Wrap', variant: 'Solo', quantity: 2 }] }]),
   );
+  assert.notEqual(
+    kdsSnapshotSignature(base),
+    kdsSnapshotSignature([{ ...base[0], lat: 9.02, lng: 125.51 }]),
+  );
+  assert.notEqual(
+    kdsSnapshotSignature(base),
+    kdsSnapshotSignature([{ ...base[0], feesTotal: 25, fees: [{ label: 'Delivery', amount: 25 }] }]),
+  );
 });
 
 test('staff service worker classifies only /staff HTML pages as navigation cache entries', () => {
@@ -3459,8 +3484,34 @@ test('the KDS card offers Cancel for every open status and hides it once closed'
   };
   for (const status of ['Pending', 'Preparing', 'Ready']) {
     assert.match(renderKdsCard({ ...base, status }, ctx), /data-cancel="ord_cancel_probe"/, status);
+    assert.match(renderKdsCard({ ...base, status }, ctx), /data-retry-alert="ord_cancel_probe"/, status);
   }
   for (const status of ['Completed', 'Cancelled']) {
     assert.doesNotMatch(renderKdsCard({ ...base, status }, ctx), /data-cancel=/, status);
+    assert.doesNotMatch(renderKdsCard({ ...base, status }, ctx), /data-retry-alert=/, status);
+  }
+});
+
+test('the KDS ALERT action retries the Telegram alert through the staff-only callable', async () => {
+  const calls = [];
+  const stub = {
+    callFn: async (name, params) => {
+      calls.push({ name, params });
+      if (name === 'sendOrderNotification') return { success: true, alreadySent: true };
+      return { success: true, orders: [feedOrder], scanned: 1, truncated: false };
+    },
+  };
+  const { root, cleanup } = await mountKdsForTest(stub);
+  try {
+    await new Promise((r) => setTimeout(r, 60));
+    const alertButton = root.querySelector('[data-retry-alert="ord_feed1"]');
+    assert.ok(alertButton, 'open card offers the retry-alert action');
+    alertButton.click();
+    await new Promise((r) => setTimeout(r, 60));
+    const retry = calls.find((c) => c.name === 'sendOrderNotification');
+    assert.ok(retry, 'clicking ALERT calls sendOrderNotification');
+    assert.deepEqual(retry.params, { orderDocId: 'ord_feed1', orderNumber: 'LU-FEED1' });
+  } finally {
+    cleanup();
   }
 });

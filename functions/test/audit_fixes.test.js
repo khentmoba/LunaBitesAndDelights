@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { applyOrderFees } = require('../lib/orders/fees');
+const { applyOrderFees, assertOrderTotalWithinCeiling, MAX_ORDER_TOTAL } = require('../lib/orders/fees');
 const { expectedPersistedOrderTotal, persistCheckoutSession, validateAndPriceItems } = require('../lib/payments/create_checkout');
 const {
   expectedPaidAmountPhp,
@@ -406,6 +406,82 @@ test('C3: loadMenuConfig caches within TTL and invalidateMenuConfigCache forces 
   invalidateMenuConfigCache(fakeDb);
   await loadMenuConfig(fakeDb, 6000);
   assert.equal(reads, 2);
+});
+
+test('loadMenuConfig single-flights concurrent cold reads onto one Firestore fetch', async () => {
+  let reads = 0;
+  const fakeDb = {
+    collection() {
+      return {
+        doc() {
+          return {
+            async get() {
+              reads += 1;
+              await new Promise((resolve) => setTimeout(resolve, 5));
+              return { exists: true, data: () => ({ items: {}, customItems: {} }) };
+            },
+          };
+        },
+      };
+    },
+  };
+  const [a, b, c] = await Promise.all([
+    loadMenuConfig(fakeDb, 1000),
+    loadMenuConfig(fakeDb, 1000),
+    loadMenuConfig(fakeDb, 1000),
+  ]);
+  assert.equal(reads, 1);
+  assert.deepEqual(a, b);
+  assert.deepEqual(b, c);
+});
+
+test('order total ceiling rejects totals above MAX_ORDER_TOTAL and accepts the boundary', () => {
+  assert.doesNotThrow(() => assertOrderTotalWithinCeiling(MAX_ORDER_TOTAL));
+  assert.throws(
+    () => assertOrderTotalWithinCeiling(MAX_ORDER_TOTAL + 1),
+    (err) => err && err.code === 'invalid-argument',
+  );
+});
+
+test('runDailySalesReport aggregates before claiming, so an aggregate failure writes no lease', async () => {
+  const { runDailySalesReport } = require('../lib/reporting/daily_report');
+  let guardWrites = 0;
+  let transactions = 0;
+  const fakeDb = {
+    collection() {
+      return {
+        doc(id) {
+          return {
+            id,
+            async set() { guardWrites += 1; },
+          };
+        },
+      };
+    },
+    async runTransaction() { transactions += 1; },
+  };
+  await assert.rejects(
+    () => runDailySalesReport('2026-11-23', {
+      db: fakeDb,
+      aggregate: async () => { throw new Error('aggregation exploded'); },
+    }),
+    /aggregation exploded/,
+  );
+  assert.equal(transactions, 0);
+  assert.equal(guardWrites, 0);
+});
+
+test('sendOrderNotification requires a staff session (no public doc-id + number proof)', async () => {
+  const { sendOrderNotification } = require('../lib/orders/send_notification');
+  const data = { orderDocId: 'ord_retry_1', orderNumber: 'LU-261208-120000-ABCDEF' };
+  await assert.rejects(
+    () => sendOrderNotification.run({ data }),
+    (err) => err && err.code === 'unauthenticated',
+  );
+  await assert.rejects(
+    () => sendOrderNotification.run({ data, auth: { uid: 'customer_1', token: { role: 'customer' } } }),
+    (err) => err && err.code === 'permission-denied',
+  );
 });
 
 test('B4 + C6: pinIndexDocId produces deterministic SHA-256 ids', () => {

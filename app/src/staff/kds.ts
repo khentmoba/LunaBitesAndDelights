@@ -21,6 +21,7 @@ import {
   kdsOrderFromDoc,
   kdsTabTitle,
   numText,
+  orderTimeOf,
   qtyOf,
   type KdsOrder,
   type TypeFilter,
@@ -282,6 +283,54 @@ ${staffNav('kds', getStaff())}
         if (!snap.isLive || snap.fromCache || snap.truncated || data.changed === false) await feed.sync({ silent: true, force: true });
       } else {
         staffSnack(`Error: ${data.message}`, ERROR);
+      }
+    } finally {
+      updating.delete(orderId);
+      if (!disposed && !snap.authHalted) renderBoard();
+    }
+  }
+
+  /**
+   * Recovery for a Telegram alert that failed permanently: the trigger drops
+   * those without retrying, so staff re-arm the send from the card. The
+   * callable is staff-only and force-retries permanent failures; an alert
+   * that already reached Telegram answers alreadySent and nothing re-sends.
+   */
+  async function retryAlert(o: KdsOrder) {
+    const orderId = String(o.id ?? '');
+    if (!orderId || disposed || snap.authHalted || updating.has(orderId)) return;
+    updating.add(orderId);
+    renderBoard();
+    try {
+      const res = await staffCall<{ success?: boolean; alreadySent?: boolean; inFlight?: boolean }>(
+        'sendOrderNotification',
+        { orderDocId: orderId, orderNumber: String(o.orderNumber ?? orderId) },
+        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.' },
+      );
+      if (disposed) return;
+      if (!res.ok) {
+        if (res.kind === 'auth') {
+          updating.delete(orderId);
+          const msg = 'Staff session expired. Sign in again to retry alerts.';
+          feed.haltAuth(msg);
+          staffSnack(msg, ERROR);
+          return;
+        }
+        staffSnack(res.message, ERROR);
+        return;
+      }
+      const data = res.data;
+      if (data.success === true) {
+        staffSnack(
+          data.inFlight
+            ? 'Telegram alert is already sending'
+            : data.alreadySent
+              ? 'Telegram alert already sent'
+              : 'Telegram alert sent',
+          data.inFlight || data.alreadySent ? INK_SOFT : SUCCESS,
+        );
+      } else {
+        staffSnack('Could not retry the Telegram alert', ERROR);
       }
     } finally {
       updating.delete(orderId);
@@ -727,6 +776,10 @@ ${staffNav('kds', getStaff())}
       const box = t.querySelector<HTMLElement>('.kitem__box');
       if (box) box.innerHTML = next ? icon('check') : '';
     } else if (t.dataset.status && t.dataset.id !== undefined) void updateStatus(t.dataset.id, t.dataset.status);
+    else if (t.dataset.retryAlert !== undefined) {
+      const o = byId(t.dataset.retryAlert);
+      if (o) void retryAlert(o);
+    }
     else if (t.dataset.fee !== undefined) {
       const o = byId(t.dataset.fee);
       if (o) void editFees(o);
@@ -784,7 +837,7 @@ ${staffNav('kds', getStaff())}
       const id = cardEl.dataset.cardId;
       const o = id ? byId(id) : undefined;
       if (!o) continue;
-      const ts = o.timestamp ?? '';
+      const ts = orderTimeOf(o);
       const delayed = isDelayed(o, now);
       // Patch the one card whose age changed instead of re-serialising every
       // column: on a tablet this tick runs every 30 s for the whole shift.

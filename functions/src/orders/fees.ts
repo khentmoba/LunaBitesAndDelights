@@ -67,6 +67,13 @@ export function normalizeFees(raw: unknown): OrderFee[] {
   return fees;
 }
 
+/** Rejects an order whose rebuilt total exceeds the shared ceiling. */
+export function assertOrderTotalWithinCeiling(totalAmount: number): void {
+  if (totalAmount > MAX_ORDER_TOTAL) {
+    throw new HttpsError('invalid-argument', 'Order total is too large');
+  }
+}
+
 export function feesTotalOf(fees: readonly OrderFee[]): number {
   return fees.reduce((sum, fee) => sum + fee.amount, 0);
 }
@@ -137,9 +144,7 @@ export async function applyOrderFees(
       );
     }
     const totals = orderTotals(current.items, fees);
-    if (totals.totalAmount > MAX_ORDER_TOTAL) {
-      throw new HttpsError('invalid-argument', 'Order total is too large');
-    }
+    assertOrderTotalWithinCeiling(totals.totalAmount);
     const previous = normalizeStoredFees(current.fees);
     if (sameFees(previous, fees) && finiteNumber(current.totalAmount) === totals.totalAmount) {
       return { changed: false, totals };
