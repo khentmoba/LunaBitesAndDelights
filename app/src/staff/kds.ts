@@ -630,11 +630,12 @@ ${staffNav('kds', getStaff())}
     });
   }
 
-  function confirmCancel(id: string, num: string) {
+  function confirmCancel(id: string, num: string, paid = false) {
     let reason = CANCEL_REASONS[0];
     const d = showDialog(`
 <h2 class="sdialog__title">CANCEL ORDER #${esc(num)}?</h2>
 <div class="sdialog__content">
+  ${paid ? '<p class="kcancel__lead mb" role="alert">This order is already PAID. Collect or refund the payment before cancelling.</p>' : ''}
   <p class="kcancel__lead mb" id="kcancel-lead">Select cancellation reason:</p>
   <div class="kcancel__list" role="radiogroup" aria-labelledby="kcancel-lead">${CANCEL_REASONS.map((r) => `<button type="button" class="kreason" role="radio" data-reason="${esc(r)}" aria-checked="${r === reason}"><span class="kreason__box"></span><span>${esc(r)}</span></button>`).join('')}</div>
 </div>
@@ -731,7 +732,8 @@ ${staffNav('kds', getStaff())}
       if (o) void editFees(o);
     } else if (t.dataset.cancel !== undefined) {
       const o = byId(t.dataset.cancel);
-      confirmCancel(t.dataset.cancel, String(o?.orderNumber ?? t.dataset.cancel));
+      const paid = String(o?.paymentStatus ?? '').toUpperCase() === 'PAID';
+      confirmCancel(t.dataset.cancel, String(o?.orderNumber ?? t.dataset.cancel), paid);
     } else if (t.dataset.ticket !== undefined) {
       const o = byId(t.dataset.ticket);
       if (o) ticket(o);

@@ -4,7 +4,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import {
-  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, clearWindowBudget, releaseWindowSlot,
+  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, releaseWindowSlot,
   checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit,
   hashPasswordAsync, verifyPasswordAsync, requireStaff,
 } from '../util/security';
@@ -316,9 +316,9 @@ async function verifyPasswordLogin(
   const data = doc.data()!;
   if (!data.passwordHash) {
     logger.error('Staff account missing passwordHash');
-    // The account cannot authenticate, so the slot reserved above must not
-    // count against the next legitimate attempt.
-    await clearWindowBudget(userFailKey).catch(() => {});
+    // The account cannot authenticate, so refund only this attempt's slot
+    // rather than erasing failures recorded for earlier guesses.
+    await releaseWindowSlot(userFailKey).catch(() => {});
     throw new HttpsError('internal', 'Server misconfigured');
   }
 
