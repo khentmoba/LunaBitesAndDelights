@@ -9,14 +9,14 @@ Scope: 26 findings from an 8-slice bug hunt; 22 fixed, 1 declined (prod-gated), 
 $ npm run ci
 PASS  functions › TypeScript build (functions)
 PASS  functions › Lint (promise checks) (functions)
-PASS  functions › Unit tests (functions)              # 224 pass
+PASS  functions › Unit tests (functions)              # 225 pass
 PASS  functions › Fail on high/critical runtime vulnerabilities
 PASS  rules › Firestore rules tests (emulator)
 PASS  rules › Derived views tests (Functions + Firestore emulators)
 PASS  site › Astro type check (app)
 PASS  site › Lint (promise checks) (app)
 PASS  site › Build the storefront (app)
-PASS  site › Storefront tests (.)                     # 180 pass
+PASS  site › Storefront tests (.)                     # 181 pass
 all 12 executed step(s) passed; 6 skipped
 ```
 
@@ -40,12 +40,12 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
   Proof: the fake db in `audit_fixes.test.js` returns `exists:false`; the write path keeps `OPEN` only on create.
 
 ### Auth
-- **PIN/password failure budgets were check-then-increment.** Both now reserve the slot atomically *before* verification and clear it on success.
-  Proof: `npm --prefix functions test` (223 pass) exercises `verifyStaff` rate-limit paths; no API change.
+- **PIN/password failure budgets were check-then-increment.** Both now reserve the slot atomically *before* verification, and a successful login refunds only its own slot so prior failures and the shared budget survive.
+  Proof: `npm --prefix functions test` (225 pass) exercises `verifyStaff` rate-limit paths, including a success that leaves the three prior failures in place; no API change.
 
 ### Orders / KDS
 - **Telegram lease (60s) shorter than the worst-case send (66–123s).** `TELEGRAM_CLAIM_TTL_MS` is now 180s, still below the 5-minute reconciler interval.
-  Proof: `telegram_notification.test.js` derives its expectations from the constant; 223 pass.
+  Proof: `telegram_notification.test.js` derives its expectations from the constant; 225 pass.
 - **No cancel path for Preparing/Ready orders.** The card renders Cancel for every non-closed status.
   Proof: new test `the KDS card offers Cancel for every open status and hides it once closed` (staff.test.mjs), plus the captured board below — Cancel now appears on the Preparing and Ready cards.
 
@@ -73,7 +73,7 @@ $ node tool/with-java21.mjs --ephemeral-emulators npm exec --no -- \
 - **22:00 report closed a day that runs to 23:59.** Schedule moved to `55 23 * * *` (Asia/Manila); `scheduledReportDate` still resolves the fired day across a midnight retry.
   Proof: functions build + tests.
 - **Orders without `dateLabel` landed in `dailyStats/unknown`.** `contributionOf` derives the PHT day from `timestamp` when the label is missing.
-  Proof: functions tests (223 pass); `daily_stats` has no test for the unknown bucket, so the derivation is covered by the `phtDateLabel` helper's existing behaviour.
+  Proof: functions tests (225 pass), including a timestamp fallback that derives `2026-12-07` from `2026-12-06T16:30Z`; the rest of the derivation is the shared `phtDateLabel` helper.
 - **Feedback list silently truncated at 200.** The Notes screen now says "Showing the latest N of M notes" when `counts.total > notes.length`.
   Proof: staff.test.mjs (67 pass) renders the screen; the banner is a pure comparison.
 

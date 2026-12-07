@@ -189,6 +189,36 @@ test('D2: a different paid payment on an already-paid order is refused, not repo
   }
 });
 
+test('D6: a resolved exception keeps its status, and a failed read writes no status', async () => {
+  const writes = [];
+  const dbFor = (get) => ({
+    collection() {
+      return {
+        doc() {
+          return {
+            get,
+            async set(payload) { writes.push(payload); },
+          };
+        },
+      };
+    },
+  });
+
+  await recordPaymentException(
+    dbFor(async () => ({ exists: true, data: () => ({ status: 'RESOLVED' }) })),
+    { sessionId: 'cs_resolved', reason: 'amount_mismatch', source: 'webhook' },
+  );
+  assert.equal('status' in writes[0], false, 'a resolved exception must not reopen');
+
+  writes.length = 0;
+  await recordPaymentException(
+    dbFor(async () => { throw new Error('transient read failure'); }),
+    { sessionId: 'cs_read_fail', reason: 'amount_mismatch', source: 'webhook' },
+  );
+  assert.equal(writes.length, 1);
+  assert.equal('status' in writes[0], false, 'an unreadable status must not be overwritten');
+});
+
 test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
   const whereCalls = [];
   const fakeDb = {

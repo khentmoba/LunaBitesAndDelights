@@ -150,9 +150,10 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
           <p class="snotes__empty-sub">${filter === 'open' ? 'No open customer notes right now.' : 'Customer bug reports, ideas, and menu wishes will appear here.'}</p>
         </div>`;
 
-    const truncated = filter === 'all' && counts.total > notes.length;
+    const activeCount = filter === 'all' ? counts.total : filter === 'open' ? counts.open : counts.done;
+    const truncated = activeCount > notes.length;
     const truncationHtml = truncated
-      ? `<p class="snotes__banner" role="status">Showing the latest ${notes.length} of ${counts.total} notes. Older notes are not loaded.</p>`
+      ? `<p class="snotes__banner" role="status">Showing the latest ${notes.length} of ${activeCount} notes. Older notes are not loaded.</p>`
       : '';
     bodyEl.innerHTML = `${filterBar}${error ? `<p class="snotes__banner" role="alert">${esc(error)}</p>` : ''}${truncationHtml}${listHtml}`;
   }

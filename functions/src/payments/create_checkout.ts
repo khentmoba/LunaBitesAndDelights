@@ -265,7 +265,7 @@ export async function reconcilePaidCheckoutSession(
       source: 'checkout_reuse',
       expectedTotalPhp: expectedPaidAmountPhp(orderData),
     },
-    { db: (orderRef.firestore ?? {}) as FirebaseFirestore.Firestore, markPaid, recordException: async () => {} },
+    { db: (orderRef.firestore ?? {}) as FirebaseFirestore.Firestore, markPaid },
   );
   return outcome.status === 'applied' || outcome.status === 'already_paid';
 }

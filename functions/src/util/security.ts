@@ -183,6 +183,27 @@ export async function clearWindowBudget(key: string): Promise<void> {
   await getFirestore().collection('rate_limits').doc(hashToken(key)).delete().catch(() => {});
 }
 
+/**
+ * Returns one reserved failure slot after the guarded action succeeded. A
+ * successful login must not erase failures recorded for other attempts, or an
+ * attacker holding one valid PIN could reset the shared brute-force budget.
+ */
+export async function releaseWindowSlot(key: string): Promise<void> {
+  const db = getFirestore();
+  const ref = db.collection('rate_limits').doc(hashToken(key));
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return;
+    const d = snap.data()!;
+    const count = typeof d.count === 'number' ? d.count : 0;
+    if (count <= 1) {
+      tx.delete(ref);
+      return;
+    }
+    tx.set(ref, { count: count - 1 }, { merge: true });
+  });
+}
+
 /** Extracts a best-effort client IP string from an Express/Cloud Functions request. */
 export function clientIpFromRequest(
   rawRequest?: {

@@ -4,6 +4,7 @@ import { menuSections } from '../../app/src/data/menu.ts';
 import {
   GENERATED_MENU_CATALOG,
   GENERATED_MENU_PRICES,
+  GENERATED_SECTION_TITLES,
   GENERATED_VARIANT_PRICES,
 } from '../../functions/src/menu/generated_catalog.ts';
 
@@ -60,6 +61,18 @@ test('items whose variants cost different amounts pin each variant to its price'
 test('the generated catalog covers the full menu', () => {
   assert.ok(Object.keys(GENERATED_MENU_PRICES).length > 50);
   assert.ok(Object.keys(GENERATED_VARIANT_PRICES).length > 0);
+});
+
+test('GENERATED_SECTION_TITLES matches the header rows in menu.ts', () => {
+  const headers = menuSections
+    .flatMap((s) => s.items)
+    .filter((i) => i.isHeader)
+    .map((i) => i.name);
+  assert.deepEqual(
+    GENERATED_SECTION_TITLES,
+    [...new Set(headers)],
+    'section titles drifted from menu.ts — run `npm run sync:menu`',
+  );
 });
 
 test('GENERATED_MENU_CATALOG matches app/src/data/menu.ts', () => {

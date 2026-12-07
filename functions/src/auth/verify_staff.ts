@@ -4,7 +4,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import {
-  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, clearWindowBudget,
+  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, clearWindowBudget, releaseWindowSlot,
   checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit,
   hashPasswordAsync, verifyPasswordAsync, requireStaff,
 } from '../util/security';
@@ -253,7 +253,7 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
 
   const [, , , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(pinRateKey),
-    clearWindowBudget(GLOBAL_PIN_FAIL_KEY),
+    releaseWindowSlot(GLOBAL_PIN_FAIL_KEY),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
       : Promise.resolve(),
@@ -332,7 +332,7 @@ async function verifyPasswordLogin(
 
   const [, , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(rateKey),
-    clearWindowBudget(userFailKey),
+    releaseWindowSlot(userFailKey),
     staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
     createStaffToken(username, data.role),
   ]);

@@ -16,6 +16,7 @@ import {
   orderItems,
   orderNumberFor,
   phtDateLabel,
+  isPosSale,
   placeOrder,
   rejectionFor,
   statusesFor,
@@ -100,7 +101,7 @@ export async function submitCheckoutOrder(
 
   let total = input.total;
   const timeStr = localStamp(now);
-  const posSale = input.isStaff && (input.orderType === 'Walk-In' || input.orderType === 'Others');
+  const posSale = isPosSale(input.isStaff, input.orderType);
   const statuses = statusesFor(input.isStaff, input.paymentMethod, input.orderType);
   let docId = input.pendingDocId;
   let orderNumber = input.pendingNumber ?? orderNumberFor(now);
