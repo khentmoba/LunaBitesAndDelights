@@ -59,6 +59,8 @@ export type CheckoutSubmitOutcome =
 
 export interface CheckoutSubmitDeps {
   submitOrder?: typeof placeOrder;
+  /** Live menu refresh. Returning `null` (or throwing) means "could not verify
+   *  the menu" — distinct from a verified config, even an empty one. */
   loadMenuConfig?: () => Promise<MenuConfigData | null>;
   now?: () => Date;
   generateIdempotencyKey?: () => string;
@@ -94,8 +96,12 @@ export async function submitCheckoutOrder(
   }
 
   const submitOrder = deps.submitOrder ?? placeOrder;
+  // Throw on a failed refresh so "could not verify" (null) stays distinct from
+  // a verified-but-empty config. The pre-fix default swallowed failures into an
+  // empty config, which the price-mismatch recovery below then treated as proof
+  // the menu had genuinely changed and wiped the cart.
   const loadMenuConfig = deps.loadMenuConfig
-    ?? (() => fetchMenuConfig(fetch, undefined, { bypassCache: true }).catch(() => null));
+    ?? (() => fetchMenuConfig(fetch, undefined, { bypassCache: true, throwOnError: true }).catch(() => null));
   const now = (deps.now ?? (() => new Date()))();
   const generateKey = deps.generateIdempotencyKey ?? newIdempotencyKey;
 
@@ -151,8 +157,15 @@ export async function submitCheckoutOrder(
   }
 
   if (docId === null) {
+    let menuVerified = false;
     if (errorCode === 'failed-precondition' || errorCode === 'invalid-argument') {
-      const liveConfig = await loadMenuConfig();
+      let liveConfig: MenuConfigData | null = null;
+      try {
+        liveConfig = await loadMenuConfig();
+      } catch {
+        liveConfig = null;
+      }
+      menuVerified = liveConfig !== null;
       if (liveConfig) {
         const synced = syncCartWithOverrides(input.items, input.catalogItems, liveConfig.items, liveConfig.customItems);
         if (synced.removedNames.length > 0 || synced.priceChangedCount > 0 || synced.renamedCount > 0) {
@@ -183,8 +196,18 @@ export async function submitCheckoutOrder(
     if (errorCode === 'invalid-argument') {
       // A price or variant mismatch means the deployed menu moved under a stale
       // kiosk bundle. The name/phone copy sends the customer in circles; the only
-      // recovery is to drop the stale cart and pick again.
+      // recovery is to drop the stale cart and pick again — but only when the
+      // live menu was actually verified. If the refresh itself failed, the
+      // mismatch may just be a stale cached price (e.g. an override the client
+      // never loaded), so keep the cart and ask for a retry once connected.
       if (/price mismatch|invalid variant|unknown item/i.test(errorMessage ?? '')) {
+        if (!menuVerified) {
+          return {
+            kind: 'retry',
+            message: 'We could not verify the latest menu prices. Please check your connection and try again — your cart is unchanged.',
+            clearPending: false,
+          };
+        }
         return {
           kind: 'retry',
           message: 'The menu changed while you were ordering. Please pick your items again.',

@@ -196,7 +196,12 @@ if (!r) {
 } else {
   // Phone customers lock/background the tab while waiting on this page; hiding
   // must not burn the idle window and destroy the receipt (mirrors GCash).
-  watchInactivity(undefined, { pauseWhenHidden: true });
+  // A phone left face-up while waiting must not lose the receipt (the
+  // customer's only order number + live status) after the 2-minute kiosk
+  // idle window either, so customer receipts get 30 idle minutes. Walk-in
+  // receipts render on the shared shop kiosk, where the short reset is the
+  // point, so they keep the default window.
+  watchInactivity(r.isWalkIn ? undefined : 30 * 60 * 1000, { pauseWhenHidden: true });
   const pickup = r.orderType === 'Pickup';
   const delivery = r.orderType === 'Delivery';
   $('[data-headline]').textContent = r.isWalkIn ? 'ORDER COMPLETE' : pickup ? 'PICKUP CONFIRMED!' : 'ORDER PLACED!';

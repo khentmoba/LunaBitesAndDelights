@@ -61,6 +61,8 @@ function groups(items: MenuItem[]) {
       </div>
     </header>
 
+    <p class="config-warn" data-config-warn hidden role="status">Live prices unavailable — prices below may be outdated. Please refresh before ordering.</p>
+
     <div class="chips" role="tablist" aria-label="Menu sections">
       {menuSections.map((s) => (
         <button type="button" class="chip" role="tab" data-section={s.id} aria-selected={s.id === DEFAULT_CATEGORY ? 'true' : 'false'}>
@@ -169,6 +171,7 @@ function groups(items: MenuItem[]) {
 .orders { display: flex; align-items: center; gap: 4px; flex: none; min-height: 44px; margin-right: 4px; padding: 8px 10px; border-radius: var(--radius); background: var(--plate); color: var(--on-plate); font-size: 11px; font-weight: 800; line-height: 1.4; }
 .orders .icon { font-size: 16px; }
 .orders:hover { background-image: linear-gradient(rgb(255 255 255 / .08), rgb(255 255 255 / .08)); }
+.config-warn { margin: 0; padding: 10px 16px; background: var(--butter); color: var(--ink); font-size: 13px; font-weight: 700; line-height: 1.4; border-bottom: 2px solid var(--pink); flex: none; }
 .more { position: relative; }
 .popup { position: absolute; right: 0; top: 48px; z-index: 5; min-width: 160px; padding: 8px 0; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--shadow-md); }
 .popup button { display: block; width: 100%; padding: 12px 16px; text-align: left; font-size: 14px; line-height: 1.4; }
@@ -396,11 +399,17 @@ function applyOverridesToMenu(config: MenuConfigData) {
   }
 }
 
-const overridesReady = fetchMenuConfig().then((config) => {
+// A failed live-config refresh must be visible: silently keeping the built-in
+// prices can show a stale price (or sell an out-of-stock item) that the server
+// then rejects at checkout. Empty (verified) configs still paint base prices.
+const overridesReady = fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => {
   if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
     applyOverridesToMenu(config);
   }
   return config;
+}).catch(() => {
+  $<HTMLElement>('[data-config-warn]').hidden = false;
+  return { items: {}, customItems: {} };
 });
 
 function showSection(id: string) {

@@ -131,13 +131,15 @@ jobs:
           fi
           node tool/check_pr_proof.mjs
 
-  # Real-browser, emulator-backed flows (order placement/checkout contracts
-  # and staff sign-in/KDS). The jsdom/unit suites above cannot prove these end
-  # to end: a breaking callable-contract change used to pass every other gate
-  # and ship on merge, where the only post-deploy smoke was getOrderStatus.
+  # Real-browser, emulator-backed flows (order placement/checkout contracts,
+  # staff sign-in/KDS, staff fee sheet, and the staff workspace router). The
+  # jsdom/unit suites above cannot prove these end to end: a breaking
+  # callable-contract change used to pass every other gate and ship on merge,
+  # where the only post-deploy smoke was getOrderStatus. All four suites run
+  # here (one emulator boot) so fees/nav cannot regress behind a green PR.
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 

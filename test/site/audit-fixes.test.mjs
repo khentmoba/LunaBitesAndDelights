@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { MAX_FEES_TOTAL, normalizeFeeList } from '../../app/src/kiosk/fees.ts';
 import { fetchMenuConfig, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
@@ -91,4 +92,39 @@ test('F3: syncCartWithOverrides resolves custom items before built-in items shar
     { custom_flan_1: custom },
   );
   assert.equal(canonicalized.updated[0].menuItemId, 'custom_flan_1');
+});
+
+const readSrc = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+test('map re-confirm keeps pending idempotency state unless the pin actually moved', () => {
+  const mapSrc = readSrc('../../app/src/pages/kiosk/map.astro');
+  assert.match(mapSrc, /isSamePinnedLocation\(base, lat, lng\)/);
+  assert.match(mapSrc, /pinUnchanged \? \{\} : \{ pendingDocId: null/);
+});
+
+test('kiosk menu and cart surface a failed live-menu refresh instead of silently trusting base prices', () => {
+  for (const page of ['../../app/src/pages/kiosk/menu.astro', '../../app/src/pages/kiosk/cart.astro']) {
+    const src = readSrc(page);
+    assert.match(src, /fetchMenuConfig\(fetch, undefined, \{ throwOnError: true \}\)/, page);
+    assert.match(src, /data-config-warn/, page);
+    assert.match(src, /Live prices unavailable/, page);
+  }
+});
+
+test('GCash checkout sessions offer GCash only (no PayMaya recorded as GCash)', () => {
+  const checkoutSrc = readSrc('../../functions/src/payments/create_checkout.ts');
+  assert.match(checkoutSrc, /payment_method_types: \['gcash'\]/);
+  assert.doesNotMatch(checkoutSrc, /payment_method_types: \[[^\]]*paymaya/);
+});
+
+test('cart render restores stepper focus after rebuilding the rows', () => {
+  const cartSrc = readSrc('../../app/src/pages/kiosk/cart.astro');
+  assert.match(cartSrc, /document\.activeElement/);
+  assert.match(cartSrc, /closest<HTMLElement>\('\[data-step\]'\)/);
+  assert.match(cartSrc, /\.focus\(\{ preventScroll: true \}\)/);
+});
+
+test('customer receipts are not destroyed by the 2-minute kiosk idle reset', () => {
+  const receiptSrc = readSrc('../../app/src/pages/kiosk/receipt.astro');
+  assert.match(receiptSrc, /r\.isWalkIn \? undefined : 30 \* 60 \* 1000/);
 });
