@@ -955,6 +955,88 @@ test('claimCheckoutCreationLease serializes concurrent creation and allows repla
   assert.strictEqual(docState.checkoutCreatingAt, null);
 });
 
+test('releaseCheckoutCreationLease only clears the lease its own caller claimed', async () => {
+  const { claimCheckoutCreationLease, releaseCheckoutCreationLease } = require('../lib/payments/create_checkout');
+  const nowMs = 1_750_000_000_000;
+  const docState = {
+    paymentMethod: 'GCash',
+    paymentStatus: 'AWAITING_PAYMENT',
+    status: 'Pending',
+    checkoutSessionId: 'cs_dead',
+    checkoutUrl: 'https://checkout.paymongo.com/cs_dead',
+    checkoutCreatedAt: nowMs - 60_000,
+  };
+  const fakeDb = {
+    async runTransaction(fn) {
+      return fn({
+        async get() { return { exists: true, data: () => ({ ...docState }) }; },
+        set(_ref, data) { Object.assign(docState, data); },
+      });
+    },
+  };
+
+  const first = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs, 'cs_dead');
+  assert.strictEqual(first.action, 'create');
+
+  // First caller's lease expires mid-flight; a second caller re-claims it.
+  const secondClaimMs = nowMs + 16_000;
+  const second = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, secondClaimMs, 'cs_dead');
+  assert.strictEqual(second.action, 'create');
+  assert.strictEqual(docState.checkoutCreatingAt, secondClaimMs);
+
+  // The first caller's failure path must not clear the second caller's lease.
+  assert.strictEqual(await releaseCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs), false);
+  assert.strictEqual(docState.checkoutCreatingAt, secondClaimMs);
+
+  assert.strictEqual(await releaseCheckoutCreationLease(fakeDb, { id: 'ord1' }, secondClaimMs), true);
+  assert.strictEqual(docState.checkoutCreatingAt, null);
+});
+
+test('verifyCheckoutPayment rejects a PAID order when the session does not belong to it', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const { verifyCheckoutPayment } = require('../lib/payments/verify_payment');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const orderData = {
+    orderId: 'LU-TEST-1',
+    paymentStatus: 'PAID',
+    checkoutSessionId: 'cs_real',
+    checkoutSessionIds: ['cs_real'],
+  };
+  const fakeDb = {
+    collection(name) {
+      assert.strictEqual(name, 'orders');
+      return {
+        doc: () => ({
+          async get() {
+            return { exists: true, data: () => ({ ...orderData }) };
+          },
+        }),
+      };
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const staffAuth = { uid: 'staff_anna', token: { role: 'staff' } };
+  try {
+    await assert.rejects(
+      verifyCheckoutPayment.run({
+        data: { orderDocId: 'ordpaid1', checkoutSessionId: 'cs_bogus' },
+        auth: staffAuth,
+        rawRequest: { headers: {} },
+      }),
+      /Checkout session does not match order/,
+      'a bogus session id must not confirm PAID just because the order is paid',
+    );
+    const ok = await verifyCheckoutPayment.run({
+      data: { orderDocId: 'ordpaid1', checkoutSessionId: 'cs_real' },
+      auth: staffAuth,
+      rawRequest: { headers: {} },
+    });
+    assert.deepStrictEqual(ok, { paid: true, paymentStatus: 'PAID' });
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('reconcilePaidCheckoutSession marks matching paid sessions PAID and rejects amount mismatches', async () => {
   const { reconcilePaidCheckoutSession } = require('../lib/payments/create_checkout');
   const calls = [];

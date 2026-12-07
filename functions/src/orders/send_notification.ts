@@ -797,8 +797,9 @@ export const reconcileOrderNotifications = onSchedule(
       return;
     }
     const { orders, payments } = await runOrderNotificationReconciliation(getFirestore());
-    if (orders.retried > 0) logger.info('Order notification reconciliation completed', orders);
-    if (payments.retried > 0) logger.info('Payment notification reconciliation completed', payments);
+    // Log every run, idle ones included: the scan's cost is otherwise invisible.
+    logger.info('Order notification reconciliation completed', orders);
+    logger.info('Payment notification reconciliation completed', payments);
   },
 );
 

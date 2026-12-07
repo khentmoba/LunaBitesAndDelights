@@ -2,9 +2,18 @@ import { FEEDBACK_CHIPS, FEEDBACK_MAX_CHARS, FEEDBACK_MIN_CHARS, type FeedbackCa
 import { callFn } from './firebase.ts';
 import { $ } from './dom.ts';
 
+function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function mountReceiptFeedback(container: HTMLElement, orderNumber: string): void {
   let selected: FeedbackCategory = 'idea';
   let sending = false;
+  // Reused across a retry of the unchanged note so the server dedupes instead
+  // of storing a duplicate when this client merely timed out first.
+  let idempotencyKey = newIdempotencyKey();
+  let idempotencyFingerprint = '';
 
   const chipsHtml = FEEDBACK_CHIPS.map(
     (chip) => `<button type="button" class="rc-chip${chip.id === selected ? ' is-active' : ''}" role="radio" aria-checked="${chip.id === selected ? 'true' : 'false'}" data-chip="${chip.id}"><span class="rc-chip__label">${chip.label}</span><span class="rc-chip__sub">${chip.sub}</span></button>`,
@@ -114,17 +123,29 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
 
     void (async () => {
       try {
+        const contact = contactEl.value.trim();
+        const fingerprint = JSON.stringify([selected, message, contact, '/kiosk/receipt', orderNumber]);
+        if (fingerprint !== idempotencyFingerprint) {
+          idempotencyFingerprint = fingerprint;
+          idempotencyKey = newIdempotencyKey();
+        }
+        // 45s: the server awaits Telegram delivery (retries up to ~31.5s worst
+        // case) after saving, so the default 15s could time out a saved note.
         await callFn('submitFeedback', {
           category: selected,
           message,
-          contact: contactEl.value.trim(),
+          contact,
           page: '/kiosk/receipt',
           orderNumber,
           viewport: `${window.innerWidth}x${window.innerHeight}`,
           website: hpEl.value,
-        });
+          idempotencyKey,
+        }, 45);
         formEl.hidden = true;
         doneEl.hidden = false;
+        // Rotate the key so a later, identical note is a new submission, not a deduped retry.
+        idempotencyFingerprint = '';
+        idempotencyKey = newIdempotencyKey();
       } catch (err: unknown) {
         const msg = (err as { message?: string })?.message || '';
         showErr(

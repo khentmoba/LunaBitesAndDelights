@@ -312,7 +312,10 @@ async function main() {
     }
   } else {
     // Run `site` in parallel with `functions` -> `rules` so `functions/lib` is
-    // never written concurrently by two jobs.
+    // never written concurrently by two jobs. `e2e` runs last, alone: its
+    // builds (functions + emulator app) share intermediates with the `site`
+    // build (`app/.astro` prerender output is wiped per build), so running it
+    // in a parallel lane corrupts both builds.
     const byName = new Map(jobs.map((j) => [j.job, j]));
     const lanes = [];
     const fnLaneJobs = ['functions', 'rules'].map((n) => byName.get(n)).filter(Boolean);
@@ -322,12 +325,14 @@ async function main() {
       })());
     }
     for (const j of jobs) {
-      if (j.job === 'functions' || j.job === 'rules') continue;
+      if (j.job === 'functions' || j.job === 'rules' || j.job === 'e2e') continue;
       lanes.push((async () => {
         resultsByJob.set(j.job, await runJob(j, runOpts));
       })());
     }
     await Promise.all(lanes);
+    const e2eJob = byName.get('e2e');
+    if (e2eJob) resultsByJob.set('e2e', await runJob(e2eJob, runOpts));
   }
 
   let failed = 0;

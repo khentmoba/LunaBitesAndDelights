@@ -2,35 +2,69 @@
 // alive, so memory alone already makes a revisit instant; the bounded
 // sessionStorage mirror also covers a reload, which is what a kitchen tablet
 // does when it wakes up.
+//
+// Entries carry a write timestamp and expire: a tab left open across midnight
+// (or reopened days later) must not paint yesterday's payload as today's/live
+// data while its refresh is still in flight. Cached paint is an optimisation
+// only — every screen refetches after painting.
 const MIRROR_PREFIX = 'luna.staff.cache.';
 /** Bigger than this and the payload stays in memory only: sessionStorage is ~5 MB. */
 const MIRROR_MAX_BYTES = 256 * 1024;
+/** Default paint-from-cache window. Screens with a longer safe window pass their own. */
+export const STAFF_CACHE_TTL_MS = 5 * 60 * 1000;
 
-const memory = new Map<string, unknown>();
+interface CacheEntry<T> {
+  __lunaCacheAt: number;
+  data: T;
+}
 
-function readMirror(key: string): unknown {
+const memory = new Map<string, CacheEntry<unknown>>();
+
+function isCacheEntry(value: unknown): value is CacheEntry<unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entry = value as Partial<CacheEntry<unknown>>;
+  return typeof entry.__lunaCacheAt === 'number' && Number.isFinite(entry.__lunaCacheAt) && 'data' in entry;
+}
+
+function readMirror(key: string): CacheEntry<unknown> | undefined {
   try {
     const raw = sessionStorage.getItem(MIRROR_PREFIX + key);
-    return raw === null ? undefined : (JSON.parse(raw) as unknown);
+    if (raw === null) return undefined;
+    const parsed = JSON.parse(raw) as unknown;
+    // Pre-TTL entries have no timestamp; treat them as expired rather than live.
+    return isCacheEntry(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** The last payload drawn for `key`, or null when this tab has not drawn one. */
-export function peekCache<T>(key: string): T | null {
-  if (memory.has(key)) return memory.get(key) as T;
-  const mirrored = readMirror(key);
-  if (mirrored === undefined) return null;
-  memory.set(key, mirrored);
-  return mirrored as T;
+function dropEntry(key: string): void {
+  memory.delete(key);
+  try {
+    sessionStorage.removeItem(MIRROR_PREFIX + key);
+  } catch {
+    // Nothing to drop.
+  }
+}
+
+/** The last payload drawn for `key` within `maxAgeMs`, or null when absent or stale. */
+export function peekCache<T>(key: string, maxAgeMs: number = STAFF_CACHE_TTL_MS): T | null {
+  const entry = memory.get(key) ?? readMirror(key);
+  if (!entry) return null;
+  if (Date.now() - entry.__lunaCacheAt > maxAgeMs) {
+    dropEntry(key);
+    return null;
+  }
+  memory.set(key, entry);
+  return entry.data as T;
 }
 
 /** Records the payload a screen just drew, so the next visit can paint it. */
 export function writeCache<T>(key: string, value: T): void {
-  memory.set(key, value);
+  const entry: CacheEntry<T> = { __lunaCacheAt: Date.now(), data: value };
+  memory.set(key, entry);
   try {
-    const raw = JSON.stringify(value);
+    const raw = JSON.stringify(entry);
     if (raw.length <= MIRROR_MAX_BYTES) sessionStorage.setItem(MIRROR_PREFIX + key, raw);
     else sessionStorage.removeItem(MIRROR_PREFIX + key);
   } catch {

@@ -39,7 +39,7 @@ const label = args.label ?? 'after';
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
 const outFile = resolve(args.file ?? join(outDir, `staff-nav-${label}.json`));
-const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const chromePath = args.chrome ?? process.env.CHROME_PATH ?? (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
 const repeats = Number(args.repeats ?? 3);
 const cpuRate = Number(args.cpu ?? 1);
 const NET = {
@@ -144,6 +144,8 @@ const chrome = spawn(
   chromePath,
   [
     '--headless=new',
+    '--no-sandbox',
+    '--disable-dev-shm-usage',
     '--mute-audio',
     '--no-first-run',
     '--no-default-browser-check',

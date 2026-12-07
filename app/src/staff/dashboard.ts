@@ -34,7 +34,10 @@ type DashboardPayload = {
   orders: Tile[];
 };
 
-const DASHBOARD_CACHE_KEY = 'dashboard';
+// Date-scoped so yesterday's payload never paints as today's after midnight.
+function dashboardCacheKey(): string {
+  return `dashboard:${phtDateLabel(new Date())}`;
+}
 
 export function tileFrom(o: Record<string, unknown>): Tile {
   const ts = new Date(String(o.timestamp ?? ''));
@@ -64,7 +67,7 @@ export function orderTile(o: Tile): string {
   return `<article class="otile" style="--c:${color}">
   <span class="otile__icon">${icon(ico)}</span>
   <div class="otile__main">
-    <div class="otile__head"><span class="otile__num">${esc(o.orderNumber)}</span><span class="otile__type">${esc(type)}</span></div>
+    <div class="otile__head"><span class="otile__num">${esc(o.orderNumber)}</span><span class="otile__type">${esc(type)}</span>${o.status === 'Cancelled' ? '<span class="otile__status">Cancelled</span>' : ''}</div>
     <p class="otile__meta">${esc(o.customerName)}  ·  ${esc(o.time)}</p>
   </div>
   <span class="otile__total">₱${o.total}</span>
@@ -153,7 +156,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
         error = ordersRes.message;
       }
       if (hasFreshData) {
-        writeCache(DASHBOARD_CACHE_KEY, { stats, orders });
+        writeCache(dashboardCacheKey(), { stats, orders });
         hasCachedData = true;
       }
     }
@@ -306,7 +309,7 @@ ${
     });
   };
   addEventListener('resize', onResize);
-  const cached = peekCache<DashboardPayload>(DASHBOARD_CACHE_KEY);
+  const cached = peekCache<DashboardPayload>(dashboardCacheKey());
   if (cached) {
     stats = cached.stats;
     orders = cached.orders;

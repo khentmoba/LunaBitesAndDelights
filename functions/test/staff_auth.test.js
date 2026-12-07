@@ -251,8 +251,9 @@ describe('staff auth: scrypt PIN and password verification', () => {
       const released = store.get(userBudgetEntry[0]);
       assert.equal(released?.count, 3, 'successful login refunds its own slot and leaves prior failures');
 
-      // The remaining 17 slots must exhaust the per-account budget.
-      for (let i = 1; i <= 17; i++) {
+      // The remaining 97 slots must exhaust the per-account budget (100/15min
+      // across IPs; the per-IP+user 5-fail lockout is avoided by rotating IPs).
+      for (let i = 1; i <= 97; i++) {
         const res = await verifyStaff.run({
           data: { username: 'admin', password: `wrong-${i}` },
           rawRequest: { headers: { 'x-forwarded-for': `203.0.113.${i}` } },

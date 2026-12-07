@@ -2619,8 +2619,23 @@ test('screen caches read back from memory and from the sessionStorage mirror', a
 
     // A reload: memory is gone, the mirror carries the last payload.
     clearStaffCaches();
-    dom.window.sessionStorage.setItem('luna.staff.cache.mirror', JSON.stringify({ notes: [] }));
+    dom.window.sessionStorage.setItem(
+      'luna.staff.cache.mirror',
+      JSON.stringify({ __lunaCacheAt: Date.now(), data: { notes: [] } }),
+    );
     assert.deepEqual(peekCache('mirror'), { notes: [] });
+
+    // A stale mirror entry (e.g. a tab reopened long after it was drawn) must
+    // not paint as live data, and pre-TTL raw entries are treated as expired.
+    clearStaffCaches();
+    dom.window.sessionStorage.setItem(
+      'luna.staff.cache.stale',
+      JSON.stringify({ __lunaCacheAt: Date.now() - 60 * 60 * 1000, data: { notes: ['old'] } }),
+    );
+    assert.equal(peekCache('stale'), null, 'entries older than the TTL are dropped, not painted');
+    assert.equal(dom.window.sessionStorage.getItem('luna.staff.cache.stale'), null);
+    dom.window.sessionStorage.setItem('luna.staff.cache.legacy', JSON.stringify({ notes: [] }));
+    assert.equal(peekCache('legacy'), null, 'timestamp-less legacy entries are expired');
 
     clearStaffCaches();
     assert.equal(peekCache('mirror'), null);
@@ -2629,6 +2644,167 @@ test('screen caches read back from memory and from the sessionStorage mirror', a
     globalThis.sessionStorage = prevSessionStorage;
     dom.window.close();
   }
+});
+
+test('mountMenuManager: a load gone stale via mutation clears refreshing and does not apply its payload', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  const prevAdd = globalThis.addEventListener;
+  const prevRem = globalThis.removeEventListener;
+  const prevFetch = globalThis.fetch;
+  const prevAbortController = globalThis.AbortController;
+  const prevSessionStorage = globalThis.sessionStorage;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  // jsdom elements reject Node-realm AbortSignals in addEventListener options.
+  globalThis.AbortController = dom.window.AbortController;
+
+  // Each menu-config fetch stays pending until the test resolves it, so the
+  // mount load can be made stale by a mutation completing underneath it.
+  const pendingFetches = [];
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      pendingFetches.push(() =>
+        resolve({ status: 200, ok: true, json: async () => ({ fields: {} }) }),
+      );
+    });
+
+  globalThis.__mmStubs = {
+    callFn: async (name) => {
+      if (name === 'updateMenuOverride') {
+        return { success: true, items: { e6: { outOfStock: true } }, customItems: {} };
+      }
+      return { success: true };
+    },
+  };
+
+  const nonce = `mm=${Date.now()}-${Math.random()}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inGraph =
+        parent.includes('app/src/staff/menu-manager.ts') ||
+        parent.includes('app/src/staff/nav.ts') ||
+        parent.includes('app/src/staff/call.ts');
+      if (inGraph && specifier === '../kiosk/firebase.ts') return { url: 'stub://mm-firebase', shortCircuit: true };
+      if (inGraph && specifier === '../kiosk/snackbar.ts') return { url: 'stub://mm-snack', shortCircuit: true };
+      if (
+        (parent.includes('app/src/staff/call.ts') ||
+          parent.includes('app/src/staff/nav.ts') ||
+          parent.includes('app/src/staff/menu-manager.ts')) &&
+        specifier === './session.ts'
+      ) {
+        return { url: 'stub://mm-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://mm-firebase') {
+        return { format: 'module', source: 'export const callFn = (...a) => globalThis.__mmStubs.callFn(...a);', shortCircuit: true };
+      }
+      if (url === 'stub://mm-snack') {
+        return { format: 'module', source: 'export const snack = () => {};', shortCircuit: true };
+      }
+      if (url === 'stub://mm-session') {
+        return {
+          format: 'module',
+          source:
+            'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {}; export const cachedStaff = () => null;',
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  const tick = () => new Promise((r) => setTimeout(r, 20));
+  try {
+    clearStaffCaches();
+    const { mountMenuManager } = await import(`../../app/src/staff/menu-manager.ts?${nonce}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountMenuManager(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+
+    const refresh = () => root.querySelector('[data-act="refresh"]');
+    const toggleE6 = () => root.querySelector('[data-toggle-stock="e6"]');
+    assert.ok(refresh()?.disabled, 'refresh is disabled while the mount load is in flight');
+    assert.equal(toggleE6()?.getAttribute('aria-checked'), 'true', 'e6 starts in stock');
+
+    // Toggle e6 out of stock while the mount fetch is still pending: the
+    // mutation bumps the fetch sequence, making the in-flight load stale.
+    toggleE6()?.click();
+    await tick();
+    assert.equal(toggleE6()?.getAttribute('aria-checked'), 'false', 'mutation result is applied');
+
+    // The stale mount load now resolves with an empty (in-stock) payload. It
+    // must neither overwrite the mutation nor strand the refresh button.
+    assert.equal(pendingFetches.length, 1);
+    pendingFetches[0]();
+    await tick();
+    assert.equal(refresh()?.disabled, false, 'stale load releases the refresh button');
+    assert.equal(toggleE6()?.getAttribute('aria-checked'), 'false', 'stale payload was not applied');
+
+    // A fresh refresh is a newer load and still wins when it resolves.
+    refresh()?.click();
+    await tick();
+    assert.equal(pendingFetches.length, 2);
+    pendingFetches[1]();
+    await tick();
+    assert.equal(refresh()?.disabled, false);
+    assert.equal(toggleE6()?.getAttribute('aria-checked'), 'true', 'newer load payload is applied');
+
+    dispose();
+  } finally {
+    hooks.deregister();
+    clearStaffCaches();
+    globalThis.fetch = prevFetch;
+    globalThis.AbortController = prevAbortController;
+    globalThis.sessionStorage = prevSessionStorage;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRem;
+    dom.window.close();
+  }
+});
+
+test('dashboard order tiles badge Cancelled orders instead of presenting them as live', async () => {
+  const { orderTile, tileFrom } = await import(`../../app/src/staff/dashboard.ts?tile=${Date.now()}-${Math.random()}`);
+  const cancelled = orderTile(tileFrom({
+    orderNumber: 'LU-1',
+    customerName: 'Ana',
+    type: 'Delivery',
+    total: 120,
+    timestamp: '2026-12-06T04:00:00Z',
+    status: 'Cancelled',
+  }));
+  assert.match(cancelled, /otile__status">Cancelled</, 'a cancelled order is visibly badged');
+
+  const live = orderTile(tileFrom({
+    orderNumber: 'LU-2',
+    customerName: 'Ana',
+    type: 'Delivery',
+    total: 120,
+    timestamp: '2026-12-06T04:00:00Z',
+    status: 'Preparing',
+  }));
+  assert.doesNotMatch(live, /otile__status/, 'live orders carry no status badge');
 });
 
 test('the mirrored staff role boots the workspace but never invents one', async () => {

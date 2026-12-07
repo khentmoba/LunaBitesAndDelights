@@ -281,6 +281,10 @@ function renderItemCard(
 export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null): () => void {
   let disposed = false;
   let fetchSeq = 0;
+  // Counts loads only (mutations bump fetchSeq but are not loads), so a load
+  // gone stale via a mutation can tell it is still the latest load and must
+  // clear its own loading/refreshing flags instead of stranding them.
+  let loadSeq = 0;
   let loading = false;
   let error: string | null = null;
   let mode: MenuFilterMode = 'all';
@@ -507,26 +511,35 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   async function loadOverrides() {
     if (!getStaff()) return;
     const seq = ++fetchSeq;
+    const myLoad = ++loadSeq;
+    // A mutation bumps fetchSeq to invalidate this load's payload; if no newer
+    // load superseded us, we still own the flags and must release them.
+    const finishStaleLoad = () => {
+      if (disposed || myLoad !== loadSeq) return;
+      loading = false;
+      refreshing = false;
+      render();
+    };
     if (!hasCachedMenu) loading = true;
     refreshing = true;
     error = null;
     renderControls();
     try {
       const loaded = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
-      if (disposed || seq !== fetchSeq) return;
+      if (disposed || seq !== fetchSeq) return finishStaleLoad();
       overrides = loaded.items;
       customItems = loaded.customItems;
       rebuildCatalog();
       writeCache('menu-config', { items: overrides, customItems });
       hasCachedMenu = true;
     } catch (e) {
-      if (disposed || seq !== fetchSeq) return;
+      if (disposed || seq !== fetchSeq) return finishStaleLoad();
       error = classifyStaffError(e, {
         prefix: 'Could not load menu overrides',
         offline: 'Could not load live menu settings. Tap refresh to retry.',
       }).message;
     }
-    if (disposed || seq !== fetchSeq) return;
+    if (disposed || seq !== fetchSeq) return finishStaleLoad();
     loading = false;
     refreshing = false;
     render();

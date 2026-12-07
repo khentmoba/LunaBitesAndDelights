@@ -37,7 +37,13 @@ const GLOBAL_PIN_ATTEMPT_MAX = 120;
 const GLOBAL_PIN_WINDOW_MS = 15 * 60 * 1000;
 const PASSWORD_IP_RATE_MAX = 30;
 const PASSWORD_IP_WINDOW_MS = 15 * 60 * 1000;
-const PASSWORD_USER_FAIL_MAX = 20;
+// Per-account failure budget across all IPs. At 20, anyone could lock a known
+// username (e.g. `admin`) out of password sign-in with a handful of requests;
+// the per-IP+user lockout (5 fails, checkRateLimit) and per-IP window (30/15min)
+// already bound single-source guessing, so this global ceiling sits far above
+// them — mirroring the PIN attempt-ceiling rationale above — while still
+// bounding distributed guessing against one account.
+const PASSWORD_USER_FAIL_MAX = 100;
 const PASSWORD_USER_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const PIN_UPDATE_RATE_MAX = 10;
 const PIN_UPDATE_WINDOW_MS = 15 * 60 * 1000;

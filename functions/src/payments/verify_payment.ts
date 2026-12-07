@@ -57,11 +57,11 @@ export const verifyCheckoutPayment = onCall(
       orderId: d.orderId,
       idempotencyKey: d.idempotencyKey,
     });
-    if (orderData.paymentStatus === 'PAID') {
-      return { paid: true, paymentStatus: 'PAID' };
-    }
     if (!hasMatchingCheckoutSession(orderData, sessionId)) {
       throw new HttpsError('permission-denied', 'Checkout session does not match order');
+    }
+    if (orderData.paymentStatus === 'PAID') {
+      return { paid: true, paymentStatus: 'PAID' };
     }
 
     const auth = paymongoAuthHeader(true);

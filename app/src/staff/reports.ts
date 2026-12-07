@@ -1,5 +1,6 @@
 // The two report pages, today's analytics and lifetime sales, in one shared
 // report layout.
+import { phtDateLabel } from '../kiosk/order.ts';
 import type { IconName } from '../kiosk/icons.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { peekCache, writeCache } from './cache.ts';
@@ -159,7 +160,8 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
   return mountReport(root, getStaff, {
     tab: 'today',
     title: 'SALES DASHBOARD',
-    key: () => 'analytics',
+    // Date-scoped so yesterday's analytics never paint as today's after midnight.
+    key: () => `analytics:${phtDateLabel(new Date())}`,
     refreshTip: 'Refresh Metrics',
     fetch: () => staffCall<Data>('getSalesAnalytics', {}, {
       prefix: 'Could not load analytics',

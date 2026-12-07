@@ -9,6 +9,9 @@ const {
   isMissingIndexError,
   fetchFeedbackNotesList,
   deliverFeedbackTelegram,
+  parseFeedbackIdempotencyKey,
+  feedbackIdempotencyDocId,
+  feedbackPayloadFingerprint,
   FEEDBACK_MAX_LIST_LIMIT,
 } = require('../lib/feedback/notes');
 
@@ -55,6 +58,97 @@ test('validateFeedbackInput rejects invalid categories and too-short messages', 
     () => validateFeedbackInput({ category: 'idea', message: 'x'.repeat(501) }),
     /too long/,
   );
+});
+
+test('feedback idempotency keys parse strictly, derive stable doc ids, and bind to the payload', () => {
+  assert.equal(parseFeedbackIdempotencyKey(' 550e8400-e29b-41d4-a716-446655440000 '), '550e8400-e29b-41d4-a716-446655440000');
+  assert.equal(parseFeedbackIdempotencyKey('short'), null);
+  assert.equal(parseFeedbackIdempotencyKey('has spaces in it'), null);
+  assert.equal(parseFeedbackIdempotencyKey(12345), null);
+  assert.equal(parseFeedbackIdempotencyKey(undefined), null);
+
+  const docId = feedbackIdempotencyDocId('550e8400-e29b-41d4-a716-446655440000');
+  assert.match(docId, /^[0-9a-f]{64}$/);
+  assert.equal(docId, feedbackIdempotencyDocId('550e8400-e29b-41d4-a716-446655440000'));
+  assert.notEqual(docId, feedbackIdempotencyDocId('550e8400-e29b-41d4-a716-446655440001'));
+
+  const payload = { category: 'idea', message: 'More parking please', contact: '', page: '/', orderNumber: '', viewport: '390x844' };
+  assert.equal(feedbackPayloadFingerprint(payload), feedbackPayloadFingerprint({ ...payload }));
+  assert.notEqual(feedbackPayloadFingerprint(payload), feedbackPayloadFingerprint({ ...payload, message: 'Different note' }));
+});
+
+test('submitFeedback dedupes a retried note by idempotency key and rejects key reuse with different content', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const { submitFeedback } = require('../lib/feedback/notes');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const store = new Map();
+  const docRef = (col, id) => ({
+    id,
+    async get() {
+      const data = store.get(`${col}/${id}`);
+      return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+    },
+    async create(data) {
+      const key = `${col}/${id}`;
+      if (store.has(key)) {
+        const err = new Error('ALREADY_EXISTS');
+        err.code = 6;
+        throw err;
+      }
+      store.set(key, { ...data });
+    },
+    async update(data) {
+      const key = `${col}/${id}`;
+      store.set(key, { ...(store.get(key) || {}), ...data });
+    },
+  });
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => docRef(name, id ?? `rand-${store.size}`) };
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const staffAuth = { uid: 'staff_anna', token: { role: 'staff' } };
+  const payload = {
+    category: 'bug',
+    message: 'Checkout button lagged',
+    contact: 'Ana',
+    page: '/kiosk/checkout',
+    orderNumber: '',
+    viewport: '390x844',
+    website: '',
+    idempotencyKey: 'test-retry-key-0001',
+  };
+  try {
+    const first = await submitFeedback.run({ data: payload, auth: staffAuth, rawRequest: { headers: {} } });
+    assert.equal(first.success, true);
+    assert.equal(first.duplicate, undefined);
+    assert.equal(store.size, 1);
+
+    // A retry moments later (even with a resized viewport) returns the same
+    // note instead of writing a second one.
+    const retry = await submitFeedback.run({
+      data: { ...payload, viewport: '844x390' },
+      auth: staffAuth,
+      rawRequest: { headers: {} },
+    });
+    assert.equal(retry.success, true);
+    assert.equal(retry.duplicate, true);
+    assert.equal(retry.id, first.id);
+    assert.equal(store.size, 1, 'retry must not write a second note');
+
+    await assert.rejects(
+      submitFeedback.run({
+        data: { ...payload, message: 'A different note entirely' },
+        auth: staffAuth,
+        rawRequest: { headers: {} },
+      }),
+      /Idempotency key was already used for a different note/,
+    );
+    assert.equal(store.size, 1);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
 });
 
 test('formatFeedbackTelegramMessage formats plain text safely with optional metadata', () => {

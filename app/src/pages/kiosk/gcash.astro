@@ -163,6 +163,7 @@ async function start(p: PendingPayment) {
   show('loading');
   $<HTMLButtonElement>('[data-retry]').disabled = true;
   try {
+    // 30s: creation can re-check a stored session (10s) then POST (10s) sequentially.
     const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean }>('createCheckoutSession', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
@@ -170,7 +171,7 @@ async function start(p: PendingPayment) {
       items: p.items,
       customerName: p.customerName,
       customerPhone: p.customerPhone,
-    });
+    }, 30);
     if (data.alreadyPaid === true) {
       cart.clear();
       save(DRAFT, null);
@@ -204,7 +205,7 @@ async function verify(p: PendingPayment) {
   setVerifying(true);
   setVerifyError(null);
   try {
-    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', { orderDocId: p.orderDocId, orderId: p.orderId, checkoutSessionId: sessionId });
+    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', { orderDocId: p.orderDocId, orderId: p.orderId, checkoutSessionId: sessionId }, 30);
     if (res.paid === true) {
       cart.clear();
       save(DRAFT, null);

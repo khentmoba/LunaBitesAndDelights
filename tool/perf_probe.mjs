@@ -28,7 +28,7 @@ const args = Object.fromEntries(
 );
 const label = args.label ?? 'probe';
 const outFile = args.out ?? join(root, 'docs', 'evidence', `perf-${label}.json`);
-const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const chromePath = args.chrome ?? process.env.CHROME_PATH ?? (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
 const siteDir = args.site ?? join(root, 'build', 'app');
 const firebasePath = args.firebase ?? join(root, 'firebase.json');
 const evidenceDir = join(root, 'docs', 'evidence');
@@ -325,7 +325,7 @@ try {
   chrome = spawn(chromePath, [
     '--headless=new', '--disable-gpu', '--mute-audio', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking',
-    '--disable-component-update', '--disable-sync', '--no-sandbox',
+    '--disable-component-update', '--disable-sync', '--no-sandbox', '--disable-dev-shm-usage',
     `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`,
     'about:blank',
   ], { stdio: 'ignore' });

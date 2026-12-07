@@ -28,7 +28,7 @@ const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence'));
 mkdirSync(outDir, { recursive: true });
-const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const chromePath = args.chrome ?? process.env.CHROME_PATH ?? (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) throw new Error('Run inside emulators:exec with a demo- project');
 
@@ -48,7 +48,7 @@ const RUNS = [
 
 const profileDir = mkdtempSync(join(tmpdir(), 'luna-e2e-'));
 const debugPort = 9300 + Math.floor(Math.random() * 500);
-const chrome = spawn(chromePath, ['--headless=new', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+const chrome = spawn(chromePath, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
   '--hide-scrollbars', '--force-color-profile=srgb', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, 'about:blank'], { stdio: 'ignore' });
 const results = [];
 try {

@@ -53,6 +53,20 @@ test('serializeOrderStatus returns only non-PII status fields and normalizes unk
   assert.equal(fallback.updatedAtMs, 1234);
 });
 
+test('serializeOrderStatus parses ISO-string paidAt (PayMongo settlement shape)', () => {
+  const paidAt = new Date('2026-12-06T12:05:00.000Z');
+  const out = serializeOrderStatus({
+    status: 'Pending',
+    paymentStatus: 'PAID',
+    timestamp: { toMillis: () => 1_700_000_000_000 },
+    paidAt: paidAt.toISOString(),
+  });
+  assert.equal(out.updatedAtMs, paidAt.getTime());
+
+  const invalid = serializeOrderStatus({ status: 'Pending', paidAt: 'not-a-date', timestamp: 1234 });
+  assert.equal(invalid.updatedAtMs, 1234, 'unparseable strings fall back to other timestamps');
+});
+
 test('buildKdsMirrorWrite never copies statusToken into the staff kds_orders mirror', () => {
   const mirror = buildKdsMirrorWrite('doc123', {
     orderId: 'LU-261206-120000-ABC',
