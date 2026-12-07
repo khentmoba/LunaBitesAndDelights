@@ -2,13 +2,14 @@
 // same working directories and order, so a local pass means the same checks
 // CI runs. Reads the workflow itself, so the two cannot drift.
 //
-//   npm run ci                         # every job (quiet on pass; writes .ci-local.txt)
+//   npm run ci                         # every job (parallel lanes; writes .ci-local.txt)
+//   npm run ci -- --fast               # skip network-bound outdated/audit steps (no .ci-local.txt)
 //   npm run ci -- --verbose            # stream full stdout/stderr of every step
 //   npm run ci -- --job=site,functions # some jobs (does not overwrite .ci-local.txt)
 //   npm run ci -- --no-evidence        # skip writing .ci-local.txt
 //   npm run ci -- --no-install         # force-skip `npm ci` steps
 //   npm run ci -- --install            # force-run `npm ci` steps even if node_modules is current
-//   npm run ci -- --setup-only         # ensure node_modules installed in ., app, functions
+//   npm run ci -- --setup-only         # ensure node_modules installed in ., app, functions (in parallel)
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -44,15 +45,20 @@ export function ciSummary({ failed, skipped, total }) {
 
 const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** True for slow network-bound steps skipped during `npm run ci -- --fast`. */
+export function isFastSkippedStep(step) {
+  return /^\s*npm\s+(?:outdated|audit)\b/.test(step.run ?? '');
+}
+
 function ensureRootDeps() {
   if (existsSync(join(root, 'node_modules', 'yaml'))) return;
   console.log('▶ Bootstrapping root node_modules (npm ci)...');
-  execFileSync(bash, ['-c', 'npm ci --no-audit --no-fund'], { cwd: root, stdio: 'inherit' });
+  execFileSync(bash, ['-c', 'npm ci --prefer-offline --no-audit --no-fund'], { cwd: root, stdio: 'inherit' });
 }
 
 const KNOWN_FLAGS = new Set([
   '--verbose', '-v', '--setup-only', '--no-install', '--install', '--strict',
-  '--no-evidence', '--write-evidence', '--help', '-h', '--job',
+  '--fast', '--serial', '--no-evidence', '--write-evidence', '--help', '-h', '--job',
 ]);
 const KNOWN_PREFIXES = ['--job=', '--timeout-ms='];
 
@@ -181,21 +187,88 @@ function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP
   });
 }
 
+async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, installLocks }) {
+  const jobLines = ['', `## ${j.job}`];
+  let failed = 0;
+  let skipped = 0;
+  let skippedNonInstall = 0;
+
+  for (const s of j.steps) {
+    const isNpmCi = /^npm ci\b/.test(s.run.trim());
+    if (isNpmCi) {
+      if (noInstall || (!forceInstall && isDepsCurrent(s.cwd))) {
+        const reason = noInstall ? '--no-install' : 'up-to-date';
+        jobLines.push(`SKIP  ${s.name} (${s.cwd}) ${reason}`);
+        skipped++;
+        continue;
+      }
+      if (installLocks.has(s.cwd)) {
+        // Another parallel lane is already running `npm ci` in this directory;
+        // wait for it to finish instead of mutating node_modules concurrently.
+        await installLocks.get(s.cwd);
+        jobLines.push(`SKIP  ${s.name} (${s.cwd}) installed by parallel lane`);
+        skipped++;
+        continue;
+      }
+    }
+    if (fast && isFastSkippedStep(s)) {
+      jobLines.push(`SKIP  ${s.name} (${s.cwd}) --fast`);
+      console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) --fast`);
+      skipped++;
+      skippedNonInstall++;
+      continue;
+    }
+    const needsContext = unresolvedEnv(s.env);
+    if (needsContext.length) {
+      // Running this step locally with empty env would pass vacuously and give
+      // false assurance that the real PR gate was checked.
+      jobLines.push(`SKIP  ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`);
+      console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`);
+      skipped++;
+      skippedNonInstall++;
+      continue;
+    }
+    if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
+    const t0 = Date.now();
+    const stepPromise = runStep(s.run, s.cwd, s.env, { verbose, timeoutMs });
+    if (isNpmCi) installLocks.set(s.cwd, stepPromise);
+    const { code, tail } = await stepPromise;
+    const secs = ((Date.now() - t0) / 1000).toFixed(0);
+    const status = code === 0 ? 'PASS' : 'FAIL';
+    jobLines.push(`${status}  ${s.name} (${s.cwd}) exit=${code} ${secs}s`);
+    console.log(`${status}  ${j.job} › ${s.name} (${s.cwd}) ${secs}s`);
+    if (code !== 0) {
+      failed++;
+      const snippet = tail.slice(-25);
+      jobLines.push(...snippet.map((l) => `      ${l}`));
+      if (!verbose && tail.length) {
+        console.error(tail.map((l) => `  | ${l}`).join('\n'));
+      }
+    }
+  }
+  return { job: j.job, lines: jobLines, failed, skipped, skippedNonInstall };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const verbose = args.includes('--verbose') || args.includes('-v');
   if (args.includes('--setup-only')) {
-    for (const dir of ['.', 'app', 'functions']) {
-      if (isDepsCurrent(dir)) {
-        console.log(`SKIP  npm ci (${dir}) -- up to date`);
-      } else {
-        console.log(`▶ npm ci (${dir})`);
-        const { code, tail } = await runStep('npm ci --no-audit --no-fund', dir, {}, { verbose });
-        if (code !== 0) {
-          if (!verbose && tail.length) console.error(tail.join('\n'));
-          process.exit(code);
+    const dirs = ['.', 'app', 'functions'];
+    const results = await Promise.all(
+      dirs.map(async (dir) => {
+        if (isDepsCurrent(dir)) {
+          console.log(`SKIP  npm ci (${dir}) -- up to date`);
+          return { dir, code: 0, tail: [] };
         }
-      }
+        console.log(`▶ npm ci (${dir})`);
+        const res = await runStep('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
+        return { dir, ...res };
+      }),
+    );
+    const bad = results.find((r) => r.code !== 0);
+    if (bad) {
+      if (!verbose && bad.tail.length) console.error(bad.tail.join('\n'));
+      process.exit(bad.code);
     }
     process.exit(0);
   }
@@ -203,13 +276,15 @@ async function main() {
   const only = parseCliArgs(args).job?.split(',');
   const noInstall = args.includes('--no-install');
   const forceInstall = args.includes('--install');
+  const fast = args.includes('--fast');
+  const serial = args.includes('--serial') || verbose;
   const strict = args.includes('--strict');
   const timeoutArg = args.find((a) => a.startsWith('--timeout-ms='))?.slice(13);
   const rawTimeout = timeoutArg ?? process.env.CI_STEP_TIMEOUT_MS;
   const parsedTimeout = rawTimeout === undefined ? DEFAULT_STEP_TIMEOUT_MS : Number(rawTimeout);
   // `--timeout-ms=0` means no timeout; only a non-finite value falls back.
   const timeoutMs = Number.isFinite(parsedTimeout) ? parsedTimeout : DEFAULT_STEP_TIMEOUT_MS;
-  const noEvidence = args.includes('--no-evidence') || Boolean(only);
+  const noEvidence = args.includes('--no-evidence') || Boolean(only) || fast;
   const writeEvidence = args.includes('--write-evidence') || !noEvidence;
 
   const jobs = loadSteps().filter((j) => !only || only.includes(j.job));
@@ -228,45 +303,42 @@ async function main() {
     if (want && !process.version.startsWith(`v${want}.`)) lines.push(`note: ${j.job} runs on node ${want} in CI`);
   }
 
+  const runOpts = { noInstall, forceInstall, fast, verbose, timeoutMs, installLocks: new Map() };
+  const resultsByJob = new Map();
+
+  if (serial || jobs.length <= 1) {
+    for (const j of jobs) {
+      resultsByJob.set(j.job, await runJob(j, runOpts));
+    }
+  } else {
+    // Run `site` in parallel with `functions` -> `rules` so `functions/lib` is
+    // never written concurrently by two jobs.
+    const byName = new Map(jobs.map((j) => [j.job, j]));
+    const lanes = [];
+    const fnLaneJobs = ['functions', 'rules'].map((n) => byName.get(n)).filter(Boolean);
+    if (fnLaneJobs.length) {
+      lanes.push((async () => {
+        for (const j of fnLaneJobs) resultsByJob.set(j.job, await runJob(j, runOpts));
+      })());
+    }
+    for (const j of jobs) {
+      if (j.job === 'functions' || j.job === 'rules') continue;
+      lanes.push((async () => {
+        resultsByJob.set(j.job, await runJob(j, runOpts));
+      })());
+    }
+    await Promise.all(lanes);
+  }
+
   let failed = 0;
   let skipped = 0;
   let skippedNonInstall = 0;
   for (const j of jobs) {
-    lines.push('', `## ${j.job}`);
-    for (const s of j.steps) {
-      const isNpmCi = /^npm ci\b/.test(s.run.trim());
-      if (isNpmCi && (noInstall || (!forceInstall && isDepsCurrent(s.cwd)))) {
-        const reason = noInstall ? '--no-install' : 'up-to-date';
-        lines.push(`SKIP  ${s.name} (${s.cwd}) ${reason}`);
-        skipped++;
-        continue;
-      }
-      const needsContext = unresolvedEnv(s.env);
-      if (needsContext.length) {
-        // Running this step locally with empty env would pass vacuously and give
-        // false assurance that the real PR gate was checked.
-        lines.push(`SKIP  ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`);
-        console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`);
-        skipped++;
-        skippedNonInstall++;
-        continue;
-      }
-      if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
-      const t0 = Date.now();
-      const { code, tail } = await runStep(s.run, s.cwd, s.env, { verbose, timeoutMs });
-      const secs = ((Date.now() - t0) / 1000).toFixed(0);
-      const status = code === 0 ? 'PASS' : 'FAIL';
-      lines.push(`${status}  ${s.name} (${s.cwd}) exit=${code} ${secs}s`);
-      console.log(`${status}  ${j.job} › ${s.name} (${s.cwd}) ${secs}s`);
-      if (code !== 0) {
-        failed++;
-        const snippet = tail.slice(-25);
-        lines.push(...snippet.map((l) => `      ${l}`));
-        if (!verbose && tail.length) {
-          console.error(tail.map((l) => `  | ${l}`).join('\n'));
-        }
-      }
-    }
+    const r = resultsByJob.get(j.job);
+    lines.push(...r.lines);
+    failed += r.failed;
+    skipped += r.skipped;
+    skippedNonInstall += r.skippedNonInstall;
   }
   const total = jobs.reduce((n, j) => n + j.steps.length, 0);
   lines.push('', ciSummary({ failed, skipped, total }));

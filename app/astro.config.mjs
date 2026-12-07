@@ -71,7 +71,7 @@ function modulepreloadStaticImports() {
 // Static output only: Firebase Hosting serves build/app as files.
 export default defineConfig({
   site: 'https://lunabitesanddelights.web.app',
-  outDir: '../build/app',
+  outDir: process.env.LUNA_APP_OUT_DIR || '../build/app',
   output: 'static',
   compressHTML: true,
   build: { format: 'directory', inlineStylesheets: 'always' },
