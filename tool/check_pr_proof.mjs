@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const ATTRIBUTION_RE =
-  /(?:Co-authored-by:|\b(?:Generated with Claude|Claude Opus|Claude Sonnet|Gemini \d|Hy4 Flash|DeepSeek-V\d|gpt-\d\.\d-codex)\b)/i;
+  /(?:Co-authored-by:|\b(?:Generated with \[?Claude(?:\s+Code)?\]?|Claude Opus|Claude Sonnet|Gemini \d|Hy4 Flash|DeepSeek-V\d|gpt-\d\.\d-codex)\b)/i;
 
 export function checkPrProof({ body = '', files = [] } = {}) {
   const isUiFile = (file) =>
@@ -23,7 +23,7 @@ export function checkPrProof({ body = '', files = [] } = {}) {
   // or the proof gate itself, so they require backend-grade evidence too.
   const isBackend = files.some(
     (file) =>
-      /^(functions\/src\/|functions\/package(?:-lock)?\.json$|firestore\.rules$|storage\.rules$|firebase\.json$|firestore\.indexes\.json$|tool\/|app\/astro\.config\.mjs$|app\/package(?:-lock)?\.json$|package(?:-lock)?\.json$|\.github\/workflows\/)/.test(
+      /^(functions\/src\/|functions\/test\/|test\/|functions\/package(?:-lock)?\.json$|firestore\.rules$|storage\.rules$|firebase\.json$|firestore\.indexes\.json$|tool\/|app\/astro\.config\.mjs$|app\/package(?:-lock)?\.json$|package(?:-lock)?\.json$|\.github\/workflows\/)/.test(
         file,
       ) ||
       (/^app\/src\//.test(file) && !isUiFile(file)),
@@ -45,16 +45,24 @@ export function checkPrProof({ body = '', files = [] } = {}) {
 
 export function collectLocalChangedFiles({ base = 'origin/main', cwd = process.cwd() } = {}) {
   const files = new Set();
-  const runGit = (gitArgs) => {
+  const runGit = (gitArgs, { required = false } = {}) => {
     try {
       const out = execFileSync('git', gitArgs, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       for (const line of out.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (trimmed) files.add(trimmed);
       }
-    } catch {}
+    } catch (err) {
+      // A bad base ref must fail the gate, not silently produce an empty file
+      // list and a green "Proof OK" over nothing.
+      if (required) {
+        throw new Error(
+          `Could not diff against base "${base}". Fetch it (git fetch origin) or pass --base. (${String(err?.message || err).split('\n')[0]})`,
+        );
+      }
+    }
   };
-  runGit(['diff', '--name-only', `${base}...HEAD`]);
+  runGit(['diff', '--name-only', `${base}...HEAD`], { required: true });
   runGit(['diff', '--name-only']);
   runGit(['diff', '--cached', '--name-only']);
   runGit(['ls-files', '--others', '--exclude-standard']);
@@ -82,11 +90,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { bodyFile, base } = parseCliArgs(process.argv.slice(2));
   const body = bodyFile ? readFileSync(bodyFile, 'utf8') : (process.env.PR_BODY ?? '');
   const hasChangedFilesEnv = typeof process.env.CHANGED_FILES === 'string';
-  const files = hasChangedFilesEnv
-    ? process.env.CHANGED_FILES.split('\n')
-        .map((file) => file.trim())
-        .filter(Boolean)
-    : collectLocalChangedFiles({ base });
+  let files;
+  try {
+    files = hasChangedFilesEnv
+      ? process.env.CHANGED_FILES.split('\n')
+          .map((file) => file.trim())
+          .filter(Boolean)
+      : collectLocalChangedFiles({ base });
+  } catch (err) {
+    console.error(String(err?.message || err));
+    process.exit(1);
+  }
   const { ok, isUI, isBackend, failures } = checkPrProof({ body, files });
   if (!ok) {
     console.error(`Proof check failed for ${files.length} changed files:`);

@@ -177,7 +177,7 @@ describe('staff auth: scrypt PIN and password verification', () => {
     }
   });
 
-  test('verifyStaff enforces and clears per-username password failure budget across rotating IPs', async () => {
+  test('verifyStaff refunds its own slot and enforces the per-username password failure budget across rotating IPs', async () => {
     const firestoreMod = require('firebase-admin/firestore');
     const authMod = require('firebase-admin/auth');
     const { verifyStaff } = require('../lib/auth/verify_staff');
@@ -248,10 +248,11 @@ describe('staff auth: scrypt PIN and password verification', () => {
         rawRequest: { headers: { 'x-forwarded-for': '198.51.100.99' } },
       });
       assert.equal(okRes.success, true);
-      assert.equal(store.has(userBudgetEntry[0]), false, 'successful password login must clear per-account failure budget');
+      const released = store.get(userBudgetEntry[0]);
+      assert.equal(released?.count, 3, 'successful login refunds its own slot and leaves prior failures');
 
-      // 20 consecutive failures across rotating IPs must exhaust the per-account budget.
-      for (let i = 1; i <= 20; i++) {
+      // The remaining 17 slots must exhaust the per-account budget.
+      for (let i = 1; i <= 17; i++) {
         const res = await verifyStaff.run({
           data: { username: 'admin', password: `wrong-${i}` },
           rawRequest: { headers: { 'x-forwarded-for': `203.0.113.${i}` } },

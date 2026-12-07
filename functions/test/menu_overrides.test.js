@@ -226,6 +226,14 @@ test('applySaveCustomMenuItem and applyDeleteCustomMenuItem validate create, edi
     }, now),
     /Unknown menu section/,
   );
+  assert.throws(
+    () => applySaveCustomMenuItem({}, {
+      name: 'Coolers',
+      price: 50,
+      sectionId: 'drinks',
+    }, now),
+    /section heading/,
+  );
 
   const deleted = applyDeleteCustomMenuItem(edited.nextCustomItems, { itemId: created.item.id });
   assert.deepEqual(deleted.nextCustomItems, {});

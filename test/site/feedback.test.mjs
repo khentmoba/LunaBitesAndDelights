@@ -198,6 +198,9 @@ test('mountNotes removes its click listener on cleanup and renders server counts
     assert.match(root.textContent, /Open 250/);
     assert.match(root.textContent, /Done 40/);
     assert.match(root.textContent, /All 290/);
+    // The server returns one note against a count of 250 open: the screen must
+    // say it is truncated instead of presenting the page as complete.
+    assert.match(root.textContent, /Showing the latest 1 of 250 notes/);
 
     cleanup1();
     const cleanup2 = mountNotes(root, () => staff);

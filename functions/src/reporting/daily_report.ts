@@ -190,7 +190,7 @@ export async function runDailySalesReport(
 }
 
 export const dailySalesReport = onSchedule({
-  schedule: '0 22 * * *', // 10 PM
+  schedule: '55 23 * * *', // 11:55 PM, after the last order of the day
   timeZone: 'Asia/Manila',
   memory: '256MiB',
   secrets: [telegramToken, telegramChatIds],

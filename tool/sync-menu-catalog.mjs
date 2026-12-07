@@ -33,6 +33,9 @@ function linePrices(item) {
 const catalog = {};
 const menuPrices = {};
 const variantPrices = {};
+const sectionTitles = [...new Set(
+  menuSections.flatMap((s) => s.items).filter((i) => i.isHeader).map((i) => i.name),
+)];
 
 for (const item of items) {
   if (item.variants?.length && !item.allowMultiSelect) {
@@ -67,6 +70,9 @@ export const GENERATED_MENU_CATALOG: Record<string, GeneratedMenuCatalogEntry> =
 export const GENERATED_MENU_PRICES: Record<string, number[]> = ${JSON.stringify(menuPrices, null, 2)};
 
 export const GENERATED_VARIANT_PRICES: Record<string, Record<string, number>> = ${JSON.stringify(variantPrices, null, 2)};
+
+/** Section-header labels; a custom item may not reuse one or it collides in the kiosk list. */
+export const GENERATED_SECTION_TITLES: string[] = ${JSON.stringify(sectionTitles, null, 2)};
 `;
 
 writeFileSync(outPath, content, 'utf8');

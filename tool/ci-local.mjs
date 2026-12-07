@@ -42,13 +42,54 @@ export function ciSummary({ failed, skipped, total }) {
   return 'all steps passed';
 }
 
+const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
+
 function ensureRootDeps() {
   if (existsSync(join(root, 'node_modules', 'yaml'))) return;
   console.log('▶ Bootstrapping root node_modules (npm ci)...');
   execFileSync(bash, ['-c', 'npm ci --no-audit --no-fund'], { cwd: root, stdio: 'inherit' });
 }
 
-ensureRootDeps();
+const KNOWN_FLAGS = new Set([
+  '--verbose', '-v', '--setup-only', '--no-install', '--install', '--strict',
+  '--no-evidence', '--write-evidence', '--help', '-h', '--job',
+]);
+const KNOWN_PREFIXES = ['--job=', '--timeout-ms='];
+
+function parseCliArgs(argv) {
+  const unknown = argv.filter(
+    (a) => a.startsWith('-') && !KNOWN_FLAGS.has(a) && !KNOWN_PREFIXES.some((p) => a.startsWith(p)),
+  );
+  if (unknown.length) {
+    console.error(`Unknown option(s): ${unknown.join(', ')}`);
+    console.error('Run `node tool/ci-local.mjs --help` for usage.');
+    process.exit(2);
+  }
+  const jobArg = argv.find((a) => a.startsWith('--job='))?.slice(6)
+    ?? (argv.includes('--job') ? argv[argv.indexOf('--job') + 1] : undefined);
+  return { args: argv, job: jobArg };
+}
+
+if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
+  console.log(`Usage: node tool/ci-local.mjs [options]
+
+  --job=<name[,name]>  run only the named job(s) from ${WORKFLOW}
+  --setup-only         install dependencies for the root, app/ and functions/
+  --no-install         skip every npm ci step
+  --install            force npm ci even when node_modules looks current
+  --strict             treat skipped steps as failures
+  --timeout-ms=<ms>    per-step timeout (default ${DEFAULT_STEP_TIMEOUT_MS})
+  --no-evidence        do not write .ci-local.txt
+  --write-evidence     write .ci-local.txt (default)
+  --verbose, -v        stream step output
+  --help, -h           show this help`);
+  process.exit(0);
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  parseCliArgs(process.argv.slice(2));
+  ensureRootDeps();
+}
 const { parse } = await import('yaml');
 
 /** Every `run:` step per job, with the directory CI runs it in. */
@@ -77,7 +118,23 @@ export function unresolvedEnv(env = {}) {
     .map(([k]) => k);
 }
 
-const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
+function killTree(child) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch {}
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    try { child.kill('SIGTERM'); } catch {}
+  }
+  setTimeout(() => {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+  }, 3000).unref();
+}
 
 function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}) {
   return new Promise((done) => {
@@ -91,14 +148,18 @@ function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP
       if (typeof v === 'string' && v.includes('${{')) continue;
       stepEnv[k] = String(v);
     }
-    const p = spawn(bash, ['-c', cmd], { cwd: join(root, cwd), env: stepEnv });
+    const p = spawn(bash, ['-c', cmd], {
+      cwd: join(root, cwd),
+      env: stepEnv,
+      // A process group lets the timeout kill the whole tree, not just bash.
+      detached: process.platform !== 'win32',
+    });
     let timedOut = false;
     const timer = timeoutMs > 0
       ? setTimeout(() => {
           timedOut = true;
           keep(Buffer.from(`Step timed out after ${Math.round(timeoutMs / 1000)}s`));
-          try { p.kill('SIGTERM'); } catch {}
-          setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 3000).unref();
+          killTree(p);
         }, timeoutMs)
       : null;
     p.stdout.on('data', (c) => {
@@ -139,12 +200,15 @@ async function main() {
     process.exit(0);
   }
 
-  const only = args.find((a) => a.startsWith('--job='))?.slice(6).split(',');
+  const only = parseCliArgs(args).job?.split(',');
   const noInstall = args.includes('--no-install');
   const forceInstall = args.includes('--install');
   const strict = args.includes('--strict');
   const timeoutArg = args.find((a) => a.startsWith('--timeout-ms='))?.slice(13);
-  const timeoutMs = Number(timeoutArg ?? process.env.CI_STEP_TIMEOUT_MS ?? DEFAULT_STEP_TIMEOUT_MS) || DEFAULT_STEP_TIMEOUT_MS;
+  const rawTimeout = timeoutArg ?? process.env.CI_STEP_TIMEOUT_MS;
+  const parsedTimeout = rawTimeout === undefined ? DEFAULT_STEP_TIMEOUT_MS : Number(rawTimeout);
+  // `--timeout-ms=0` means no timeout; only a non-finite value falls back.
+  const timeoutMs = Number.isFinite(parsedTimeout) ? parsedTimeout : DEFAULT_STEP_TIMEOUT_MS;
   const noEvidence = args.includes('--no-evidence') || Boolean(only);
   const writeEvidence = args.includes('--write-evidence') || !noEvidence;
 

@@ -455,6 +455,18 @@ function toast(text: string, ms = 4000) {
   snackTimer = window.setTimeout(() => { snack.hidden = true; }, ms);
 }
 
+// A checkout that cleared a stale cart leaves its explanation here: the snack
+// cannot paint before the navigation that brings us to this page.
+try {
+  const notice = sessionStorage.getItem('luna.notice');
+  if (notice) {
+    sessionStorage.removeItem('luna.notice');
+    toast(notice, 6000);
+  }
+} catch {
+  // Storage disabled: the empty cart is still a usable state.
+}
+
 // Item sheet.
 const sheet = $<HTMLDialogElement>('[data-sheet]');
 

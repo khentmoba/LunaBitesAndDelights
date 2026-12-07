@@ -339,6 +339,17 @@ test('contributionOf and finiteNumber tolerate malformed items and non-finite nu
   assert.strictEqual(malformed.itemsSold, 0);
   assert.deepStrictEqual(malformed.items, {});
 
+  // An order with no dateLabel derives its PHT day from the timestamp instead
+  // of falling into the `unknown` bucket.
+  const derived = contributionOf({
+    paymentMethod: 'Cash',
+    status: 'Completed',
+    totalAmount: 100,
+    timestamp: '2026-12-06T16:30:00.000Z',
+    items: [],
+  });
+  assert.strictEqual(derived.date, '2026-12-07');
+
   const stringy = contributionOf({
     dateLabel: '2026-11-24',
     paymentMethod: 'Cash',

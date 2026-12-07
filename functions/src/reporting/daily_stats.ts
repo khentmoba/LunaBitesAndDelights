@@ -1,6 +1,6 @@
 import { FieldValue, Firestore, Query, QueryDocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { itemKey, isCountableOrder, finiteNumber, ChannelBucket } from '../util';
+import { itemKey, isCountableOrder, finiteNumber, phtDateLabel, ChannelBucket } from '../util';
 
 export const STATS_META_DOC = 'stats_meta/dailyStats';
 export const BACKFILL_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -111,6 +111,27 @@ export function safeDateLabel(raw: unknown): string {
   return typeof raw === 'string' && VALID_DATE_LABEL.test(raw) ? raw : 'unknown';
 }
 
+/**
+ * Derives the PHT day for an order that carries no (or a malformed) dateLabel.
+ * Without this, those orders land in the `unknown` bucket, which every ranged
+ * lifetime report excludes while All Time includes it.
+ */
+function dateLabelFromTimestamp(raw: unknown): string {
+  let at: Date | null = null;
+  if (raw && typeof (raw as { toDate?: unknown }).toDate === 'function') {
+    at = (raw as { toDate: () => Date }).toDate();
+  } else if (raw instanceof Date) {
+    at = raw;
+  } else if (typeof raw === 'string') {
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) at = new Date(ms);
+  } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+    at = new Date(raw);
+  }
+  if (!at || !Number.isFinite(at.getTime())) return 'unknown';
+  return phtDateLabel(at);
+}
+
 function getOrCreateItemSlot(
   items: DayStats['items'],
   key: string,
@@ -144,8 +165,9 @@ export function contributionOf(data: Record<string, any> | undefined): Contribut
     slot.revenue += finiteNumber(item.price) * qty;
   }
   const type = data.type || 'Pickup';
+  const rawDate = safeDateLabel(data.dateLabel);
   return {
-    date: safeDateLabel(data.dateLabel),
+    date: rawDate === 'unknown' ? dateLabelFromTimestamp(data.timestamp) : rawDate,
     amount: finiteNumber(data.totalAmount),
     itemsSold,
     channel: type === 'Walk-In' ? 'walkIn' : type === 'Delivery' ? 'delivery' : type === 'Others' ? 'others' : 'pickup',

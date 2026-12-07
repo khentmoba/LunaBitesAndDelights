@@ -4,14 +4,14 @@
 // survive context handoffs.
 //
 //   node tool/publish_evidence.mjs docs/evidence/<shot>.png [...]
-//   git ls-files docs/evidence | node tool/publish_evidence.mjs -   # paths on stdin
+//   git ls-files 'docs/evidence/*.png' | node tool/publish_evidence.mjs -   # image paths on stdin
 //
 // A file under docs/evidence/ keeps its path; any other file goes to
 // docs/evidence/<name>. Commits through a temporary index, so the working
 // tree, the current branch and the real index are never touched.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, rmSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -21,8 +21,23 @@ const REPO = 'https://github.com/khentmoba/LunaBitesAndDelights';
 
 const url = (path) => `${REPO}/blob/${BRANCH}/${path}?raw=true`;
 
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
+
 function targetPath(file) {
   const rel = relative(root, file).split('\\').join('/');
+  // Only files inside this repository may be published: `git hash-object -w`
+  // will happily read ~/.ssh/id_rsa or a service-account JSON, and this branch
+  // is public, so an out-of-repo path is a secret leak, not a typo.
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error(
+      `Refusing to publish ${file}: it is outside ${root}. Copy it into docs/evidence/ first.`,
+    );
+  }
+  if (!IMAGE_EXTENSIONS.has(extname(rel).toLowerCase())) {
+    throw new Error(
+      `Refusing to publish ${file}: only image files (${[...IMAGE_EXTENSIONS].join(', ')}) are allowed.`,
+    );
+  }
   return rel.startsWith('docs/evidence/') ? rel : `docs/evidence/${basename(file)}`;
 }
 
@@ -50,12 +65,28 @@ function publishOnce(entries) {
 }
 
 function main(args) {
-  const files = args[0] === '-' ? readFileSync(0, 'utf8').split(/\r?\n/).filter(Boolean) : args;
+  const files = args[0] === '-'
+    ? readFileSync(0, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      // A directory listing contains .md evidence too; publish only images.
+      .filter((f) => IMAGE_EXTENSIONS.has(extname(f).toLowerCase()))
+    : args;
   if (!files.length) {
     console.error('usage: node tool/publish_evidence.mjs <image> [...] | -');
     return 2;
   }
-  const entries = files.map((f) => ({ path: targetPath(f), blob: git(['hash-object', '-w', f]) }));
+  // Validate every path before writing any blob, and refuse collisions: two
+  // inputs with the same basename would silently overwrite each other.
+  const targets = files.map((f) => targetPath(f));
+  const seen = new Set();
+  for (let i = 0; i < targets.length; i++) {
+    if (seen.has(targets[i])) {
+      throw new Error(`Refusing to publish ${files[i]}: ${targets[i]} is already published by another input.`);
+    }
+    seen.add(targets[i]);
+  }
+  const entries = files.map((f, i) => ({ path: targets[i], blob: git(['hash-object', '-w', f]) }));
   // Another push can land between fetch and push; retry on the new tip.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -75,4 +106,11 @@ function main(args) {
   return 0;
 }
 
-if (process.argv[1]?.endsWith('publish_evidence.mjs')) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1]?.endsWith('publish_evidence.mjs')) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (err) {
+    console.error(String(err?.message || err));
+    process.exitCode = 1;
+  }
+}

@@ -3,7 +3,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { cleanStr, optStr, requireStaff } from '../util/security';
-import { GENERATED_MENU_CATALOG } from './generated_catalog';
+import { GENERATED_MENU_CATALOG, GENERATED_SECTION_TITLES } from './generated_catalog';
 
 export const MENU_OVERRIDES_COLLECTION = 'config';
 export const MENU_OVERRIDES_DOC = 'menuOverrides';
@@ -316,6 +316,11 @@ export function applySaveCustomMenuItem(
   for (const entry of Object.values(MENU_ITEM_CATALOG)) {
     if (entry.name.toLowerCase() === lowerName) {
       throw new HttpsError('already-exists', `"${entry.name}" is already on the built-in menu`);
+    }
+  }
+  for (const title of GENERATED_SECTION_TITLES) {
+    if (title.toLowerCase() === lowerName) {
+      throw new HttpsError('already-exists', `"${title}" is a menu section heading`);
     }
   }
   for (const [otherId, other] of Object.entries(current)) {

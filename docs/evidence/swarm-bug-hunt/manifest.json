@@ -1,0 +1,170 @@
+{
+  "target": "ts",
+  "capturedAt": "2026-12-07T02:41:32.424Z",
+  "viewports": [
+    [
+      320,
+      640,
+      2
+    ],
+    [
+      390,
+      844,
+      2
+    ],
+    [
+      768,
+      1024,
+      2
+    ],
+    [
+      1440,
+      900,
+      1
+    ]
+  ],
+  "screens": [
+    {
+      "name": "storefront-home",
+      "width": 320,
+      "file": "storefront-home-320.png",
+      "path": "/",
+      "ready": true
+    },
+    {
+      "name": "storefront-home",
+      "width": 390,
+      "file": "storefront-home-390.png",
+      "path": "/",
+      "ready": true
+    },
+    {
+      "name": "storefront-home",
+      "width": 768,
+      "file": "storefront-home-768.png",
+      "path": "/",
+      "ready": true
+    },
+    {
+      "name": "storefront-home",
+      "width": 1440,
+      "file": "storefront-home-1440.png",
+      "path": "/",
+      "ready": true
+    },
+    {
+      "name": "storefront-menu",
+      "width": 320,
+      "file": "storefront-menu-320.png",
+      "path": "/menu/",
+      "ready": true
+    },
+    {
+      "name": "storefront-menu",
+      "width": 390,
+      "file": "storefront-menu-390.png",
+      "path": "/menu/",
+      "ready": true
+    },
+    {
+      "name": "storefront-menu",
+      "width": 768,
+      "file": "storefront-menu-768.png",
+      "path": "/menu/",
+      "ready": true
+    },
+    {
+      "name": "storefront-menu",
+      "width": 1440,
+      "file": "storefront-menu-1440.png",
+      "path": "/menu/",
+      "ready": true
+    },
+    {
+      "name": "kiosk-checkout",
+      "width": 320,
+      "file": "kiosk-checkout-320.png",
+      "path": "/kiosk/checkout?cart=1",
+      "ready": true
+    },
+    {
+      "name": "kiosk-checkout",
+      "width": 390,
+      "file": "kiosk-checkout-390.png",
+      "path": "/kiosk/checkout?cart=1",
+      "ready": true
+    },
+    {
+      "name": "kiosk-checkout",
+      "width": 768,
+      "file": "kiosk-checkout-768.png",
+      "path": "/kiosk/checkout?cart=1",
+      "ready": true
+    },
+    {
+      "name": "kiosk-checkout",
+      "width": 1440,
+      "file": "kiosk-checkout-1440.png",
+      "path": "/kiosk/checkout?cart=1",
+      "ready": true
+    },
+    {
+      "name": "staff-kds",
+      "width": 320,
+      "file": "staff-kds-320.png",
+      "path": "/staff/kds?staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-kds",
+      "width": 390,
+      "file": "staff-kds-390.png",
+      "path": "/staff/kds?staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-kds",
+      "width": 768,
+      "file": "staff-kds-768.png",
+      "path": "/staff/kds?staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-kds",
+      "width": 1440,
+      "file": "staff-kds-1440.png",
+      "path": "/staff/kds?staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-checkout",
+      "width": 320,
+      "file": "staff-checkout-320.png",
+      "path": "/kiosk/checkout?cart=1&staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-checkout",
+      "width": 390,
+      "file": "staff-checkout-390.png",
+      "path": "/kiosk/checkout?cart=1&staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-checkout",
+      "width": 768,
+      "file": "staff-checkout-768.png",
+      "path": "/kiosk/checkout?cart=1&staff=1",
+      "ready": true
+    },
+    {
+      "name": "staff-checkout",
+      "width": 1440,
+      "file": "staff-checkout-1440.png",
+      "path": "/kiosk/checkout?cart=1&staff=1",
+      "ready": true
+    }
+  ],
+  "timedOut": [],
+  "errors": []
+}

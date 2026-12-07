@@ -92,10 +92,31 @@ test('checkPrProof validates UI images, backend evidence paths, and forbids AI a
   );
   assert.equal(
     checkPrProof({
-      body: 'Docs update\n\nCo-authored-by: Bot <bot@example.com>',
+      body: 'Docs update\n\nCo-Authored-By: Bot <bot@example.com>',
       files: ['README.md'],
     }).ok,
     false,
+  );
+});
+
+test('checkPrProof catches the canonical Claude Code footer and protects the test suite', () => {
+  assert.equal(
+    checkPrProof({
+      body: '![shot](https://example.com/a.png) docs/evidence/agent-environment.md\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)',
+      files: ['app/src/pages/kiosk/cart.astro'],
+    }).ok,
+    false,
+  );
+  for (const file of ['test/site/hosting.test.mjs', 'functions/test/audit_fixes.test.js']) {
+    assert.equal(checkPrProof({ body: 'no proof', files: [file] }).isBackend, true, file);
+    assert.equal(checkPrProof({ body: 'no proof', files: [file] }).ok, false, file);
+  }
+});
+
+test('collectLocalChangedFiles fails loudly when the base ref does not exist', () => {
+  assert.throws(
+    () => collectLocalChangedFiles({ base: 'origin/definitely-not-a-ref' }),
+    /Could not diff against base/,
   );
 });
 

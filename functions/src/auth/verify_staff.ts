@@ -4,8 +4,8 @@ import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import {
-  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, clearWindowBudget,
-  checkWindowBudget, checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit,
+  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, releaseWindowSlot,
+  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit,
   hashPasswordAsync, verifyPasswordAsync, requireStaff,
 } from '../util/security';
 
@@ -147,17 +147,22 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   const clientIp = clientIpFromRequest(request.rawRequest);
   const pinRateKey = clientIp ? `staff:pin_login:${clientIp}` : 'staff:pin_login';
   await checkRateLimit(pinRateKey);
-  await checkWindowBudget(
-    GLOBAL_PIN_FAIL_KEY,
-    GLOBAL_PIN_FAIL_MAX,
-    GLOBAL_PIN_WINDOW_MS,
-    'Too many failed PIN attempts. Please sign in with username and password.',
-  );
+  // The attempt limiter runs first: a request it rejects never reached
+  // verification, so it must not burn one of the 20 failure slots.
   await enforceFixedWindowRateLimit(
     GLOBAL_PIN_ATTEMPT_KEY,
     GLOBAL_PIN_ATTEMPT_MAX,
     GLOBAL_PIN_WINDOW_MS,
     'Too many PIN login attempts. Please try again later.',
+  );
+  // Reserve a global failure slot *before* verifying: checking a counter and
+  // incrementing it after the fact lets a concurrent burst all pass the check.
+  // A correct PIN refunds its own slot below; earlier failures stay counted.
+  await checkAndRecordWindowFailure(
+    GLOBAL_PIN_FAIL_KEY,
+    GLOBAL_PIN_FAIL_MAX,
+    GLOBAL_PIN_WINDOW_MS,
+    'Too many failed PIN attempts. Please sign in with username and password.',
   );
 
   const pinFp = pinIndexDocId(pin);
@@ -209,14 +214,8 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   if (!match) {
     logger.info('Staff PIN login failed: bad PIN');
     await recordLoginFailure(pinRateKey);
-    // The global budget is shared across instances; check and increment in
-    // one transaction so concurrent failures cannot all slip past the cap.
-    await checkAndRecordWindowFailure(
-      GLOBAL_PIN_FAIL_KEY,
-      GLOBAL_PIN_FAIL_MAX,
-      GLOBAL_PIN_WINDOW_MS,
-      'Too many failed PIN attempts. Please sign in with username and password.',
-    );
+    // The global failure slot was already reserved before verification, so the
+    // budget cannot be overrun by concurrent guesses.
     return { success: false, message: GENERIC_PIN_FAIL };
   }
 
@@ -252,8 +251,11 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     }
   };
 
-  const [, , , { role, customToken }] = await Promise.all([
+  const [, , , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(pinRateKey),
+    // Best-effort: credentials are already verified, so a transient counter
+    // failure must not reject the login (the slot simply stays reserved).
+    releaseWindowSlot(GLOBAL_PIN_FAIL_KEY).catch(() => {}),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
       : Promise.resolve(),
@@ -288,7 +290,10 @@ async function verifyPasswordLogin(
   const rateKey = `staff:${username}:${clientIp}`;
   const userFailKey = `staff:pw_user:${username}`;
   await checkRateLimit(rateKey);
-  await checkWindowBudget(
+  // Reserve the account's failure slot before verification so concurrent
+  // guesses cannot all pass the check; a successful login refunds its own slot
+  // below and leaves earlier failures counted.
+  await checkAndRecordWindowFailure(
     userFailKey,
     PASSWORD_USER_FAIL_MAX,
     PASSWORD_USER_FAIL_WINDOW_MS,
@@ -296,12 +301,6 @@ async function verifyPasswordLogin(
   );
   const fail = async () => {
     await recordLoginFailure(rateKey);
-    await checkAndRecordWindowFailure(
-      userFailKey,
-      PASSWORD_USER_FAIL_MAX,
-      PASSWORD_USER_FAIL_WINDOW_MS,
-      'Too many failed login attempts for this account. Please try again later.',
-    );
     return { success: false, message: GENERIC_FAIL };
   };
 
@@ -317,6 +316,9 @@ async function verifyPasswordLogin(
   const data = doc.data()!;
   if (!data.passwordHash) {
     logger.error('Staff account missing passwordHash');
+    // The account cannot authenticate, so refund only this attempt's slot
+    // rather than erasing failures recorded for earlier guesses.
+    await releaseWindowSlot(userFailKey).catch(() => {});
     throw new HttpsError('internal', 'Server misconfigured');
   }
 
@@ -333,7 +335,7 @@ async function verifyPasswordLogin(
 
   const [, , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(rateKey),
-    clearWindowBudget(userFailKey),
+    releaseWindowSlot(userFailKey).catch(() => {}),
     staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
     createStaffToken(username, data.role),
   ]);

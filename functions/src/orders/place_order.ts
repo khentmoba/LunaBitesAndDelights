@@ -179,7 +179,11 @@ export const placeOrder = onCall(async (request) => {
 
   const status = 'Pending';
   const entryType = isStaff ? 'Staff' : 'Kiosk';
-  const paymentStatus = isStaff
+  // POS-only types are rung up by staff and paid at the counter. Customer-facing
+  // types keep the normal payment flow even when a staff session is active, so a
+  // kiosk left signed in cannot mark a customer's GCash order PAID.
+  const posSale = isStaff && (type === 'Walk-In' || type === 'Others');
+  const paymentStatus = posSale
     ? 'PAID'
     : paymentMethod === 'GCash'
       ? 'AWAITING_PAYMENT'

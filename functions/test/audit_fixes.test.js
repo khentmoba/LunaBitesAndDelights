@@ -93,6 +93,9 @@ test('D1: recordPaymentException writes durable OPEN record and markOrderPaidOnc
       return {
         doc(id) {
           return {
+            async get() {
+              return { exists: false, data: () => undefined };
+            },
             async set(payload) {
               written.set(`${col}/${id}`, payload);
             },
@@ -149,6 +152,71 @@ test('D1: recordPaymentException writes durable OPEN record and markOrderPaidOnc
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
   }
+});
+
+test('D2: a different paid payment on an already-paid order is refused, not reported already_paid', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  let refusal = null;
+  try {
+    firestoreMod.getFirestore = () => ({
+      runTransaction: (fn) => fn({
+        get: async () => ({
+          exists: true,
+          data: () => ({
+            paymentStatus: 'PAID',
+            paymongoPaymentId: 'pay_first',
+            checkoutSessionId: 'cs_live',
+            totalAmount: 120,
+          }),
+        }),
+        set() {},
+      }),
+    });
+    const res = await markOrderPaidOnce(
+      { id: 'ord_double' },
+      'pay_second',
+      '',
+      'cs_live',
+      12000,
+      { onRefusal: (info) => { refusal = info; } },
+    );
+    assert.deepEqual(res, { transitioned: false, alreadyPaid: false });
+    assert.ok(refusal);
+    assert.match(refusal.reason, /duplicate_payment/);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('D6: a resolved exception keeps its status, and a failed read writes no status', async () => {
+  const writes = [];
+  const dbFor = (get) => ({
+    collection() {
+      return {
+        doc() {
+          return {
+            get,
+            async set(payload) { writes.push(payload); },
+          };
+        },
+      };
+    },
+  });
+
+  await recordPaymentException(
+    dbFor(async () => ({ exists: true, data: () => ({ status: 'RESOLVED' }) })),
+    { sessionId: 'cs_resolved', reason: 'amount_mismatch', source: 'webhook' },
+  );
+  assert.equal('status' in writes[0], false, 'a resolved exception must not reopen');
+
+  writes.length = 0;
+  await recordPaymentException(
+    dbFor(async () => { throw new Error('transient read failure'); }),
+    { sessionId: 'cs_read_fail', reason: 'amount_mismatch', source: 'webhook' },
+  );
+  assert.equal(writes.length, 1);
+  assert.equal('status' in writes[0], false, 'an unreadable status must not be overwritten');
 });
 
 test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
@@ -282,6 +350,15 @@ test('B7: isStaleUnpaidOrder matches both AWAITING_PAYMENT and PAYMENT_FAILED pa
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', timestamp: oldIso }, now), true);
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', timestamp: freshIso }, now), false);
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAID', timestamp: oldIso }, now), false);
+  // A fresh checkout session re-opens the payment window even on an old order.
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: oldIso, checkoutCreatedAt: now - 5 * 60_000 }, now),
+    false,
+  );
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: oldIso, checkoutCreatedAt: now - STALE_UNPAID_AGE_MS - 1000 }, now),
+    true,
+  );
 });
 
 test('B5: validateAndPriceItems resolves custom items even when named like a retired legacy MENU_PRICES entry', () => {

@@ -96,6 +96,34 @@ test('syncCartWithOverrides drops out-of-stock lines and updates changed prices'
   assert.equal(synced.updated[0].price, 198);
 });
 
+test('syncCartWithOverrides keeps multi-select flavour surcharges', () => {
+  const multi = {
+    id: 'multi_1',
+    name: 'Mix and match',
+    price: 100,
+    allowMultiSelect: true,
+    maxSelect: 2,
+    variants: [
+      { label: 'Purple Taro', price: 10 },
+      { label: 'Cookies N Cream', price: 0 },
+      { label: 'Dark Chocolate', price: 0 },
+    ],
+  };
+  const line = {
+    id: '1',
+    menuItemId: 'multi_1',
+    name: 'Mix and match',
+    emoji: '',
+    imageUrl: '',
+    variant: 'Purple Taro, Cookies N Cream',
+    price: 110,
+    quantity: 1,
+  };
+  const synced = syncCartWithOverrides([line], [multi], {});
+  assert.equal(synced.priceChangedCount, 0);
+  assert.equal(synced.updated[0].price, 110);
+});
+
 test('staff menu-manager helpers validate peso inputs, count stats, and filter items', () => {
   assert.equal(parsePesoInput('198'), 198);
   assert.equal(parsePesoInput('0'), null);
@@ -260,6 +288,15 @@ test('built storefront and full menu pages inject custom items into matching sec
       cb.checked = true;
       cb.dispatchEvent(new window.Event('change', { bubbles: true }));
       assert.equal(document.querySelector('#tally .tally__count').textContent, '1');
+      assert.equal(document.querySelector('#tally .tally__total').textContent, '₱59');
+      // A section-shortcut row (`@drinks`) opens a section; it must not add a
+      // phantom drink price to the running total.
+      const shortcut = document.querySelector('.row[data-pick="@drinks"]');
+      assert.ok(shortcut, 'the @drinks shortcut row must exist');
+      const shortcutBox = shortcut.querySelector('input[type="checkbox"]');
+      shortcutBox.checked = true;
+      shortcutBox.dispatchEvent(new window.Event('change', { bubbles: true }));
+      assert.equal(document.querySelector('#tally .tally__count').textContent, '2');
       assert.equal(document.querySelector('#tally .tally__total').textContent, '₱59');
     }
   }

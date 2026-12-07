@@ -191,7 +191,22 @@ export function syncCartWithOverrides(
       continue;
     }
     let nextPrice = line.price;
-    if (eff.variants?.length && !eff.allowMultiSelect) {
+    if (eff.variants?.length && eff.allowMultiSelect) {
+      // Multi-select lines are priced as the sum of the chosen variant prices
+      // plus the base price; re-pricing to the bare base silently drops every
+      // flavour surcharge the customer already saw.
+      const chosen = line.variant.split(',').map((s) => s.trim()).filter(Boolean);
+      let sum = typeof eff.price === 'number' ? eff.price : 0;
+      let matched = 0;
+      for (const label of chosen) {
+        const v = eff.variants.find((x) => x.label === label);
+        if (v) {
+          sum += v.price;
+          matched += 1;
+        }
+      }
+      if (chosen.length > 0 && matched === chosen.length) nextPrice = sum;
+    } else if (eff.variants?.length) {
       const v = eff.variants.find((x) => x.label === line.variant);
       if (v) nextPrice = v.price;
     } else if (typeof eff.price === 'number') {

@@ -114,7 +114,7 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 | **REL-01** | High | Partially resolved (index prod-gated) | Mixed | `firestore.indexes.json`, `functions/src/orders/kds.ts` | `getActiveOrders` filters in memory; the fixed 600-document scan cap silently dropped active orders. The cap is now a 2 000-document budget that logs when it truncates; the composite index remains production-gated |
 | **REL-02** | High | Resolved | Code-only | `functions/src/payments/paymongo.ts`, `derived.ts` | Payment confirmation & `paidAfterCancel` Telegram alerts moved into `onOrderWritten` (`retry: true`) with atomic deduplication |
 | **REL-03** | Medium | Resolved | Code-only | `app/src/staff/kds.ts`, `kds.css` | KDS tracks `snap.metadata.fromCache` and `online`/`offline` events and displays an offline/cached warning banner |
-| **REL-04** | Medium | Resolved (idempotency & scheduled date) | Code-only | `functions/src/reporting/daily_report.ts` | Atomic daily-send guard uses the scheduler's scheduled PHT date on retries; 22:00 PHT cutoff remains pending ops confirmation |
+| **REL-04** | Medium | Resolved (idempotency & scheduled date) | Code-only | `functions/src/reporting/daily_report.ts` | Atomic daily-send guard uses the scheduler's scheduled PHT date on retries; the report runs at 23:55 PHT so it covers the full trading day |
 | **REL-05** | Medium | Resolved | Code-only | `functions/src/reporting/manual_report.ts` | Added per-staff fixed-window rate limit (2/5m) and `HttpsError('internal', ...)` on unexpected failures |
 | **REL-06** | Medium | Resolved | Code-only | `functions/src/orders/expire_unpaid.ts` | Added daily `expireStaleUnpaidOrders` sweep marking >24h `AWAITING_PAYMENT` orders as `PAYMENT_EXPIRED` + `Cancelled` |
 | **REL-07** | Low | Resolved | Code-only | `app/src/pages/kiosk/gcash.astro` | Added debounced `visibilitychange` auto-verify when returning to the kiosk tab |
@@ -148,7 +148,7 @@ The following controls reflect the codebase reviewed on 2026-11-24 (see also `do
 
 #### REL-04 — Guard daily reports against duplicate retries and keep the scheduled date
 - **Where:** `functions/src/reporting/daily_report.ts`
-- **Resolution:** `daily_reports_sent/{dateLabel}` provides an atomic idempotency guard; scheduled invocations derive the PHT date from `event.scheduleTime`, so a retry after midnight remains attached to the day the schedule fired. The existing 22:00 PHT cutoff remains unchanged pending operations confirmation.
+- **Resolution:** `daily_reports_sent/{dateLabel}` provides an atomic idempotency guard; scheduled invocations derive the PHT date from `event.scheduleTime`, so a retry after midnight remains attached to the day the schedule fired. The schedule runs at 23:55 PHT so the report covers the full trading day.
 - **Delivery guarantee:** Telegram has no idempotency key. If Telegram delivery succeeds while all Firestore writes remain unavailable, the sent marker cannot be persisted and a later retry after the lease TTL may duplicate a message; this is an unavoidable at-least-once trade-off, not a claim of exactly-once delivery.
 
 #### REL-05 — Rate-limit `triggerManualReport` and standardize errors
