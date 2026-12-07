@@ -1,6 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
+import * as crypto from 'crypto';
 import { telegramToken, telegramChatIds } from '../secrets';
 import { sendToAll, hasTelegramConfig } from '../telegram_api';
 import {
@@ -90,6 +91,42 @@ export function validateFeedbackInput(raw: unknown): {
       viewport: optStr(d.viewport, 32),
     },
   };
+}
+
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+/**
+ * A client-generated key for one note submission. Clients reuse the same key
+ * when retrying an unchanged note (e.g. after a client-side timeout while the
+ * server was still delivering to Telegram), so a retry dedupes instead of
+ * writing a second note. Invalid/missing keys simply opt out (legacy clients).
+ */
+export function parseFeedbackIdempotencyKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim();
+  return IDEMPOTENCY_KEY_RE.test(key) ? key : null;
+}
+
+/** Deterministic document ID for an idempotency key; the key itself is never stored. */
+export function feedbackIdempotencyDocId(key: string): string {
+  return crypto.createHash('sha256').update(`luna-feedback-v1:${key}`).digest('hex');
+}
+
+/**
+ * Binds an idempotency key to one exact payload so key reuse with different
+ * content is rejected. `viewport` is deliberately excluded: it is volatile
+ * metadata (keyboard/rotation between retries), not note content, and
+ * including it would mint a fresh key on exactly the retry this dedupes.
+ */
+export function feedbackPayloadFingerprint(payload: ValidatedFeedbackPayload): string {
+  const canonical = JSON.stringify([
+    payload.category,
+    payload.message,
+    payload.contact,
+    payload.page,
+    payload.orderNumber,
+  ]);
+  return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
 export function clampFeedbackLimit(raw: unknown): number {
@@ -266,6 +303,37 @@ export const submitFeedback = onCall(
     const isStaff = Boolean(request.auth?.uid) && (role === 'staff' || role === 'admin');
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
 
+    const validated = validateFeedbackInput(request.data);
+    if (validated.honeypot || !validated.payload) {
+      return { success: true, id: 'accepted', telegramSent: false };
+    }
+
+    const db = getFirestore();
+    const nowIso = new Date().toISOString();
+    const idempotencyKey = parseFeedbackIdempotencyKey(
+      (request.data as Record<string, unknown> | undefined)?.idempotencyKey,
+    );
+    const fingerprint = idempotencyKey ? feedbackPayloadFingerprint(validated.payload) : null;
+    const docRef = idempotencyKey
+      ? db.collection(FEEDBACK_COLLECTION).doc(feedbackIdempotencyDocId(idempotencyKey))
+      : db.collection(FEEDBACK_COLLECTION).doc();
+
+    const duplicateResult = async (): Promise<{ success: true; id: string; telegramSent: boolean; duplicate: true }> => {
+      const snap = await docRef.get();
+      const data = snap.data();
+      if (data?.idempotencyFingerprint !== fingerprint) {
+        throw new HttpsError('invalid-argument', 'Idempotency key was already used for a different note');
+      }
+      return { success: true, id: docRef.id, telegramSent: data?.telegramSent === true, duplicate: true };
+    };
+
+    // A retry of an already-saved note returns it untouched and spends no
+    // rate-limit slot, so a client timeout cannot duplicate (or crowd out) a note.
+    if (idempotencyKey) {
+      const existing = await docRef.get();
+      if (existing.exists) return duplicateResult();
+    }
+
     if (!isStaff) {
       await enforceFixedWindowRateLimit(
         `feedback:${clientIp}`,
@@ -274,24 +342,23 @@ export const submitFeedback = onCall(
       );
     }
 
-    const validated = validateFeedbackInput(request.data);
-    if (validated.honeypot || !validated.payload) {
-      return { success: true, id: 'accepted', telegramSent: false };
+    try {
+      await docRef.create({
+        ...validated.payload,
+        status: 'open',
+        telegramSent: false,
+        ...(fingerprint ? { idempotencyFingerprint: fingerprint } : {}),
+        createdAt: FieldValue.serverTimestamp(),
+        createdAtIso: nowIso,
+        resolvedAt: null,
+        resolvedAtIso: null,
+        resolvedBy: null,
+      });
+    } catch (err: any) {
+      const alreadyExists = err?.code === 6 || err?.code === 'already-exists' || /already exists/i.test(String(err?.message || ''));
+      if (idempotencyKey && alreadyExists) return duplicateResult();
+      throw err;
     }
-
-    const db = getFirestore();
-    const nowIso = new Date().toISOString();
-    const docRef = db.collection(FEEDBACK_COLLECTION).doc();
-    await docRef.set({
-      ...validated.payload,
-      status: 'open',
-      telegramSent: false,
-      createdAt: FieldValue.serverTimestamp(),
-      createdAtIso: nowIso,
-      resolvedAt: null,
-      resolvedAtIso: null,
-      resolvedBy: null,
-    });
 
     let telegramSent = false;
     if (hasTelegramConfig()) {

@@ -194,7 +194,9 @@ if (!r) {
   save(RECEIPT, null);
   location.replace('/kiosk/menu/');
 } else {
-  watchInactivity();
+  // Phone customers lock/background the tab while waiting on this page; hiding
+  // must not burn the idle window and destroy the receipt (mirrors GCash).
+  watchInactivity(undefined, { pauseWhenHidden: true });
   const pickup = r.orderType === 'Pickup';
   const delivery = r.orderType === 'Delivery';
   $('[data-headline]').textContent = r.isWalkIn ? 'ORDER COMPLETE' : pickup ? 'PICKUP CONFIRMED!' : 'ORDER PLACED!';

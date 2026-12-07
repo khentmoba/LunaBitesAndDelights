@@ -97,7 +97,9 @@ const defaultClock: KdsFeedClock = {
 };
 
 const defaultCache: KdsFeedCache = {
-  peek: () => peekCache<KdsOrder[]>('kds-board'),
+  // The board's own lookback is 7 days; a cached board may paint for up to 6h
+  // (the feed replaces it live/polling right after), never older.
+  peek: () => peekCache<KdsOrder[]>('kds-board', 6 * 60 * 60 * 1000),
   write: (orders) => writeCache('kds-board', orders),
 };
 

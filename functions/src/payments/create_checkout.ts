@@ -340,6 +340,25 @@ export async function claimCheckoutCreationLease(
 }
 
 /**
+ * Releases a creation lease only if this caller still owns it. The lease may
+ * have expired mid-flight and been re-claimed by a concurrent caller, whose
+ * in-flight creation must not be clobbered by this caller's failure path.
+ */
+export async function releaseCheckoutCreationLease(
+  db: Pick<FirebaseFirestore.Firestore, 'runTransaction'>,
+  orderRef: FirebaseFirestore.DocumentReference,
+  claimMs: number,
+): Promise<boolean> {
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) return false;
+    if (snap.data()!.checkoutCreatingAt !== claimMs) return false;
+    tx.set(orderRef, { checkoutCreatingAt: null }, { merge: true });
+    return true;
+  });
+}
+
+/**
  * Persists a newly created PayMongo checkout session inside a transaction,
  * returning the authoritative `{ sessionId, checkoutUrl }` directly from the
  * transaction so a contention retry cannot leak state from a lost attempt.
@@ -493,7 +512,8 @@ export const createCheckoutSession = onCall(
       supersededSessionId = orderData.checkoutSessionId;
     }
 
-    const lease = await claimCheckoutCreationLease(getFirestore(), orderRef, Date.now(), supersededSessionId);
+    const claimMs = Date.now();
+    const lease = await claimCheckoutCreationLease(getFirestore(), orderRef, claimMs, supersededSessionId);
     if (lease.action === 'reuse') {
       return {
         success: true,
@@ -575,7 +595,7 @@ export const createCheckoutSession = onCall(
       // #17: only what the client needs to redirect.
       return { success: true, checkoutUrl: resolvedCheckoutUrl, checkoutSessionId: resolvedSessionId };
     } catch (error: any) {
-      await orderRef.set({ checkoutCreatingAt: null }, { merge: true }).catch(() => {});
+      await releaseCheckoutCreationLease(getFirestore(), orderRef, claimMs).catch(() => {});
       if (error instanceof HttpsError) throw error;
       logger.error('Error creating PayMongo checkout:', error);
       throw new HttpsError('internal', 'Failed to create checkout session');

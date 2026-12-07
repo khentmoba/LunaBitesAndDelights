@@ -13,6 +13,19 @@
   var chips = [].slice.call(dlg.querySelectorAll('[data-note-chip]'));
   var selected = 'idea';
   var sending = false;
+  var idempotencyKey = '';
+  var idempotencyFingerprint = '';
+  var newIdempotencyKey = function () {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    return (
+      'fb-' +
+      Date.now().toString(36) +
+      '-' +
+      Math.random().toString(36).slice(2) +
+      '-' +
+      Math.random().toString(36).slice(2)
+    );
+  };
   var showErr = function (t) {
     err.textContent = t;
     err.hidden = !t;
@@ -76,11 +89,21 @@
     send.disabled = true;
     send.textContent = 'Sending...';
     showErr('');
+    var contactValue = contact.value.trim();
+    var pageValue = dlg.getAttribute('data-page') || '/';
+    var viewportValue = window.innerWidth + 'x' + window.innerHeight;
+    var fingerprint = JSON.stringify([selected, text, contactValue, pageValue, '']);
+    if (fingerprint !== idempotencyFingerprint) {
+      idempotencyFingerprint = fingerprint;
+      idempotencyKey = newIdempotencyKey();
+    }
     var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    // 45s: the server awaits Telegram delivery (retries up to ~31.5s worst
+    // case) after saving, so a 15s abort could fail a note that was stored.
     var tm = ac
       ? setTimeout(function () {
           ac.abort();
-        }, 15000)
+        }, 45000)
       : 0;
     fetch(dlg.getAttribute('data-endpoint'), {
       method: 'POST',
@@ -90,11 +113,12 @@
         data: {
           category: selected,
           message: text,
-          contact: contact.value.trim(),
-          page: dlg.getAttribute('data-page') || '/',
+          contact: contactValue,
+          page: pageValue,
           orderNumber: '',
-          viewport: window.innerWidth + 'x' + window.innerHeight,
+          viewport: viewportValue,
           website: hp.value,
+          idempotencyKey: idempotencyKey,
         },
       }),
     })
@@ -113,6 +137,9 @@
             msg.value = '';
             contact.value = '';
             count.textContent = '0/500';
+            // Rotate the key so a later, identical note is a new submission, not a deduped retry.
+            idempotencyFingerprint = '';
+            idempotencyKey = '';
             form.hidden = true;
             done.hidden = false;
           });

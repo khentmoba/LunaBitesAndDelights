@@ -26,7 +26,7 @@ const target = args.target ?? 'ts';
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
 const outDir = resolve(args.out ?? join(root, 'docs', 'evidence', 'parity', target));
 const only = args.only ? new Set(String(args.only).split(',')) : null;
-const chromePath = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const chromePath = args.chrome ?? process.env.CHROME_PATH ?? (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) throw new Error('Run inside emulators:exec with a demo- project');
 
@@ -151,7 +151,7 @@ try {
   serverToClose = server;
   const debugPort = 9500 + (port % 100);
   chrome = spawn(chromePath, ['--headless=new', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-    '--no-sandbox', '--enable-unsafe-swiftshader', '--hide-scrollbars', '--force-color-profile=srgb', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, 'about:blank'], { stdio: 'ignore' });
+    '--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--hide-scrollbars', '--force-color-profile=srgb', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, 'about:blank'], { stdio: 'ignore' });
   let version;
   for (let i = 0; i < 80 && !version; i++) { try { version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json(); } catch { await sleep(150); } }
   const browser = await cdp(version.webSocketDebuggerUrl);

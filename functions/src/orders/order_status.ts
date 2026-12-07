@@ -39,6 +39,15 @@ function timestampToMs(value: unknown): number {
     return Number.isFinite(ms) ? ms : 0;
   }
   if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    // PayMongo settlement writes `paidAt` as an ISO string, not a Timestamp.
+    const ms = Date.parse(value.trim());
+    return Number.isFinite(ms) ? ms : 0;
+  }
   return 0;
 }
 

@@ -128,7 +128,7 @@ async function main() {
     process.exit(2);
   }
 
-  const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+  const chrome = process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
   const port = await freePort();
   const profile = join(tmpdir(), `shot-profile-${process.pid}-${Date.now()}`);
 
@@ -144,6 +144,8 @@ async function main() {
     chrome,
     [
       '--headless=new',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
       '--disable-gpu',
       '--no-first-run',
       '--no-default-browser-check',
