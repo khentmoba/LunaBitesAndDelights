@@ -716,5 +716,5 @@ void hasStoredStaffUser().then(async (stored) => {
   staffResolved = true;
   restore();
 });
-watchInactivity();
+watchInactivity(undefined, { pauseWhenHidden: true });
 </script>

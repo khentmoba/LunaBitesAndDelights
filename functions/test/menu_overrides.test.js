@@ -274,6 +274,49 @@ test('buildMenuPublicState strips base64 photos for the storefront slim doc', ()
   assert.equal(buildMenuPublicCustomItems({}).custom_photo1, undefined);
 });
 
+test('staff mutation responses use the slim custom-items projection (no photo bytes)', () => {
+  const img = `data:image/webp;base64,${'A'.repeat(64)}`;
+  const customItems = normalizeCustomMenuItems({
+    custom_photo1: {
+      id: 'custom_photo1', name: 'Photo Dish', description: '', price: 59,
+      sectionId: 'drinks', subGroupId: 'header_coolers', imageDataUrl: img,
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+  });
+  // The updateMenuOverride / saveCustomMenuItem / deleteCustomMenuItem
+  // handlers return buildMenuPublicCustomItems(result.customItems); the
+  // saved item itself stays full so the staff form keeps its new photo.
+  const responseCustomItems = buildMenuPublicCustomItems(customItems);
+  assert.ok(!JSON.stringify(responseCustomItems).includes('data:image'), 'no image data URLs in mutation responses');
+  assert.equal(responseCustomItems.custom_photo1.hasImage, true);
+  assert.equal(responseCustomItems.custom_photo1.price, 59);
+});
+
+test('generated catalog carries multi-select flavour data for server pricing', () => {
+  const { MENU_ITEM_CATALOG } = require('../lib/menu/overrides');
+  assert.deepEqual(MENU_ITEM_CATALOG.c_3for100.multiSelect, {
+    maxSelect: 3,
+    variantPrices: {
+      'Purple Taro': 0,
+      'Cookies N Cream': 0,
+      'Dark Chocolate': 0,
+      'Black Forest': 0,
+      'Leche Flan': 0,
+      Strawberry: 0,
+      'Rocky Road': 0,
+      'Choco Kisses': 0,
+    },
+  });
+  assert.equal(MENU_ITEM_CATALOG.f4.multiSelect.maxSelect, 2, 'Buy 1 Take 1 Fries picks 2 flavours');
+  assert.equal(MENU_ITEM_CATALOG.f3.multiSelect.maxSelect, 1, 'Large Fries defaults to 1 flavour');
+  // Multi-select entries are base-price items for staff overrides, not
+  // variant-priced items: staff can still override the bundle base price.
+  assert.equal(MENU_ITEM_CATALOG.c_3for100.variantPrices, undefined);
+  assert.equal(MENU_ITEM_CATALOG.c_3for100.price, 100);
+  const overridden = normalizeMenuOverrides({ c_3for100: { price: 90 } });
+  assert.deepEqual(overridden, { c_3for100: { price: 90 } });
+});
+
 test('validateAndPriceItems enforces custom item prices, out-of-stock, and server-verified checkout retries', () => {
   const customItems = normalizeCustomMenuItems({
     custom_matcha1: {

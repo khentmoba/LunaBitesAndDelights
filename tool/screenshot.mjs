@@ -129,8 +129,6 @@ async function main() {
   }
 
   const chrome = process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
-  const port = await freePort();
-  const profile = join(tmpdir(), `shot-profile-${process.pid}-${Date.now()}`);
 
   let staticServer = null;
   let baseUrl = null;
@@ -140,25 +138,7 @@ async function main() {
     baseUrl = `http://127.0.0.1:${started.port}`;
   }
 
-  const child = spawn(
-    chrome,
-    [
-      '--headless=new',
-      '--no-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--mute-audio',
-      '--hide-scrollbars',
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${profile}`,
-      'about:blank',
-    ],
-    { stdio: 'ignore' },
-  );
-
-  async function target() {
+  async function targetFor(port) {
     for (let i = 0; i < 80; i++) {
       try {
         const res = await fetch(`http://127.0.0.1:${port}/json/list`);
@@ -171,31 +151,94 @@ async function main() {
     throw new Error('no debuggable page');
   }
 
-  const ws = new WebSocket(await target());
-  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  // The debug port is picked before Chrome binds it, so it can be grabbed
+  // in between; retry the whole spawn on a fresh port/profile instead of
+  // failing the run (or hanging) on that race.
+  async function launchChrome() {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const port = await freePort();
+      const profileDir = join(tmpdir(), `shot-profile-${process.pid}-${Date.now()}-${attempt}`);
+      const spawned = spawn(
+        chrome,
+        [
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--mute-audio',
+          '--hide-scrollbars',
+          `--remote-debugging-port=${port}`,
+          `--user-data-dir=${profileDir}`,
+          'about:blank',
+        ],
+        { stdio: 'ignore' },
+      );
+      try {
+        const socket = new WebSocket(await targetFor(port));
+        await new Promise((resolveFn, rejectFn) => {
+          const onError = (e) => rejectFn(new Error(`CDP WebSocket failed to open: ${e?.message || 'socket error'}`));
+          socket.addEventListener('error', onError, { once: true });
+          socket.addEventListener('open', () => {
+            socket.removeEventListener('error', onError);
+            resolveFn();
+          }, { once: true });
+        });
+        return { spawned, socket, profileDir };
+      } catch (err) {
+        try { spawned.kill(); } catch {}
+        if (attempt === 3) throw err;
+        await sleep(250);
+      }
+    }
+    throw new Error('unreachable');
+  }
+
+  const { spawned: child, socket: ws, profileDir: profile } = await launchChrome();
 
   let nextId = 1;
   const pending = new Map();
   const eventListeners = new Set();
+  const rejectPending = (err) => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    pending.clear();
+  };
+  ws.addEventListener('error', (e) => rejectPending(new Error(`CDP WebSocket error: ${e?.message || 'socket error'}`)));
+  ws.addEventListener('close', () => rejectPending(new Error('CDP WebSocket closed with calls still pending')));
   ws.addEventListener('message', (event) => {
     const msg = JSON.parse(event.data);
     if (msg.id) {
       const done = pending.get(msg.id);
       if (done) {
         pending.delete(msg.id);
-        done(msg);
+        clearTimeout(done.timer);
+        if (msg.error) done.reject(new Error(`${done.method}: ${msg.error.message}`));
+        else done.resolve(msg.result);
       }
     } else if (msg.method) {
       for (const fn of eventListeners) fn(msg);
     }
   });
+  const CDP_SEND_TIMEOUT_MS = 30_000;
   const send = (method, params = {}) =>
     new Promise((resolveFn, reject) => {
       const id = nextId++;
-      pending.set(id, (msg) =>
-        msg.error ? reject(new Error(`${method}: ${msg.error.message}`)) : resolveFn(msg.result),
-      );
-      ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timed out after ${CDP_SEND_TIMEOUT_MS}ms`));
+      }, CDP_SEND_TIMEOUT_MS);
+      pending.set(id, { resolve: resolveFn, reject, timer, method });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(err);
+      }
     });
   const waitForLoadEvent = (timeoutMs = 15000) =>
     new Promise((resolveFn) => {

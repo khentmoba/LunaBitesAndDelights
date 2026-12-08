@@ -156,6 +156,68 @@ export async function fetchMenuConfig(
   return promise;
 }
 
+/**
+ * Price/stock-only fetch against the slim `config/menuPublic` projection
+ * (no base64 photos). Cart sync and checkout refresh never render photos,
+ * so they should not download up to ~900 KB of custom-item images.
+ *
+ * An empty result may be a verified-empty public doc OR a missing one
+ * (404 is cached as empty, e.g. before the first post-deploy menu mutation
+ * writes the slim doc while the full doc already holds overrides). Only in
+ * the empty case do we fall back to the full endpoint; once custom items
+ * exist the slim doc is non-empty and the large payload is avoided. When
+ * no custom items exist at all, the full doc carries no photos either, so
+ * the fallback stays cheap.
+ */
+export async function fetchPublicMenuConfig(
+  fetchImpl: typeof fetch = fetch,
+  opts: FetchMenuConfigOptions = {},
+): Promise<MenuConfigData> {
+  const config = await fetchMenuConfig(fetchImpl, menuPublicEndpoint(), opts);
+  if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
+    return config;
+  }
+  return fetchMenuConfig(fetchImpl, menuOverridesEndpoint(), opts);
+}
+
+/** Slim custom-item shape returned by staff menu mutations: no `imageDataUrl`, plus a `hasImage` flag. */
+export type SlimCustomMenuItemsMap = Record<
+  string,
+  Omit<CustomMenuItem, 'imageDataUrl'> & { hasImage?: boolean; imageDataUrl?: string }
+>;
+
+/**
+ * Merges a slim (photo-less) custom-items map from a mutation response over
+ * the locally known full map: prices/stock/names come from the slim items,
+ * and ids absent from the slim map (deleted items) are dropped. Photo state
+ * follows the slim item:
+ * - carries `imageDataUrl`: the photo is known; use it.
+ * - `hasImage: true` without bytes: the server has a photo this device does
+ *   not know locally. Preserve a locally known photo, otherwise retain
+ *   `hasImage: true` with no `imageDataUrl` so the edit form can tell
+ *   "server photo unknown here" apart from "photo-less item" (and omit the
+ *   photo key on save instead of deleting the server photo).
+ * - otherwise: the server item has no photo; drop any locally stale one.
+ */
+export function mergeSlimCustomMenuItems(
+  current: CustomMenuItemsMap,
+  incoming: SlimCustomMenuItemsMap,
+): CustomMenuItemsMap {
+  const out: CustomMenuItemsMap = {};
+  for (const [itemId, slim] of Object.entries(incoming)) {
+    const { hasImage, imageDataUrl, ...rest } = slim;
+    if (imageDataUrl) {
+      out[itemId] = { ...rest, imageDataUrl } as CustomMenuItem;
+    } else if (hasImage === true) {
+      const local = current[itemId]?.imageDataUrl;
+      out[itemId] = (local ? { ...rest, imageDataUrl: local } : { ...rest, hasImage: true }) as CustomMenuItem;
+    } else {
+      out[itemId] = { ...rest } as CustomMenuItem;
+    }
+  }
+  return out;
+}
+
 /** Converts a CustomMenuItem into a kiosk MenuItem. */
 export function customItemToMenuItem(custom: CustomMenuItem): MenuItem {
   return {

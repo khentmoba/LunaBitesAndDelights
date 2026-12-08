@@ -6,7 +6,7 @@ import type { CartItem } from './cart.ts';
 import type { OrderFee } from './fees.ts';
 import type { PendingPayment, Receipt } from './handoff.ts';
 import {
-  fetchMenuConfig,
+  fetchPublicMenuConfig,
   syncCartWithOverrides,
   type MenuConfigData,
 } from './menu-overrides.ts';
@@ -101,7 +101,7 @@ export async function submitCheckoutOrder(
   // empty config, which the price-mismatch recovery below then treated as proof
   // the menu had genuinely changed and wiped the cart.
   const loadMenuConfig = deps.loadMenuConfig
-    ?? (() => fetchMenuConfig(fetch, undefined, { bypassCache: true, throwOnError: true }).catch(() => null));
+    ?? (() => fetchPublicMenuConfig(fetch, { bypassCache: true, throwOnError: true }).catch(() => null));
   const now = (deps.now ?? (() => new Date()))();
   const generateKey = deps.generateIdempotencyKey ?? newIdempotencyKey;
 

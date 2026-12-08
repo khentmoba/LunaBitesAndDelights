@@ -72,28 +72,57 @@ jobs:
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/service-account.json"
           npx --no-install firebase-tools deploy --only functions --project lunaexpress --non-interactive --force
 
-      # Proves the functions endpoints are up before any client ships: an empty
-      # callable payload must come back as the handler's invalid-argument
-      # (HTTP 400), not a 404/5xx from a missing or broken deployment.
-      # placeOrder with `{}` fails type validation before any order is written,
-      # so this probe creates nothing.
+      # Proves every functions endpoint is up before any client ships: an
+      # empty callable payload must come back as the handler's own error —
+      # invalid-argument (HTTP 400) for public validators, unauthenticated
+      # (HTTP 401) for requireStaff-gated callables — not a 404/5xx from a
+      # missing or broken deployment. `--force` above deletes functions no
+      # longer exported, so probing only a couple of endpoints let a dropped
+      # export deploy green while staff/customers hit 404s. All probes are
+      # safe with `{}` for order/feedback creation: placeOrder/submitFeedback
+      # reject before any write, and staff-gated handlers reject at
+      # requireStaff before touching data. (verifyStaff and
+      # verifyCheckoutPayment do write rate-limit counters before validating,
+      # but only against the ephemeral runner IP — never copy this pattern
+      # to an endpoint that mutates orders or other durable state.
+      # paymongoWebhook is probed the same way: an unsigned POST is rejected
+      # with 401 at signature verification, before any write.)
       - name: Smoke-test Cloud Functions endpoints
         run: |
           set -u
           smoke() {
             name="$1"
             url="$2"
+            expected="$3"
             for attempt in 1 2 3 4 5 6; do
               code=$(curl -sS --max-time 15 --connect-timeout 5 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"data":{}}' "$url" || echo 000)
-              echo "$name smoke attempt $attempt -> $code"
-              [ "$code" = "400" ] && return 0
+              echo "$name smoke attempt $attempt -> $code (expected $expected)"
+              [ "$code" = "$expected" ] && return 0
               sleep 10
             done
-            echo "Cloud Functions smoke failed: expected HTTP 400 from $name"
+            echo "Cloud Functions smoke failed: expected HTTP $expected from $name"
             return 1
           }
-          smoke getOrderStatus 'https://us-central1-lunaexpress.cloudfunctions.net/getOrderStatus'
-          smoke placeOrder 'https://us-central1-lunaexpress.cloudfunctions.net/placeOrder'
+          smoke getOrderStatus 'https://us-central1-lunaexpress.cloudfunctions.net/getOrderStatus' 400
+          smoke placeOrder 'https://us-central1-lunaexpress.cloudfunctions.net/placeOrder' 400
+          smoke verifyStaff 'https://us-central1-lunaexpress.cloudfunctions.net/verifyStaff' 400
+          smoke createCheckoutSession 'https://us-central1-lunaexpress.cloudfunctions.net/createCheckoutSession' 400
+          smoke verifyCheckoutPayment 'https://us-central1-lunaexpress.cloudfunctions.net/verifyCheckoutPayment' 400
+          smoke submitFeedback 'https://us-central1-lunaexpress.cloudfunctions.net/submitFeedback' 400
+          smoke paymongoWebhook 'https://us-central1-lunaexpress.cloudfunctions.net/paymongoWebhook' 401
+          smoke getActiveOrders 'https://us-central1-lunaexpress.cloudfunctions.net/getActiveOrders' 401
+          smoke updateOrderStatus 'https://us-central1-lunaexpress.cloudfunctions.net/updateOrderStatus' 401
+          smoke updateOrderFees 'https://us-central1-lunaexpress.cloudfunctions.net/updateOrderFees' 401
+          smoke sendOrderNotification 'https://us-central1-lunaexpress.cloudfunctions.net/sendOrderNotification' 401
+          smoke getSalesAnalytics 'https://us-central1-lunaexpress.cloudfunctions.net/getSalesAnalytics' 401
+          smoke getLifetimeSalesReport 'https://us-central1-lunaexpress.cloudfunctions.net/getLifetimeSalesReport' 401
+          smoke triggerManualReport 'https://us-central1-lunaexpress.cloudfunctions.net/triggerManualReport' 401
+          smoke getCustomerFeedback 'https://us-central1-lunaexpress.cloudfunctions.net/getCustomerFeedback' 401
+          smoke updateFeedbackStatus 'https://us-central1-lunaexpress.cloudfunctions.net/updateFeedbackStatus' 401
+          smoke updateMenuOverride 'https://us-central1-lunaexpress.cloudfunctions.net/updateMenuOverride' 401
+          smoke saveCustomMenuItem 'https://us-central1-lunaexpress.cloudfunctions.net/saveCustomMenuItem' 401
+          smoke deleteCustomMenuItem 'https://us-central1-lunaexpress.cloudfunctions.net/deleteCustomMenuItem' 401
+          smoke updateStaffPin 'https://us-central1-lunaexpress.cloudfunctions.net/updateStaffPin' 401
 
       - uses: FirebaseExtended/action-hosting-deploy@500ac625ca2dd40cbd15f7659af953801858032a # v0
         with:

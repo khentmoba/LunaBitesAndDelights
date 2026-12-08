@@ -36,8 +36,11 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   );
 }
 
+/** Per-call deadline for CDP sends; a dead Chrome must fail fast, not hang the suite. */
+export const CDP_SEND_TIMEOUT_MS = 30_000;
+
 /** Opens a JSON-RPC WebSocket session to a Chrome DevTools target. */
-export async function connectCdp(wsUrl) {
+export async function connectCdp(wsUrl, { sendTimeoutMs = CDP_SEND_TIMEOUT_MS } = {}) {
   const ws = new WebSocket(wsUrl);
   await new Promise((r, j) => {
     ws.onopen = r;
@@ -46,11 +49,21 @@ export async function connectCdp(wsUrl) {
   let id = 0;
   const pending = new Map();
   const listeners = new Set();
+  const failPending = (err) => {
+    for (const { j, timer } of pending.values()) {
+      clearTimeout(timer);
+      j(err);
+    }
+    pending.clear();
+  };
+  ws.onerror = (e) => failPending(new Error(`CDP WebSocket error: ${e?.message || 'socket error'}`));
+  ws.onclose = () => failPending(new Error('CDP WebSocket closed with calls still pending'));
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.id && pending.has(m.id)) {
-      const { r, j } = pending.get(m.id);
+      const { r, j, timer } = pending.get(m.id);
       pending.delete(m.id);
+      clearTimeout(timer);
       if (m.error) j(new Error(JSON.stringify(m.error)));
       else r(m.result);
     } else if (m.method) {
@@ -60,8 +73,18 @@ export async function connectCdp(wsUrl) {
   const send = (method, params = {}) =>
     new Promise((r, j) => {
       const n = ++id;
-      pending.set(n, { r, j });
-      ws.send(JSON.stringify({ id: n, method, params }));
+      const timer = setTimeout(() => {
+        pending.delete(n);
+        j(new Error(`CDP ${method} timed out after ${sendTimeoutMs}ms`));
+      }, sendTimeoutMs);
+      pending.set(n, { r, j, timer });
+      try {
+        ws.send(JSON.stringify({ id: n, method, params }));
+      } catch (err) {
+        pending.delete(n);
+        clearTimeout(timer);
+        j(err);
+      }
     });
   return { ws, send, on: (fn) => (listeners.add(fn), () => listeners.delete(fn)) };
 }

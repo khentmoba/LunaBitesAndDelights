@@ -471,7 +471,7 @@ window.addEventListener('pagehide', () => {
 });
 
 render();
-watchInactivity();
+watchInactivity(undefined, { pauseWhenHidden: true });
 void (async () => {
   // Preserve a shopper-entered address when opening the map. They can still
   // explicitly move the pin, search, or locate themselves to resolve it.

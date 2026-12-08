@@ -401,18 +401,35 @@ function applyOverridesToMenu(config: MenuConfigData) {
 
 // A failed live-config refresh must be visible: silently keeping the built-in
 // prices can show a stale price (or sell an out-of-stock item) that the server
-// then rejects at checkout. Empty (verified) configs still paint base prices.
-const overridesReady = fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => {
-  if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
-    applyOverridesToMenu(config);
-  }
-  return config;
-}).catch(() => {
-  $<HTMLElement>('[data-config-warn]').hidden = false;
-  return { items: {}, customItems: {} };
-});
+// then rejects at checkout. Empty (verified) configs still paint base prices,
+// so failure resolves to null — distinct from a verified empty config — and
+// card taps / storefront picks refuse to proceed on it. A null result is not
+// permanent: the next tap/pick retries the fetch (liveConfigOrRetry) so a
+// transient failure recovers in place instead of requiring a reload.
+function fetchLiveConfig(): Promise<MenuConfigData | null> {
+  return fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => {
+    $<HTMLElement>('[data-config-warn]').hidden = true;
+    if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
+      applyOverridesToMenu(config);
+    }
+    return config;
+  }).catch(() => {
+    $<HTMLElement>('[data-config-warn]').hidden = false;
+    return null;
+  });
+}
+let overridesReady = fetchLiveConfig();
 let overridesSettled = false;
 void overridesReady.then(() => { overridesSettled = true; });
+
+async function liveConfigOrRetry(): Promise<MenuConfigData | null> {
+  let config = await overridesReady;
+  if (!config) {
+    overridesReady = fetchLiveConfig();
+    config = await overridesReady;
+  }
+  return config;
+}
 
 function showSection(id: string) {
   if (!menuSections.some((s) => s.id === id)) id = menuSections[0]!.id;
@@ -586,7 +603,11 @@ $<HTMLElement>('[data-scroll]').addEventListener('click', async (e) => {
   // server stays authoritative either way; this just avoids the confusing
   // first add that checkout later rejects.
   if (!overridesSettled) toast('Loading live prices…', 2000);
-  await overridesReady;
+  const config = await liveConfigOrRetry();
+  if (!config) {
+    toast('Could not load live prices — check your connection and try again.', 4000);
+    return;
+  }
   if (card.hidden) return;
   const item = items.get(card.dataset.item!);
   if (item) void openSheet(item);
@@ -599,7 +620,11 @@ async function applyPicks() {
   if (!picks.length) return;
   params.delete('pick');
   history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
-  const config = await overridesReady;
+  const config = await liveConfigOrRetry();
+  if (!config) {
+    toast('Could not load live prices — check your connection and try again.', 4000);
+    return;
+  }
   const result = resolvePicks(picks, Date.now(), config.items, config.customItems);
   if (result.skippedOutOfStock > 0 && !result.ready.length && !result.needsChoice.length) {
     toast('That item is currently out of stock.', 4000);
@@ -619,5 +644,5 @@ async function applyPicks() {
 
 showSection(kioskSession.category());
 void applyPicks();
-watchInactivity();
+watchInactivity(undefined, { pauseWhenHidden: true });
 </script>
