@@ -161,6 +161,10 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       }
     }
     if (seq !== fetchSeq) return;
+    // A View-all sheet fetch that raced this refresh may have stored its
+    // (possibly older) list while we were in flight; drop it now so the next
+    // sheet open refetches instead of pinning that stale list.
+    allOrders = null;
     loading = false;
     if (!disposed) render();
   }

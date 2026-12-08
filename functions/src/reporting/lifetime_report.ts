@@ -47,6 +47,16 @@ interface LifeTimeReportParams {
 
 const MAX_DAILY_STATS_DOCS = 3650;
 
+/** Fails loud instead of silently understating totals when a range spans more days than the bounded scan can return. */
+export function ensureLifetimeReportNotTruncated(docCount: number): void {
+  if (docCount > MAX_DAILY_STATS_DOCS) {
+    throw new HttpsError(
+      'failed-precondition',
+      `Report range exceeds ${MAX_DAILY_STATS_DOCS} days. Narrow the date range and try again.`,
+    );
+  }
+}
+
 export const getLifetimeSalesReport = onCall(async (request) => {
   requireStaff(request);
   const db = getFirestore();
@@ -61,9 +71,10 @@ export const getLifetimeSalesReport = onCall(async (request) => {
       // One small doc per trading day instead of every order, bounded to 10 years of daily docs.
       const statsRef = db.collection('dailyStats');
       const statsQuery = isAllTime
-        ? statsRef.orderBy('date', 'desc').limit(MAX_DAILY_STATS_DOCS)
-        : statsRef.where('date', '>=', effectiveStart).where('date', '<=', effectiveEnd).limit(MAX_DAILY_STATS_DOCS);
+        ? statsRef.orderBy('date', 'desc').limit(MAX_DAILY_STATS_DOCS + 1)
+        : statsRef.where('date', '>=', effectiveStart).where('date', '<=', effectiveEnd).limit(MAX_DAILY_STATS_DOCS + 1);
       const statsSnap = await statsQuery.get();
+      ensureLifetimeReportNotTruncated(statsSnap.size);
       days = statsSnap.docs.map((d) => dayFromDoc(d.id, d.data()));
       logger.info(`Lifetime report ${effectiveStart}..${effectiveEnd} from ${statsSnap.size} dailyStats docs`);
     } else {

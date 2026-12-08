@@ -414,6 +414,9 @@ $('[data-clear]').addEventListener('click', () => {
 async function confirm() {
   if (loading) return;
   locateSeq++;
+  // Confirming supersedes any in-flight locate: its finally sees a stale seq
+  // and would otherwise leave `locating` (and the locate button) wedged on.
+  locating = false;
   userInteracted = true;
   clearTimeout(addressTimer);
   loading = true;
