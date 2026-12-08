@@ -238,7 +238,7 @@ export function newIdempotencyKey(): string {
 export async function placeOrder(
   order: Order,
   idempotencyKey?: string,
-): Promise<{ docId: string | null; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; errorCode?: string; errorMessage?: string }> {
+): Promise<{ docId: string | null; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; customerName?: string; customerPhone?: string; customerAddress?: string; errorCode?: string; errorMessage?: string }> {
   const { callFn } = await import('./firebase');
   try {
     const res = await callFn<{
@@ -249,6 +249,9 @@ export async function placeOrder(
       totalAmount?: number;
       items?: OrderItem[];
       fees?: OrderFee[];
+      customerName?: string;
+      customerPhone?: string;
+      customerAddress?: string;
     }>('placeOrder', {
       orderId: order.orderId,
       items: order.items,
@@ -276,6 +279,12 @@ export async function placeOrder(
           : order.totalAmount,
         ...(Array.isArray(res.items) && res.items.length > 0 ? { items: res.items } : {}),
         ...(Array.isArray(res.fees) ? { fees: normalizeFeeList(res.fees) } : {}),
+        // Server-authoritative contact details: on an idempotent retry the
+        // stored (or just-persisted corrected) values describe what the
+        // kitchen sees, so the receipt prefers them over the form values.
+        ...(typeof res.customerName === 'string' && res.customerName ? { customerName: res.customerName } : {}),
+        ...(typeof res.customerPhone === 'string' && res.customerPhone ? { customerPhone: res.customerPhone } : {}),
+        ...(typeof res.customerAddress === 'string' && res.customerAddress ? { customerAddress: res.customerAddress } : {}),
       };
     }
     return { docId: null };

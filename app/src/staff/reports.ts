@@ -264,8 +264,11 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
     tab: 'lifetime',
     title: 'LIFETIME SALES REPORT',
     key: () => {
+      // Date-relative presets (today/thisWeek/...) must be date-scoped like
+      // the dashboard's key: the cache TTL outlives midnight, and an undated
+      // key would paint yesterday's "today" payload as today's after 00:00.
       const range = presetRange(preset, custom);
-      return preset === 'custom' && range
+      return range
         ? `lifetime:${preset}:${range.startDate}:${range.endDate}`
         : `lifetime:${preset}`;
     },

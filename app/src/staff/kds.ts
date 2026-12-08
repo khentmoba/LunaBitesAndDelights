@@ -305,7 +305,11 @@ ${staffNav('kds', getStaff())}
       const res = await staffCall<{ success?: boolean; alreadySent?: boolean; inFlight?: boolean }>(
         'sendOrderNotification',
         { orderDocId: orderId, orderNumber: String(o.orderNumber ?? orderId) },
-        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.' },
+        // Match the server callable's 120s timeout: a split Telegram delivery
+        // can legitimately take ~86s worst-case, far beyond the 15s default,
+        // and a client-side deadline would report failure for a send that
+        // still lands (the card stays disabled via `updating` meanwhile).
+        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.', timeoutSecs: 120 },
       );
       if (disposed) return;
       if (!res.ok) {

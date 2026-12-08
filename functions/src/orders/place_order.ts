@@ -66,6 +66,73 @@ export function matchesIdempotencyHash(
   return existing.entryType === entryType && existing.idempotencyHash === legacyHash;
 }
 
+/**
+ * Order-identity fingerprint: the same canonical payload as
+ * {@link orderPayloadFingerprint} with contact details blanked. A retry that
+ * only fixes a name/phone/address typo is still the same order — contact
+ * fields are who the kitchen calls, not what was ordered — so they must not
+ * turn a dedupe into a duplicate order when the client reuses its key.
+ */
+export function orderIdentityFingerprint(
+  input: Parameters<typeof orderPayloadFingerprint>[0],
+): string {
+  return orderPayloadFingerprint({ ...input, customerName: '', customerPhone: '', customerAddress: '' });
+}
+
+function storedFingerprintItems(
+  existing: { items?: unknown },
+): Array<{ name: string; variant: string; price: number; quantity: number }> {
+  if (!Array.isArray(existing.items)) return [];
+  return existing.items.map((raw) => {
+    const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    return {
+      name: typeof r.name === 'string' ? r.name : '',
+      variant: typeof r.variant === 'string' ? r.variant : '',
+      price: typeof r.price === 'number' && Number.isFinite(r.price) ? r.price : 0,
+      quantity: typeof r.quantity === 'number' && Number.isFinite(r.quantity) ? r.quantity : 0,
+    };
+  });
+}
+
+/**
+ * True when `existing` is the same order as the incoming retry: either the
+ * full payload hash matches, or the contact-blanked identity matches (the
+ * retry only edited name/phone/address). A genuinely different cart under
+ * the same key still does not match, because items, fees, type, payment
+ * method, entry type and pin coordinates are all part of the identity.
+ */
+export function matchesIdempotentOrder(
+  existing: {
+    idempotencyHash?: unknown;
+    entryType?: unknown;
+    type?: unknown;
+    paymentMethod?: unknown;
+    lat?: unknown;
+    lng?: unknown;
+    items?: unknown;
+    fees?: unknown;
+  },
+  currentHash: string,
+  legacyHash: string,
+  entryType: string,
+  incomingIdentityHash: string,
+): boolean {
+  if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) return true;
+  const storedIdentity = orderIdentityFingerprint({
+    entryType: typeof existing.entryType === 'string' && existing.entryType ? existing.entryType : 'Kiosk',
+    type: typeof existing.type === 'string' ? existing.type : '',
+    paymentMethod: typeof existing.paymentMethod === 'string' ? existing.paymentMethod : '',
+    customerName: '',
+    customerPhone: '',
+    customerAddress: '',
+    lat: typeof existing.lat === 'number' && Number.isFinite(existing.lat) ? existing.lat : null,
+    lng: typeof existing.lng === 'number' && Number.isFinite(existing.lng) ? existing.lng : null,
+    items: storedFingerprintItems(existing),
+    fees: normalizeStoredFees(existing.fees),
+  });
+  return storedIdentity === incomingIdentityHash;
+}
+
 /** Canonical SHA-256 fingerprint of an order payload to prevent cross-user idempotency collisions. */
 export function orderPayloadFingerprint(input: {
   entryType?: string;
@@ -239,20 +306,71 @@ export const placeOrder = onCall(async (request) => {
     };
     const currentHash = orderPayloadFingerprint(fpInput);
     const legacyHash = legacyOrderPayloadFingerprint(fpInput);
-    if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) {
-      await refundRateSlot();
-      logger.info(`Order ${String(existing.orderId || '')} (${idempotentRef.id}) deduplicated via idempotencyKey`);
-      return {
-        success: true,
-        docId: idempotentRef.id,
-        orderId: String(existing.orderId || ''),
-        totalAmount: Number(existing.totalAmount ?? 0),
-        items: Array.isArray(existing.items) ? existing.items : candidateItems,
-        fees: normalizeStoredFees(existing.fees),
-        ...(typeof existing.statusToken === 'string' && existing.statusToken
-          ? { statusToken: existing.statusToken }
-          : {}),
-      };
+    const identityHash = orderIdentityFingerprint(fpInput);
+    if (matchesIdempotentOrder(existing, currentHash, legacyHash, entryType, identityHash)) {
+      // Matched order: dedupe HERE, never by falling through to live-menu
+      // revalidation below — a price/stock edit mid-retry would throw there,
+      // the client would clear the idempotency key, and the next tap would
+      // place a duplicate order. A contact-only correction is persisted
+      // inside this branch's transaction instead (re-read, Pending-only),
+      // so the corrected details reach the kitchen without re-pricing.
+      const mirrorRef = db.collection(KDS_COLLECTION).doc(idempotentRef.id);
+      const outcome = await db.runTransaction(async (tx) => {
+        const freshSnap = await tx.get(idempotentRef);
+        if (!freshSnap.exists) return null;
+        const fresh = freshSnap.data()!;
+        // The doc still exists but stopped matching since the early read
+        // (e.g. a concurrent staff fee edit): reject like the main
+        // transaction below instead of falling through to live-menu
+        // revalidation, which could throw and orphan the committed order.
+        if (!matchesIdempotentOrder(fresh, currentHash, legacyHash, entryType, identityHash)) {
+          throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
+        }
+        const freshContactChanged =
+          String(fresh.customerName ?? '') !== customerName ||
+          String(fresh.customerPhone ?? '') !== customerPhone ||
+          String(fresh.customerAddress ?? '') !== customerAddressForHash;
+        const persistContact = freshContactChanged && fresh.status === 'Pending';
+        if (persistContact) {
+          tx.update(idempotentRef, {
+            customerName,
+            customerPhone,
+            customerAddress: customerAddressForHash,
+          });
+          const merged = { ...fresh, customerName, customerPhone, customerAddress: customerAddressForHash };
+          if (isOrderVisibleInKds(merged)) {
+            tx.set(mirrorRef, buildKdsMirrorWrite(idempotentRef.id, merged, Date.now()));
+          }
+        }
+        return {
+          orderId: String(fresh.orderId || ''),
+          totalAmount: Number(fresh.totalAmount ?? 0),
+          items: Array.isArray(fresh.items) ? fresh.items : candidateItems,
+          fees: normalizeStoredFees(fresh.fees),
+          customerName: persistContact ? customerName : String(fresh.customerName ?? ''),
+          customerPhone: persistContact ? customerPhone : String(fresh.customerPhone ?? ''),
+          customerAddress: persistContact ? customerAddressForHash : String(fresh.customerAddress ?? ''),
+          statusToken: typeof fresh.statusToken === 'string' && fresh.statusToken ? fresh.statusToken : '',
+        };
+      });
+      if (outcome) {
+        await refundRateSlot();
+        logger.info(`Order ${outcome.orderId} (${idempotentRef.id}) deduplicated via idempotencyKey`);
+        return {
+          success: true,
+          docId: idempotentRef.id,
+          orderId: outcome.orderId,
+          totalAmount: outcome.totalAmount,
+          items: outcome.items,
+          fees: outcome.fees,
+          customerName: outcome.customerName,
+          customerPhone: outcome.customerPhone,
+          customerAddress: outcome.customerAddress,
+          ...(outcome.statusToken ? { statusToken: outcome.statusToken } : {}),
+        };
+      }
+      // The doc vanished between the early read and this transaction: fall
+      // through so the transactional path below decides.
     }
     // Do not reject yet: custom items resolved by menuItemId may canonicalize
     // their name during validateAndPriceItems; let the transactional check decide.
@@ -314,14 +432,35 @@ export const placeOrder = onCall(async (request) => {
     };
     const idempotencyHash = orderPayloadFingerprint(fingerprintInput);
     const legacyHash = legacyOrderPayloadFingerprint(fingerprintInput);
+    const identityHash = orderIdentityFingerprint(fingerprintInput);
     const ref = db.collection('orders').doc(idempotentOrderDocId(rawIdempotencyKey));
     const mirrorRef = db.collection(KDS_COLLECTION).doc(ref.id);
     const outcome = await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (snap.exists) {
         const existing = snap.data()!;
-        if (!matchesIdempotencyHash(existing, idempotencyHash, legacyHash, entryType)) {
+        if (!matchesIdempotentOrder(existing, idempotencyHash, legacyHash, entryType, identityHash)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
+        }
+        // Same order, corrected contact details: persist the fix (and its
+        // KDS mirror) while the order is still Pending. Past Pending the
+        // kitchen may already be working from the original details, so the
+        // stored ones stay authoritative.
+        const contactChanged =
+          String(existing.customerName ?? '') !== customerName ||
+          String(existing.customerPhone ?? '') !== customerPhone ||
+          String(existing.customerAddress ?? '') !== payload.customerAddress;
+        const persistContact = contactChanged && existing.status === 'Pending';
+        if (persistContact) {
+          tx.update(ref, {
+            customerName,
+            customerPhone,
+            customerAddress: payload.customerAddress,
+          });
+          const merged = { ...existing, customerName, customerPhone, customerAddress: payload.customerAddress };
+          if (isOrderVisibleInKds(merged)) {
+            tx.set(mirrorRef, buildKdsMirrorWrite(ref.id, merged, Date.now()));
+          }
         }
         return {
           deduplicated: true,
@@ -329,6 +468,9 @@ export const placeOrder = onCall(async (request) => {
           totalAmount: Number(existing.totalAmount ?? totalAmount),
           items: Array.isArray(existing.items) ? existing.items : items,
           fees: normalizeStoredFees(existing.fees),
+          customerName: persistContact ? customerName : String(existing.customerName ?? ''),
+          customerPhone: persistContact ? customerPhone : String(existing.customerPhone ?? ''),
+          customerAddress: persistContact ? payload.customerAddress : String(existing.customerAddress ?? ''),
           statusToken: typeof existing.statusToken === 'string' ? existing.statusToken : '',
         };
       }
@@ -336,7 +478,10 @@ export const placeOrder = onCall(async (request) => {
       if (visibleInKds) {
         tx.set(mirrorRef, buildKdsMirrorWrite(ref.id, payload, nowTs.toMillis()));
       }
-      return { deduplicated: false, orderId, totalAmount, items, fees, statusToken };
+      return {
+        deduplicated: false, orderId, totalAmount, items, fees, statusToken,
+        customerName: payload.customerName, customerPhone: payload.customerPhone, customerAddress: payload.customerAddress,
+      };
     });
     if (outcome.deduplicated) {
       await refundRateSlot();
@@ -348,11 +493,17 @@ export const placeOrder = onCall(async (request) => {
         totalAmount: outcome.totalAmount,
         items: outcome.items,
         fees: outcome.fees,
+        customerName: outcome.customerName,
+        customerPhone: outcome.customerPhone,
+        customerAddress: outcome.customerAddress,
         ...(outcome.statusToken ? { statusToken: outcome.statusToken } : {}),
       };
     }
     logger.info(`Order ${orderId} (${ref.id}) placed via callable [${entryType}/${type}/${paymentMethod}]`);
-    return { success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken };
+    return {
+      success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken,
+      customerName: payload.customerName, customerPhone: payload.customerPhone, customerAddress: payload.customerAddress,
+    };
   }
 
   const ref = db.collection('orders').doc();
@@ -366,5 +517,8 @@ export const placeOrder = onCall(async (request) => {
   }
 
   logger.info(`Order ${orderId} (${ref.id}) placed via callable [${entryType}/${type}/${paymentMethod}]`);
-  return { success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken };
+  return {
+    success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken,
+    customerName: payload.customerName, customerPhone: payload.customerPhone, customerAddress: payload.customerAddress,
+  };
 });

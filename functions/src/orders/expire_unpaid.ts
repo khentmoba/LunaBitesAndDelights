@@ -21,14 +21,17 @@ export function isStaleUnpaidOrder(
   if (!data || !EXPIRABLE_PAYMENT_STATUSES.includes(data.paymentStatus)) return false;
   const iso = toIsoTimestamp(data.timestamp);
   const tsMs = Date.parse(iso);
-  if (!Number.isFinite(tsMs) || tsMs <= 0) return false;
   // A fresh PayMongo session re-opens the payment window: the customer can still
   // be mid-GCash on an order older than 24h, so measure from the later of the
   // order timestamp and the last session minted for it.
   const checkoutMs = typeof data.checkoutCreatedAt === 'number' && Number.isFinite(data.checkoutCreatedAt)
     ? data.checkoutCreatedAt
     : 0;
-  const lastActivityMs = Math.max(tsMs, checkoutMs);
+  // Only bail when both timestamps are unusable: a legacy/hand-written doc
+  // with a missing timestamp (toIsoTimestamp falls back to the epoch) must
+  // still expire once its checkout session is older than the window.
+  if ((!Number.isFinite(tsMs) || tsMs <= 0) && checkoutMs <= 0) return false;
+  const lastActivityMs = Math.max(Number.isFinite(tsMs) && tsMs > 0 ? tsMs : 0, checkoutMs);
   return nowMs - lastActivityMs >= STALE_UNPAID_AGE_MS;
 }
 

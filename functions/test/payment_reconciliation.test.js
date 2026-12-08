@@ -29,6 +29,8 @@ const {
   orderPayloadFingerprint,
   legacyOrderPayloadFingerprint,
   matchesIdempotencyHash,
+  orderIdentityFingerprint,
+  matchesIdempotentOrder,
 } = require('../lib/orders/place_order');
 const { clientIpFromRequest } = require('../lib/util/security');
 const { isCountableOrder } = require('../lib/util');
@@ -506,6 +508,94 @@ test('orderPayloadFingerprint is deterministic and detects payload tampering', (
   assert.strictEqual(
     matchesIdempotencyHash({ idempotencyHash: legacy, entryType: 'Kiosk' }, currentKiosk, legacy, 'Staff'),
     false,
+  );
+});
+
+test('idempotent retry that only edits contact details still matches the same order', () => {
+  // Regression: a committed-but-unacknowledged submit retried after the
+  // customer fixes a name/address typo reused the idempotency key, missed
+  // the full-payload hash, cleared the key and placed a DUPLICATE order.
+  const submitted = {
+    entryType: 'Kiosk',
+    type: 'Delivery',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: '12 Mango St',
+    lat: 9.02,
+    lng: 125.51,
+    items: [{ name: 'Classic Lemonade', variant: '', price: 49, quantity: 2 }],
+    fees: [],
+  };
+  const existing = {
+    idempotencyHash: orderPayloadFingerprint(submitted),
+    entryType: 'Kiosk',
+    type: 'Delivery',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: '12 Mango St',
+    lat: 9.02,
+    lng: 125.51,
+    items: [{ name: 'Classic Lemonade', variant: '', price: 49, quantity: 2 }],
+    fees: [],
+  };
+  const retry = { ...submitted, customerName: 'Ana Reyes Santos', customerAddress: '12 Mango St near 7/11' };
+  assert.strictEqual(
+    matchesIdempotencyHash(existing, orderPayloadFingerprint(retry), legacyOrderPayloadFingerprint(retry), 'Kiosk'),
+    false,
+    'full hash alone misses a contact-only edit (the original bug)',
+  );
+  assert.strictEqual(
+    orderIdentityFingerprint(retry),
+    orderIdentityFingerprint(submitted),
+    'identity fingerprint ignores contact details',
+  );
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(retry),
+      legacyOrderPayloadFingerprint(retry),
+      'Kiosk',
+      orderIdentityFingerprint(retry),
+    ),
+    true,
+    'contact-only edit dedupes instead of duplicating',
+  );
+  // A genuinely different cart under the same key must still be rejected.
+  const differentCart = { ...submitted, items: [{ name: 'Classic Lemonade', variant: '', price: 49, quantity: 3 }] };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(differentCart),
+      legacyOrderPayloadFingerprint(differentCart),
+      'Kiosk',
+      orderIdentityFingerprint(differentCart),
+    ),
+    false,
+  );
+  const differentMethod = { ...submitted, paymentMethod: 'GCash' };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(differentMethod),
+      legacyOrderPayloadFingerprint(differentMethod),
+      'Kiosk',
+      orderIdentityFingerprint(differentMethod),
+    ),
+    false,
+  );
+  const staffRetry = { ...submitted, entryType: 'Staff' };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(staffRetry),
+      legacyOrderPayloadFingerprint(staffRetry),
+      'Staff',
+      orderIdentityFingerprint(staffRetry),
+    ),
+    false,
+    'entryType is part of order identity',
   );
 });
 

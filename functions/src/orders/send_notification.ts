@@ -547,15 +547,28 @@ export async function notifyOrderOnce(
 // ones being returned first.
 const RECONCILE_BATCH_LIMIT = 200;
 const RECONCILE_CONCURRENCY = 5;
+// Wall-clock budget for one sweep (scheduled timeout is 540s). Each failed
+// send can take ~31.5s (text) to ~86s (split delivery), so an unbounded
+// 200-candidate sweep at concurrency 5 could run ~1260s: the platform kill
+// would lose the invocation before the payments pass ever runs. Mirrors the
+// feedback sweep's FEEDBACK_RECONCILE_BUDGET_MS pattern (notes.ts).
+export const RECONCILE_BUDGET_MS = 420_000;
 
-/** Runs work in bounded chunks so one slow send cannot stall the whole sweep. */
+/**
+ * Runs work in bounded chunks so one slow send cannot stall the whole sweep.
+ * `shouldStop`, when given, is checked before each chunk starts: once it
+ * returns true no new work is started and the remaining items are deferred
+ * to the next sweep (their attempt counters stay untouched).
+ */
 async function runBounded<T, R>(
   items: T[],
   concurrency: number,
   work: (item: T) => Promise<R>,
+  shouldStop?: () => boolean,
 ): Promise<R[]> {
   const results: R[] = [];
   for (let i = 0; i < items.length; i += concurrency) {
+    if (shouldStop?.()) break;
     const chunk = items.slice(i, i + concurrency);
     // Each worker catches its own errors, so no send can reject the whole batch.
     results.push(...await Promise.all(chunk.map(work)));
@@ -585,6 +598,8 @@ async function reconcileNotificationBatch(
     nowMs: number;
     maxAttempts: number;
     concurrency: number;
+    budgetMs?: number;
+    clock?: () => number;
     skipBeforeClaim?: (orderDoc: FirebaseFirestore.QueryDocumentSnapshot, notifData: Record<string, any> | undefined) => boolean;
     deliver: (orderDocId: string, orderData: Record<string, any>) => Promise<{ sent: boolean }>;
   },
@@ -592,6 +607,9 @@ async function reconcileNotificationBatch(
   if (candidates.length === 0) {
     return { checked: checkedCount, retried: 0, sent: 0, failed: 0 };
   }
+  const clock = opts.clock ?? Date.now;
+  const budgetMs = opts.budgetMs ?? RECONCILE_BUDGET_MS;
+  const startedAtMs = clock();
 
   const notifSnaps = await db.getAll(...candidates.map((doc) =>
     db.collection(ORDER_NOTIFICATIONS_COLLECTION).doc(doc.id),
@@ -626,7 +644,15 @@ async function reconcileNotificationBatch(
     } catch (err) {
       return { orderDocId: orderDoc.id, orderData, priorAttempts, sent: false, error: err };
     }
-  });
+  }, () => clock() - startedAtMs > budgetMs);
+  const deferred = jobs.length - outcomes.length;
+  if (deferred > 0) {
+    logger.warn(`${spec.label} reconciliation: time budget exhausted; deferring ${deferred} order(s) to the next sweep`, {
+      elapsedMs: clock() - startedAtMs,
+      budgetMs,
+      deferred,
+    });
+  }
 
   let sent = 0;
   let failed = 0;
@@ -644,7 +670,7 @@ async function reconcileNotificationBatch(
     }
   }
 
-  return { checked: checkedCount, retried: jobs.length, sent, failed };
+  return { checked: checkedCount, retried: outcomes.length, sent, failed };
 }
 
 /**
@@ -660,6 +686,8 @@ export async function reconcileMissedOrderNotifications(
     maxAttempts?: number;
     limit?: number;
     concurrency?: number;
+    budgetMs?: number;
+    clock?: () => number;
     paidDocs?: FirebaseFirestore.QueryDocumentSnapshot[];
   } = {},
 ): Promise<{ checked: number; retried: number; sent: number; failed: number }> {
@@ -716,6 +744,8 @@ export async function reconcileMissedOrderNotifications(
     nowMs,
     maxAttempts,
     concurrency,
+    budgetMs: opts.budgetMs,
+    clock: opts.clock,
     skipBeforeClaim: (orderDoc, notifData) => {
       const terminal = orderDoc.data().status === 'Cancelled' || orderDoc.data().status === 'Completed';
       return terminal && !hasOrderNotificationState(notifData);
@@ -738,6 +768,8 @@ export async function reconcileMissedPaymentNotifications(
     maxAttempts?: number;
     limit?: number;
     concurrency?: number;
+    budgetMs?: number;
+    clock?: () => number;
     paidDocs?: FirebaseFirestore.QueryDocumentSnapshot[];
   } = {},
 ): Promise<{ checked: number; retried: number; sent: number; failed: number }> {
@@ -776,6 +808,8 @@ export async function reconcileMissedPaymentNotifications(
     nowMs,
     maxAttempts,
     concurrency,
+    budgetMs: opts.budgetMs,
+    clock: opts.clock,
     deliver: (orderDocId, orderData) => notifyPaymentConfirmedOnce(orderDocId, orderData, { db, source: 'reconciler' }),
   });
 }
@@ -784,6 +818,8 @@ export async function runOrderNotificationReconciliation(
   db: Firestore = getFirestore(),
   opts: {
     nowMs?: number;
+    budgetMs?: number;
+    clock?: () => number;
     runOrders?: typeof reconcileMissedOrderNotifications;
     runPayments?: typeof reconcileMissedPaymentNotifications;
   } = {},
@@ -792,6 +828,10 @@ export async function runOrderNotificationReconciliation(
   payments: { checked: number; retried: number; sent: number; failed: number };
 }> {
   const nowMs = opts.nowMs ?? Date.now();
+  const clock = opts.clock ?? Date.now;
+  const totalBudgetMs = opts.budgetMs ?? RECONCILE_BUDGET_MS;
+  const startedAtMs = clock();
+  const remainingBudgetMs = () => Math.max(0, totalBudgetMs - (clock() - startedAtMs));
   const paidSnap = await db.collection('orders')
     .where('paidAt', '>=', new Date(nowMs - RECONCILE_LOOKBACK_MS).toISOString())
     .orderBy('paidAt', 'desc')
@@ -802,11 +842,18 @@ export async function runOrderNotificationReconciliation(
   const runOrders = opts.runOrders ?? reconcileMissedOrderNotifications;
   const runPayments = opts.runPayments ?? reconcileMissedPaymentNotifications;
   const emptySummary = { checked: 0, retried: 0, sent: 0, failed: 0 };
-  const orders = await runOrders(db, { nowMs, paidDocs: paidSnap.docs }).catch((err: unknown) => {
+  // The orders pass is capped at half the shared budget so a Telegram outage
+  // backlog there cannot consume the whole invocation and starve the
+  // payments pass; whatever the orders pass leaves unused rolls into the
+  // payments pass's remaining budget. Both passes stop starting new sends
+  // past their budget, so the invocation returns well before the 540s
+  // platform timeout and deferred work resumes on the next 5-minute tick.
+  const ordersBudgetMs = Math.min(remainingBudgetMs(), Math.floor(totalBudgetMs / 2));
+  const orders = await runOrders(db, { nowMs, paidDocs: paidSnap.docs, budgetMs: ordersBudgetMs, clock }).catch((err: unknown) => {
     logger.error('Order notification reconciliation pass failed', err);
     return { ...emptySummary };
   });
-  const payments = await runPayments(db, { nowMs, paidDocs: paidSnap.docs }).catch((err: unknown) => {
+  const payments = await runPayments(db, { nowMs, paidDocs: paidSnap.docs, budgetMs: remainingBudgetMs(), clock }).catch((err: unknown) => {
     logger.error('Payment notification reconciliation pass failed', err);
     return { ...emptySummary };
   });

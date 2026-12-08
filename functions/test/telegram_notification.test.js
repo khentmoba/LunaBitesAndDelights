@@ -1351,4 +1351,99 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
       if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
     }
   });
+
+  test('reconcileMissedOrderNotifications stops starting sends past its time budget and defers the rest untouched', async () => {
+    const { reconcileMissedOrderNotifications } = require('../lib/orders/send_notification');
+    const { setBot } = require('../lib/telegram_api');
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = '123456:TESTTOKEN';
+    process.env.TELEGRAM_CHAT_ID = 'chatA';
+    const nowMs = 1_750_000_000_000;
+    const notifDocs = new Map();
+    // Fake wall clock: every Telegram send "takes" 1s of budget time, like a
+    // slow/outage-bound send would against the real clock.
+    let fakeNow = 0;
+    let sendCalls = 0;
+    const orderDocs = Array.from({ length: 6 }, (_, i) => ({
+      id: `ord_budget_${i}`,
+      data: () => ({
+        orderId: `LU-BUDGET-${i}`,
+        customerName: 'Ana',
+        type: 'Pickup',
+        paymentMethod: 'Cash',
+        paymentStatus: 'NOT PAID',
+        status: 'Pending',
+        totalAmount: 99,
+        items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 99, quantity: 1 }],
+        timestamp: { toMillis: () => nowMs - 300_000, toDate: () => new Date(nowMs - 300_000) },
+      }),
+    }));
+    const fakeDb = {
+      collection(name) {
+        const q = {
+          doc(id) {
+            return {
+              id,
+              collection: name,
+              async set(data) {
+                notifDocs.set(id, { ...(notifDocs.get(id) || {}), ...data });
+              },
+            };
+          },
+          where() { return q; },
+          orderBy() { return q; },
+          limit() { return q; },
+          async get() { return { docs: orderDocs }; },
+        };
+        return q;
+      },
+      async getAll(...refs) {
+        return refs.map(() => ({ exists: false, data: () => undefined }));
+      },
+      async runTransaction(fn) {
+        return fn({
+          async get(ref) {
+            const d = notifDocs.get(ref.id);
+            return { exists: !!d, data: () => d };
+          },
+          set(ref, data) {
+            notifDocs.set(ref.id, { ...(notifDocs.get(ref.id) || {}), ...data });
+          },
+          update(ref, data) {
+            notifDocs.set(ref.id, { ...(notifDocs.get(ref.id) || {}), ...data });
+          },
+        });
+      },
+    };
+    setBot({
+      async sendMessage() { sendCalls++; fakeNow += 1000; return { message_id: 1 }; },
+      async sendPhoto() { sendCalls++; fakeNow += 1000; return { message_id: 2 }; },
+    });
+    try {
+      const summary = await reconcileMissedOrderNotifications(fakeDb, {
+        nowMs,
+        paidDocs: [],
+        concurrency: 1,
+        budgetMs: 2500,
+        clock: () => fakeNow,
+      });
+      assert.ok(summary.retried >= 1, 'at least one send starts inside the budget');
+      assert.ok(summary.retried < orderDocs.length, 'sweep stops starting new sends once the budget is exhausted');
+      assert.equal(summary.sent, summary.retried, 'every started send completed');
+      assert.ok(sendCalls >= summary.retried, 'started sends actually reached Telegram');
+      assert.ok(fakeNow > 2500, 'fake clock advanced past the budget during the sweep');
+      assert.ok(notifDocs.get(orderDocs[0].id), 'first doc was attempted and claimed');
+      assert.equal(
+        notifDocs.get(orderDocs[summary.retried].id),
+        undefined,
+        'the first deferred doc was never claimed (attempt counters untouched)',
+      );
+      assert.equal(notifDocs.get(orderDocs[orderDocs.length - 1].id), undefined, 'last deferred doc untouched');
+    } finally {
+      setBot(null);
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
 });
