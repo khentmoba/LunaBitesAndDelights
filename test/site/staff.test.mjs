@@ -138,6 +138,13 @@ test('kitchen filters and search', () => {
   assert.deepEqual(kds.filterOrders(orders, 'Others', '').map((o) => o.id), ['d']);
   assert.deepEqual(kds.filterOrders(orders, 'ALL', 'milo').map((o) => o.id), ['b']);
   assert.deepEqual(kds.filterOrders(orders, 'ALL', ' lu-003 ').map((o) => o.id), ['c']);
+  // A staff-entered Pickup keeps its own chip instead of also matching
+  // Walk-In; only a typeless staff order (the legacy walk-in shape) joins it.
+  const staffPickup = { id: 'e', orderNumber: 'LU-005', type: 'Pickup', entryType: 'Staff', customerName: 'Eli', timestamp: '2026-11-15T05:00:00.000Z', items: [] };
+  const legacyStaff = { id: 'f', orderNumber: 'LU-006', entryType: 'Staff', customerName: 'Fay', timestamp: '2026-11-15T06:00:00.000Z', items: [] };
+  assert.deepEqual(kds.filterOrders([...orders, staffPickup], 'Walk-In', '').map((o) => o.id), ['c'], 'staff Pickup must not appear under Walk-In');
+  assert.deepEqual(kds.filterOrders([...orders, staffPickup], 'Pickup', '').map((o) => o.id), ['b', 'e']);
+  assert.deepEqual(kds.filterOrders([...orders, legacyStaff], 'Walk-In', '').map((o) => o.id), ['c', 'f'], 'typeless staff orders are still walk-ins');
 });
 
 test('kitchen ticket omits address for non-delivery Others orders', () => {
@@ -635,6 +642,43 @@ test('createKdsFeed keeps polling while truncated so preserved orders reconcile'
   // The poll's own scan was complete (truncated: false), but the live window
   // is still truncated, so the snapshot must keep reporting truncated.
   assert.equal(feed.getSnapshot().truncated, true);
+  feed.dispose();
+});
+
+test('createKdsFeed does not bump ordersVersion for an unchanged poll, but does when orders or the projection change', async () => {
+  const clock = createFakeClock();
+  let serverOrders = [{ id: 'o1', orderNumber: '101', status: 'Pending', timestamp: '2026-12-07T00:00:00Z', items: [{ name: 'S3', quantity: 1 }], total: 60 }];
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => ({ success: true, orders: serverOrders, truncated: false, scanned: serverOrders.length }),
+      onAuthExpired: () => {},
+    }),
+    listen: async () => () => {},
+  });
+
+  await feed.open();
+  await feed.sync({ force: true });
+  const v1 = feed.getSnapshot().ordersVersion;
+  assert.ok(v1 > 0, 'first publish bumps ordersVersion');
+
+  // The 20s poll returning the same orders must not trigger a board rebuild.
+  await feed.sync({ force: true });
+  assert.equal(feed.getSnapshot().ordersVersion, v1, 'unchanged poll must not bump ordersVersion');
+
+  // A real change (status moved) still bumps and repaints.
+  serverOrders = [{ ...serverOrders[0], status: 'Preparing' }];
+  await feed.sync({ force: true });
+  const v2 = feed.getSnapshot().ordersVersion;
+  assert.ok(v2 > v1, 'changed poll must bump ordersVersion');
+  assert.equal(feed.getSnapshot().orders[0].status, 'Preparing');
+
+  // Toggling the History projection bumps even when the visible list is the
+  // same, so the Completed column/tab can appear or disappear.
+  feed.setShowCompleted(true);
+  assert.ok(feed.getSnapshot().ordersVersion > v2, 'showCompleted toggle must bump ordersVersion');
   feed.dispose();
 });
 

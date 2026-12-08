@@ -275,7 +275,9 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
     console.error('Staff screen failed to mount', e);
     renderMountError(s, path);
   }
-  window.scrollTo(0, opts.scrollTo ?? scrollMemo.get(path) ?? 0);
+  // scrollMemo is keyed by pathname (see the save above); a path carrying a
+  // query string must look up the same key or the restore position is lost.
+  window.scrollTo(0, opts.scrollTo ?? scrollMemo.get(path.split('?')[0] ?? path) ?? 0);
   noteAppNavigation();
   announce(mounted ? s.label : `${s.label} failed to load`);
   focusScreen(host);

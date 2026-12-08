@@ -187,7 +187,10 @@ export function filterOrders(list: KdsOrder[], typeFilter: TypeFilter, query: st
       if (typeFilter === 'Delivery') return type.includes('delivery');
       if (typeFilter === 'Pickup') return type.includes('pickup');
       if (typeFilter === 'Others') return type.includes('others');
-      return type.includes('walk-in') || (!type.includes('others') && (o.entryType ?? '').toLowerCase().includes('staff'));
+      // Staff-entered orders without a stored type are the legacy walk-ins;
+      // a staff Pickup/Delivery order keeps its own chip instead of also
+      // appearing under Walk-In.
+      return type.includes('walk-in') || (!type && (o.entryType ?? '').toLowerCase().includes('staff'));
     });
   }
   const q = query.trim().toLowerCase();
