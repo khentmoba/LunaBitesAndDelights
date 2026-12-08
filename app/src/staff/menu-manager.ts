@@ -43,6 +43,24 @@ export const DRINK_SUBGROUP_OPTIONS: readonly { id: string; label: string }[] = 
 const DRINK_SUBGROUP_LABELS = new Map(DRINK_SUBGROUP_OPTIONS.map((o) => [o.id, o.label]));
 const SECTION_TITLES = new Map(menuSections.map((s) => [s.id, s.title]));
 
+/**
+ * Serializes async tasks onto one promise chain: each task starts only
+ * after the previous one settles (success or failure), and callers still
+ * receive their own task's result. Used for menu mutations so concurrent
+ * full-map responses cannot be applied out of order.
+ */
+export function createSerialQueue(): <T>(task: () => Promise<T>) => Promise<T> {
+  let chain: Promise<unknown> = Promise.resolve();
+  return (task) => {
+    const run = chain.then(task, task);
+    chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
+
 /** Parses a peso text field into a validated whole-number price, or null if invalid. */
 export function parsePesoInput(raw: string): number | null {
   const trimmed = raw.trim();
@@ -310,19 +328,11 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let entries: CatalogEntry[] = buildCatalogEntries();
   let byId = new Map(entries.map((e) => [e.item.id, e]));
   const busyIds = new Set<string>();
-  // Serializes every full-snapshot mutation (price/stock save, custom-item
-  // save, delete) so a slower earlier response cannot overwrite a newer
-  // snapshot: each server response reflects every mutation applied when it
-  // answered, which is only safe to apply in the order requests were sent.
-  let mutationChain: Promise<void> = Promise.resolve();
-  function enqueueMutation<T>(task: () => Promise<T>): Promise<T> {
-    const run = mutationChain.then(task, task);
-    mutationChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  }
+  /** Every menu mutation (price/stock save, custom save, delete) runs one at
+   *  a time through this queue. Each callable returns the full server map,
+   *  so two concurrent mutations for different items could otherwise land
+   *  out of order and the older payload would revert the newer one in the UI. */
+  const enqueueMutation = createSerialQueue();
   /** Unsaved typed price values keyed by dirtyPriceKey; re-renders re-apply them. */
   const dirtyPrices = new Map<string, string>();
   let confirmDeleteId: string | null = null;
@@ -332,7 +342,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let formSaving = false;
   /** Bumped on every open/close so an in-flight save cannot clobber a newer form. */
   let formGeneration = 0;
-  /** Bumped on every photo pick/clear so a slower earlier compression cannot overwrite the current photo. */
+  /** Bumped on every photo pick/clear and form open/close so a slower earlier
+   *  compression cannot overwrite the current photo (or attach to a newer form). */
   let photoGeneration = 0;
   let formError: string | null = null;
   let editingId: string | null = null;
@@ -386,6 +397,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   function openAddForm() {
     formGeneration += 1;
+    photoGeneration += 1;
     editingId = null;
     formName = '';
     formPrice = '';
@@ -402,6 +414,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   function openEditForm(item: CustomMenuItem) {
     formGeneration += 1;
+    photoGeneration += 1;
     editingId = item.id;
     formName = item.name;
     formPrice = String(item.price);
@@ -418,6 +431,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   function closeForm() {
     formGeneration += 1;
+    photoGeneration += 1;
     formOpen = false;
     formError = null;
     editingId = null;
@@ -688,7 +702,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     const savingDescription = formDescription;
     const savingImageDataUrl = formImageDataUrl;
     formSaving = true;
-    formError = null;
+    if (savingGeneration === formGeneration) formError = null;
     renderEditor();
     await enqueueMutation(async () => {
       try {

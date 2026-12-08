@@ -14,11 +14,24 @@ export type { CustomMenuItem, CustomMenuItemsMap, MenuConfigData, MenuItemOverri
 const PROD_PROJECT = 'lunaexpress';
 const EMU_PROJECT = 'demo-lunaexpress';
 const DOC_PATH = 'databases/(default)/documents/config/menuOverrides';
+const PUBLIC_DOC_PATH = 'databases/(default)/documents/config/menuPublic';
 
 export function menuOverridesEndpoint(emulators = import.meta.env?.PUBLIC_FIREBASE_EMULATORS === '1'): string {
   return emulators
     ? `http://127.0.0.1:8080/v1/projects/${EMU_PROJECT}/${DOC_PATH}`
     : `https://firestore.googleapis.com/v1/projects/${PROD_PROJECT}/${DOC_PATH}`;
+}
+
+/**
+ * Slim storefront projection (`config/menuPublic`): same items, custom items
+ * without base64 photos. Storefront pages read this instead of the full doc;
+ * they keep the full endpoint as a fallback for the rollout window before
+ * the first post-deploy menu mutation writes the slim doc.
+ */
+export function menuPublicEndpoint(emulators = import.meta.env?.PUBLIC_FIREBASE_EMULATORS === '1'): string {
+  return emulators
+    ? `http://127.0.0.1:8080/v1/projects/${EMU_PROJECT}/${PUBLIC_DOC_PATH}`
+    : `https://firestore.googleapis.com/v1/projects/${PROD_PROJECT}/${PUBLIC_DOC_PATH}`;
 }
 
 /** Unwraps a Firestore REST v1 typed value into a plain JS value. */

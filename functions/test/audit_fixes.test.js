@@ -665,3 +665,57 @@ test('REL-03: backfill --apply aborts when an order changes during the scan', as
   );
   assert.equal(writerSets, 0, 'nothing is written when the scan went stale');
 });
+
+test('REL-03b: backfill refuses to mark stats_meta when an order changes during the writes', async () => {
+  const { backfill } = require('../scripts/backfill-derived-views');
+  const { Timestamp } = require('firebase-admin/firestore');
+  const makeDoc = (id, ms) => ({
+    id,
+    updateTime: Timestamp.fromMillis(ms),
+    data: () => ({}),
+    get: () => undefined,
+    ref: {},
+  });
+  // Scan and pre-write fingerprint agree (o2@2000); an order lands during
+  // the bulk write (o2@9999 on the post-write fingerprint). The writes
+  // already happened, so the script must refuse to mark stats_meta and
+  // tell the operator to rerun instead of silently losing the sale.
+  const passes = [
+    [makeDoc('o1', 1000), makeDoc('o2', 2000)],
+    [makeDoc('o1', 1000), makeDoc('o2', 2000)],
+    [makeDoc('o1', 1000), makeDoc('o2', 9999)],
+  ];
+  let getCalls = 0;
+  let writerSets = 0;
+  let metaWrites = 0;
+  const ordersQuery = () => {
+    const q = {
+      orderBy: () => q,
+      limit: () => q,
+      startAfter: () => q,
+      get: async () => {
+        const docs = passes[Math.min(getCalls++, passes.length - 1)];
+        return { empty: false, docs, size: docs.length };
+      },
+    };
+    return q;
+  };
+  const db = {
+    collection(name) {
+      if (name === 'orders') return { orderBy: () => ordersQuery() };
+      if (name === 'dailyStats') return { get: async () => ({ docs: [] }), doc: (id) => ({ id }) };
+      return { doc: (id) => ({ id }) };
+    },
+    bulkWriter: () => ({
+      set: () => { writerSets += 1; },
+      delete: () => {},
+      close: async () => {},
+    }),
+    doc: () => ({ set: async () => { metaWrites += 1; } }),
+  };
+  await assert.rejects(
+    backfill(db, { apply: true, log: () => {} }),
+    /orders changed during the backfill write/,
+  );
+  assert.equal(metaWrites, 0, 'stats_meta must not be marked when writes raced a new order');
+});

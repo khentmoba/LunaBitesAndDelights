@@ -263,12 +263,25 @@ test('deliverFeedbackTelegram routes through sendToAll in plain text and handles
   assert.equal(calls[0].opts.parse_mode, undefined);
   assert.match(calls[0].text, /Checkout button lagged on mobile\./);
 
-  const partial = await deliverFeedbackTelegram(note, 'note_2', async () => {
-    const err = new Error('1 of 2 failed');
+  // Partial delivery where the failure is transient: the missed chat may
+  // still succeed on a reconciler retry, so the note must NOT be marked sent.
+  const partialTransient = await deliverFeedbackTelegram(note, 'note_2', async () => {
+    const err = new Error('1 of 2 failed transiently');
+    err.permanent = false;
     err.deliveredChatIds = ['-100123'];
     throw err;
   });
-  assert.equal(partial, true);
+  assert.equal(partialTransient, false);
+
+  // Partial delivery where every failure is permanent: retrying could never
+  // reach the failed chats, so the delivered chats count as sent.
+  const partialPermanent = await deliverFeedbackTelegram(note, 'note_2b', async () => {
+    const err = new Error('1 of 2 failed permanently');
+    err.permanent = true;
+    err.deliveredChatIds = ['-100123'];
+    throw err;
+  });
+  assert.equal(partialPermanent, true);
 
   const failed = await deliverFeedbackTelegram(note, 'note_3', async () => {
     const err = new Error('all failed');
@@ -430,4 +443,5 @@ test('reconcileUndeliveredFeedback pages past exhausted notes to reach retryable
   assert.equal(sentTexts.length, 1, 'only the retryable note behind the exhausted ones is sent');
   assert.match(sentTexts[0], /retry me please/);
   assert.deepEqual(updates.map((u) => u.id), ['zz_retry']);
+  assert.equal(updates[0].patch.telegramSent, true);
 });

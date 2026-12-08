@@ -142,7 +142,13 @@ export async function submitCheckoutOrder(
   let serverCustomerPhone: string | undefined;
   let serverCustomerAddress: string | undefined;
 
-  if (docId === null || input.paymentMethod !== 'GCash' || posSale) {
+  {
+    // Always call placeOrder — including a GCash retry that already has a
+    // pending doc. With the same idempotency key + cart, the server dedupes
+    // to the existing order and persists corrected name/phone/address
+    // (while Pending), so edits made after a failed payment attempt reach
+    // the kitchen instead of being silently discarded. A changed cart
+    // mints a new key below, exactly as the Cash path already did.
     let key = input.idempotencyKey;
     if (!key || input.pendingCart !== input.cartKey) {
       key = generateKey();

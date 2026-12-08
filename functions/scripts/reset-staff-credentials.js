@@ -9,13 +9,12 @@
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
+const { pinIndexDocId, staffPinPepperFromEnv, fetchAllStaffAccountDocs } = require('../lib/auth/verify_staff');
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
 const USERNAME_RE = /^[a-z0-9._-]{2,64}$/;
 const PIN_RE = /^[0-9]{4,8}$/;
-const MAX_ACCOUNTS = 50;
 
 /**
  * The staff account already using `pin`, or null. PIN sign-in scans accounts
@@ -24,8 +23,11 @@ const MAX_ACCOUNTS = 50;
  * script is the other way credentials get set, so it must too.
  */
 async function findPinOwner(db, pin, exceptUsername) {
-  const snap = await db.collection('staff_accounts').select('pinHash').limit(MAX_ACCOUNTS).get();
-  for (const doc of snap.docs) {
+  // Page through every staff account (bounded at 500, mirroring PIN login):
+  // a single `.limit(50)` page could miss the account past the first 50
+  // already using this PIN and set a duplicate.
+  const docs = await fetchAllStaffAccountDocs(db, ['pinHash']);
+  for (const doc of docs) {
     if (doc.id === exceptUsername) continue;
     const hash = doc.get('pinHash');
     if (typeof hash !== 'string' || hash.length === 0) continue;

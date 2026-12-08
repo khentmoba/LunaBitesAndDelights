@@ -4,7 +4,7 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import { telegramToken, telegramChatIds } from '../secrets';
-import { sendToAll, hasTelegramConfig } from '../telegram_api';
+import { sendToAll, hasTelegramConfig, isPermanentTelegramError } from '../telegram_api';
 import {
   cleanStr,
   optStr,
@@ -30,7 +30,12 @@ const FEEDBACK_FALLBACK_PAGE_SIZE = 200;
 /** Bounded retries for notes whose first Telegram delivery failed transiently. */
 export const FEEDBACK_TELEGRAM_MAX_ATTEMPTS = 5;
 export const FEEDBACK_TELEGRAM_SCAN_LIMIT = 50;
-/** Cap on docs scanned per sweep, including exhausted ones skipped while paging for retryable notes. */
+/**
+ * Total undelivered notes one sweep may scan while paging past exhausted
+ * (attempt-capped) or too-fresh notes to find retryable ones. Without the
+ * paging, the first 50 by document order would occupy every sweep forever
+ * once 50 notes exhaust their attempts (they stay `telegramSent: false`).
+ */
 export const FEEDBACK_RECONCILE_MAX_SCAN = 500;
 /** A note younger than this may still be mid-delivery in submitFeedback. */
 export const FEEDBACK_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
@@ -307,6 +312,12 @@ export async function deliverFeedbackTelegram(
       noteId,
       error: String(err?.message || err || 'unknown'),
     });
+    // Partial delivery with a transient failure: another chat may still
+    // succeed on retry, so the note must stay `telegramSent: false` (the
+    // reconciler re-sends, bounded by the attempt cap). Only a
+    // permanent-only partial failure is terminal — retrying could never
+    // reach the failed chats.
+    if (!isPermanentTelegramError(err)) return false;
     return Array.isArray(err?.deliveredChatIds) && err.deliveredChatIds.length > 0;
   }
 }
@@ -347,6 +358,7 @@ export async function reconcileUndeliveredFeedback(
     nowMs?: number;
     maxAttempts?: number;
     limit?: number;
+    maxScan?: number;
     minAgeMs?: number;
     budgetMs?: number;
     clock?: () => number;
@@ -365,8 +377,9 @@ export async function reconcileUndeliveredFeedback(
   const startedAtMs = clock();
   const maxAttempts = opts.maxAttempts ?? FEEDBACK_TELEGRAM_MAX_ATTEMPTS;
   const minAgeMs = opts.minAgeMs ?? FEEDBACK_RETRY_MIN_AGE_MS;
-  const targetLimit = opts.limit ?? FEEDBACK_TELEGRAM_SCAN_LIMIT;
-  const pageSize = Math.max(1, Math.min(targetLimit, FEEDBACK_RECONCILE_MAX_SCAN));
+  const limit = Math.max(1, Math.trunc(opts.limit ?? FEEDBACK_TELEGRAM_SCAN_LIMIT));
+  const maxScan = Math.max(limit, Math.trunc(opts.maxScan ?? FEEDBACK_RECONCILE_MAX_SCAN));
+  const pageSize = Math.min(limit, maxScan);
 
   let checked = 0;
   let retried = 0;
@@ -379,10 +392,10 @@ export async function reconcileUndeliveredFeedback(
   let scanned = 0;
   let lastDoc: FeedbackReconcileDoc | null = null;
   let budgetExhausted = false;
-  while (retried < targetLimit && scanned < FEEDBACK_RECONCILE_MAX_SCAN && !budgetExhausted) {
+  while (retried < limit && scanned < maxScan && !budgetExhausted) {
     const query: FeedbackReconcileQuery = db.collection(FEEDBACK_COLLECTION).where('telegramSent', '==', false);
     const paged: FeedbackReconcileLimitedQuery = lastDoc ? query.startAfter(lastDoc) : query;
-    const snap = await paged.limit(Math.min(pageSize, FEEDBACK_RECONCILE_MAX_SCAN - scanned)).get();
+    const snap = await paged.limit(Math.min(pageSize, maxScan - scanned)).get();
     if (!snap.docs.length) break;
     for (const doc of snap.docs) {
       scanned += 1;
@@ -410,7 +423,7 @@ export async function reconcileUndeliveredFeedback(
         telegramLastAttemptAt: FieldValue.serverTimestamp(),
         ...(delivered ? { telegramSent: true } : {}),
       };
-      await doc.ref.update(patch).catch((err) => {
+      await doc.ref.update(patch).catch((err: any) => {
         logger.warn('reconcileUndeliveredFeedback failed to persist attempt state', {
           noteId: doc.id,
           error: String((err as any)?.message || err || 'unknown'),
@@ -418,7 +431,7 @@ export async function reconcileUndeliveredFeedback(
       });
       if (delivered) sent += 1;
       else failed += 1;
-      if (retried >= targetLimit) break;
+      if (retried >= limit) break;
     }
     lastDoc = snap.docs[snap.docs.length - 1];
     if (snap.docs.length < pageSize) break;

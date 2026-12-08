@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { MAX_FEES_TOTAL, normalizeFeeList } from '../../app/src/kiosk/fees.ts';
-import { fetchMenuConfig, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
+import { fetchMenuConfig, menuOverridesEndpoint, menuPublicEndpoint, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
+import { createSerialQueue } from '../../app/src/staff/menu-manager.ts';
 import { DASHBOARD_SHEET_LIMIT, orderSheetCountLabel } from '../../app/src/staff/dashboard.ts';
 
 test('A5: normalizeFeeList enforces the total fees cap even when individual lines are legal', () => {
@@ -53,6 +54,27 @@ test('fetchMenuConfig times out instead of hanging on a stalled connection', asy
     () => fetchMenuConfig(stalledFetch, 'https://example.test/menuOverrides', { throwOnError: true, bypassCache: true, timeoutMs: 20 }),
     /abort/i,
   );
+});
+
+test('menuPublicEndpoint targets the slim config/menuPublic doc the storefronts read', () => {
+  assert.match(menuPublicEndpoint(true), /config\/menuPublic$/);
+  assert.match(menuPublicEndpoint(false), /config\/menuPublic$/);
+  assert.match(menuOverridesEndpoint(true), /config\/menuOverrides$/, 'full doc endpoint stays for kiosk/staff');
+});
+
+test('createSerialQueue runs menu mutations one at a time in submission order', async () => {
+  const enqueue = createSerialQueue();
+  const order = [];
+  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+  const p1 = enqueue(async () => { await delay(30); order.push('first'); return 1; });
+  const p2 = enqueue(async () => { order.push('second'); return 2; });
+  const p3 = enqueue(async () => { throw new Error('boom'); });
+  const p4 = enqueue(async () => { order.push('fourth'); return 4; });
+  assert.equal(await p1, 1);
+  assert.equal(await p2, 2);
+  await assert.rejects(p3, /boom/);
+  assert.equal(await p4, 4, 'a rejected mutation must not jam the queue');
+  assert.deepEqual(order, ['first', 'second', 'fourth'], 'slow first task still finishes before later tasks apply');
 });
 
 test('dashboard sheet label never presents the capped fetch as a total', () => {

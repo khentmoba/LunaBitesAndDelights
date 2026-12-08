@@ -844,6 +844,32 @@ test('submitCheckoutOrder classifies validation, menu resync, retry, GCash hando
   assert.equal(gcashWithFee.pending.amount, sampleItem.price);
   assert.equal(gcashWithFee.pending.receipt.total, sampleItem.price + 40);
 
+  // GCash retry with an existing pending doc still calls placeOrder with the
+  // same idempotency key so corrected contact details persist server-side,
+  // and the handoff receipt prefers the server-returned contact fields.
+  let gcashRetryKey;
+  const gcashRetry = await submitCheckoutOrder(
+    {
+      ...baseInput, paymentMethod: 'GCash', pendingDocId: 'ord_9', pendingNumber: 'LU-109',
+      pendingCart: 'k1', idempotencyKey: 'idem-retry-9', rawName: 'Ana Corrected', rawPhone: '09170001111',
+    },
+    {
+      submitOrder: async (_order, key) => {
+        gcashRetryKey = key;
+        return {
+          docId: 'ord_9', orderId: 'LU-109', totalAmount: sampleItem.price,
+          customerName: 'Ana Corrected', customerPhone: '09170001111', customerAddress: 'Pickup',
+          telegramSent: true,
+        };
+      },
+    },
+  );
+  assert.equal(gcashRetryKey, 'idem-retry-9', 'pending GCash retry reuses the same idempotency key');
+  assert.equal(gcashRetry.kind, 'needs-payment');
+  assert.equal(gcashRetry.pending.orderDocId, 'ord_9');
+  assert.equal(gcashRetry.pending.receipt.customerName, 'Ana Corrected');
+  assert.equal(gcashRetry.pending.receipt.customerPhone, '09170001111');
+
   // already-exists clears pending state and asks the shopper to retry.
   const conflict = await submitCheckoutOrder(baseInput, {
     submitOrder: async () => ({ docId: null, telegramSent: false, errorCode: 'already-exists' }),

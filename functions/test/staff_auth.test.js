@@ -87,12 +87,18 @@ describe('staff auth: scrypt PIN and password verification', () => {
           select() {
             return query;
           },
+          orderBy() {
+            return query;
+          },
+          startAfter() {
+            return query;
+          },
           limit() {
             return query;
           },
           // No other accounts yet, so the duplicate-PIN check finds nothing.
           async get() {
-            return { docs: [] };
+            return { docs: [], empty: true };
           },
         };
         return {
