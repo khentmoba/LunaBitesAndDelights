@@ -359,6 +359,25 @@ test('B7: isStaleUnpaidOrder matches both AWAITING_PAYMENT and PAYMENT_FAILED pa
     isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: oldIso, checkoutCreatedAt: now - STALE_UNPAID_AGE_MS - 1000 }, now),
     true,
   );
+  // A missing/invalid timestamp falls back to the checkout session age
+  // instead of never expiring (the epoch fallback used to bail out early).
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: 'invalid', checkoutCreatedAt: now - STALE_UNPAID_AGE_MS - 1000 }, now),
+    true,
+  );
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', checkoutCreatedAt: now - STALE_UNPAID_AGE_MS - 1000 }, now),
+    true,
+  );
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: 'invalid', checkoutCreatedAt: now - 60_000 }, now),
+    false,
+  );
+  assert.equal(
+    isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', timestamp: 'invalid' }, now),
+    false,
+    'both timestamps unusable still never expires early',
+  );
 });
 
 test('B5: validateAndPriceItems resolves custom items even when named like a retired legacy MENU_PRICES entry', () => {

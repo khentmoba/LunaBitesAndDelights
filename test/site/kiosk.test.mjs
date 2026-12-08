@@ -797,6 +797,23 @@ test('submitCheckoutOrder classifies validation, menu resync, retry, GCash hando
   assert.equal(placed.receipt.total, sampleItem.price + 10);
   assert.equal(placed.receipt.docId, 'ord_1');
 
+  // On an idempotent retry the server returns the stored contact details; the
+  // receipt prefers them over the form values so it matches the kitchen.
+  const placedRetry = await submitCheckoutOrder(baseInput, {
+    generateIdempotencyKey: () => 'idem-retry',
+    submitOrder: async () => ({
+      docId: 'ord_1',
+      orderId: 'LU-101',
+      totalAmount: sampleItem.price,
+      customerName: 'Ana Reyes Santos',
+      customerPhone: '09179876543',
+      customerAddress: 'Pickup',
+    }),
+  });
+  assert.equal(placedRetry.kind, 'placed');
+  assert.equal(placedRetry.receipt.customerName, 'Ana Reyes Santos');
+  assert.equal(placedRetry.receipt.customerPhone, '09179876543');
+
   // Shopper GCash order returns needs-payment with PendingPayment handoff.
   const gcash = await submitCheckoutOrder(
     { ...baseInput, paymentMethod: 'GCash' },

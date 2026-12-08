@@ -138,6 +138,9 @@ export async function submitCheckoutOrder(
   let serverItems: OrderItem[] | undefined;
   let serverFees: OrderFee[] = input.fees;
   let statusToken: string | undefined;
+  let serverCustomerName: string | undefined;
+  let serverCustomerPhone: string | undefined;
+  let serverCustomerAddress: string | undefined;
 
   if (docId === null || input.paymentMethod !== 'GCash' || posSale) {
     let key = input.idempotencyKey;
@@ -154,6 +157,9 @@ export async function submitCheckoutOrder(
     if (typeof result.totalAmount === 'number') total = result.totalAmount;
     serverItems = result.items;
     if (result.fees) serverFees = result.fees;
+    if (result.customerName) serverCustomerName = result.customerName;
+    if (result.customerPhone) serverCustomerPhone = result.customerPhone;
+    if (result.customerAddress) serverCustomerAddress = result.customerAddress;
   }
 
   if (docId === null) {
@@ -229,11 +235,16 @@ export async function submitCheckoutOrder(
   }
 
   const receiptItems = serverItems?.length ? serverItems : order.items;
+  // Prefer the server's contact details when present: on an idempotent retry
+  // they are what the kitchen stored (including a just-persisted correction),
+  // which may differ from what this form submit carried.
+  const receiptCustomerName = serverCustomerName ?? name;
+  const receiptCustomerPhone = serverCustomerPhone ?? phone;
   const receipt: Receipt = {
     orderNumber,
-    customerName: name,
-    customerAddress: address,
-    customerPhone: phone,
+    customerName: receiptCustomerName,
+    customerAddress: serverCustomerAddress ?? address,
+    customerPhone: receiptCustomerPhone,
     items: receiptItems,
     total,
     timeStr,
@@ -244,18 +255,19 @@ export async function submitCheckoutOrder(
   };
 
   if (order.paymentMethod === 'GCash' && !posSale) {
-    // Online payment covers food only: `createCheckoutSession` requires the
-    // client amount to equal the re-priced food total, while the receipt total
-    // stays fee-inclusive. Sending the fee-inclusive total would reject every
-    // fee-carrying GCash order as an amount mismatch.
+    // Online payment covers food only. The server re-prices the persisted
+    // items and creates the PayMongo session for that food total itself; the
+    // client amount sent alongside is advisory, so a stale cart snapshot can
+    // no longer dead-end checkout if a price moved after the order was
+    // placed. The receipt total stays fee-inclusive.
     const foodTotal = receiptItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
     const pending: PendingPayment = {
       orderDocId: docId,
       orderId: orderNumber,
       amount: foodTotal,
       items: receiptItems,
-      customerName: name,
-      customerPhone: phone,
+      customerName: receiptCustomerName,
+      customerPhone: receiptCustomerPhone,
       receipt,
     };
     return { kind: 'needs-payment', docId, orderNumber, cartKey: input.cartKey, pending };

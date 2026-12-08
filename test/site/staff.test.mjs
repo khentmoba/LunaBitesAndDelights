@@ -3495,8 +3495,8 @@ test('the KDS card offers Cancel for every open status and hides it once closed'
 test('the KDS ALERT action retries the Telegram alert through the staff-only callable', async () => {
   const calls = [];
   const stub = {
-    callFn: async (name, params) => {
-      calls.push({ name, params });
+    callFn: async (name, params, timeoutSecs) => {
+      calls.push({ name, params, timeoutSecs });
       if (name === 'sendOrderNotification') return { success: true, alreadySent: true };
       return { success: true, orders: [feedOrder], scanned: 1, truncated: false };
     },
@@ -3511,6 +3511,11 @@ test('the KDS ALERT action retries the Telegram alert through the staff-only cal
     const retry = calls.find((c) => c.name === 'sendOrderNotification');
     assert.ok(retry, 'clicking ALERT calls sendOrderNotification');
     assert.deepEqual(retry.params, { orderDocId: 'ord_feed1', orderNumber: 'LU-FEED1' });
+    assert.equal(
+      retry.timeoutSecs,
+      120,
+      'ALERT retry allows the server-side 120s Telegram budget instead of the 15s client default',
+    );
   } finally {
     cleanup();
   }

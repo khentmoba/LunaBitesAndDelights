@@ -406,6 +406,66 @@ test('placeOrder and updateOrderStatus write kds_orders atomically without waiti
   assert.strictEqual(unpaidMirror.exists, false, 'unpaid GCash order must stay out of kds_orders');
 });
 
+test('placeOrder contact-edit retry dedupes without re-pricing and persists the correction while Pending', async () => {
+  const { MENU_CONFIG_CACHE_TTL_MS } = require('../../lib/menu/overrides');
+  const configRef = db.doc('config/menuOverrides');
+  const priorConfig = await configRef.get();
+  const payload = (phone, name = 'Retry Contact') => ({
+    type: 'Pickup',
+    paymentMethod: 'Cash',
+    customerName: name,
+    customerPhone: phone,
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+    idempotencyKey: 'contact_edit_retry_0001',
+  });
+  try {
+    const placed = await call('placeOrder', payload('09171234567'));
+    assert.strictEqual(placed.success, true);
+
+    // Contact-only retry while Pending: same order, correction persisted on
+    // the order doc and reflected in the KDS mirror.
+    const retry = await call('placeOrder', payload('09179876543', 'Retry Contact Fixed'));
+    assert.strictEqual(retry.success, true);
+    assert.strictEqual(retry.docId, placed.docId);
+    assert.strictEqual(retry.customerPhone, '09179876543');
+    const orderSnap = await db.doc(`orders/${placed.docId}`).get();
+    assert.strictEqual(orderSnap.get('customerPhone'), '09179876543');
+    assert.strictEqual(orderSnap.get('customerName'), 'Retry Contact Fixed');
+    const mirror = await until('kds mirror reflects corrected phone', async () => {
+      const snap = await db.doc(`kds_orders/${placed.docId}`).get();
+      return snap.exists && snap.get('customerPhone') === '09179876543' ? snap.data() : null;
+    });
+    assert.strictEqual(mirror.customerName, 'Retry Contact Fixed');
+
+    // Menu price edited mid-retry (Solo 60 -> 65): a contact-carrying retry
+    // with the pre-edit client price must still dedupe. Falling through to
+    // live revalidation would throw Price mismatch, the client would clear
+    // the idempotency key, and the next tap would duplicate the order.
+    await configRef.set({ items: { s1: { variantPrices: { Solo: 65 } } } });
+    await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
+    const repricedRetry = await call('placeOrder', payload('09179876543', 'Retry Contact Fixed'));
+    assert.strictEqual(repricedRetry.success, true);
+    assert.strictEqual(repricedRetry.docId, placed.docId);
+
+    // Past Pending the stored contact details stay authoritative.
+    const moved = await call('updateOrderStatus', { orderId: placed.docId, status: 'Preparing' });
+    assert.strictEqual(moved.success, true);
+    const lateRetry = await call('placeOrder', payload('09170000001', 'Late Edit'));
+    assert.strictEqual(lateRetry.success, true);
+    assert.strictEqual(lateRetry.docId, placed.docId);
+    assert.strictEqual(lateRetry.customerPhone, '09179876543');
+    const afterSnap = await db.doc(`orders/${placed.docId}`).get();
+    assert.strictEqual(afterSnap.get('customerPhone'), '09179876543');
+    assert.strictEqual(afterSnap.get('customerName'), 'Retry Contact Fixed');
+  } finally {
+    if (priorConfig.exists) await configRef.set(priorConfig.data());
+    else await configRef.delete();
+    // Let the functions-side menu cache expire so later tests read the
+    // restored config instead of the edited price.
+    await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
+  }
+});
+
 test('placeOrder requires staff auth for Others and records channel.others in order, kds_orders, and dailyStats', async () => {
   const unauthRes = await fetch(`${FUNCTIONS}/placeOrder`, {
     method: 'POST',

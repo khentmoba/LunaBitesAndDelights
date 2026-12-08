@@ -86,3 +86,59 @@ on the already-tracked production composite-index work (REL-01 in
 - `getActiveOrders` fast-path truncation by document ID (finding 12): the
   real fix is the production-gated `(status, ts)` composite index (REL-01);
   `truncated` is already surfaced to callers.
+
+## Follow-up audit round (branch `t3/fix-bugs-perf-reliability-1`, 2026-12-08)
+
+A second read-only subagent review reported six further findings; all six
+were re-verified against source (finding 1 reproduced with the compiled
+`orderPayloadFingerprint` helpers: an address-only edit changed the stored
+hash) and fixed:
+
+1. **Duplicate order on contact-edit retry (high).** `placeOrder`'s
+   idempotency fingerprint included name/phone/address, while the kiosk
+   deliberately keeps the idempotency key across those edits — so a
+   committed-but-unacknowledged submit retried after a typo fix was
+   rejected (`already-exists`), the client cleared the key, and the next
+   tap placed a second order. Dedupe now also matches a contact-blanked
+   order-identity fingerprint (items/fees/type/payment/entryType/pin
+   unchanged); a still-`Pending` order persists the corrected contact
+   details plus its KDS mirror in the dedupe transaction, and the server
+   returns authoritative contact details for the receipt. Review-loop
+   round 1 then caught (D1) that the early dedupe must not fall through
+   to live-menu revalidation for contact edits — the fix performs the
+   conditional update inside the early branch's own transaction.
+   Emulator proof: `functions/test/emulator/derived-views.test.js`
+   ("contact-edit retry dedupes without re-pricing…") places an order,
+   retries with a changed phone/name (one doc, corrected order + mirror),
+   edits the menu price mid-retry (still dedupes), and retries past
+   `Pending` (stored details stay authoritative).
+2. **KDS ALERT client timeout.** The staff retry callable used the 15s
+   client default against a server budget of ~86s worst-case (120s
+   callable timeout); it now passes `timeoutSecs: 120`. Site test asserts
+   the mounted KDS ALERT action sends 120.
+3. **Reconciler wall-clock budget.** `reconcileNotificationBatch` could
+   run ~1260s worst-case and be killed at 540s before the payments pass.
+   It now stops starting new sends past a 420s budget (injectable clock,
+   mirroring the feedback sweep), deferring the rest untouched; the
+   orders pass is capped at half the shared budget so payments keep
+   their slice. Unit test injects a clock advanced by each Telegram send
+   and asserts deferred docs are never claimed.
+4. **Unexpirable timestamp-less orders.** `isStaleUnpaidOrder` bailed
+   when `timestamp` was unparseable (epoch fallback) even with an old
+   `checkoutCreatedAt`; it now expires on whichever source is usable and
+   only bails when both are unusable. Covered in `audit_fixes.test.js`.
+5. **GCash amount gate.** `createCheckoutSession` rejected when the
+   client `amount` differed from the server-priced total, but the
+   PayMongo session already comes from server-priced line items and the
+   persisted total is independently validated — the check only dead-ended
+   stale-cart handoffs. Drift is now logged; the server total is used.
+6. **Lifetime cache key.** Date-relative presets (today/thisWeek/…)
+   shared one undated cache key across midnight; the key now includes
+   the resolved range like the dashboard's.
+
+Commands run this round: `npm --prefix functions run build` + `test`
+(246 pass, incl. new identity/budget regression tests), `lint`,
+`npm --prefix app run check` (0 errors) + `lint`, `npm run test:site`
+(213 pass, incl. new receipt-contact and ALERT-timeout assertions), and
+`npm run ci` (all executed steps pass, incl. the derived-views emulator
+suite above and the order/staff/fees/nav E2E flows in real Chrome).

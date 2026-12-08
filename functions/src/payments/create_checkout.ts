@@ -474,8 +474,18 @@ export const createCheckoutSession = onCall(
     }));
 
     // The rider confirms delivery separately; online payment covers food only.
+    // The session is built from the server-priced line items above (and the
+    // persisted total is validated against them), so the client-supplied
+    // amount is advisory only: rejecting on a mismatch would dead-end a
+    // stale-cart handoff whose retry repeats the same snapshot forever,
+    // with no pricing benefit. Log the drift for observability instead.
     if (amount !== itemsTotal) {
-      throw new HttpsError('invalid-argument', 'Amount does not match order total');
+      logger.warn('createCheckoutSession: client amount differs from server-priced total; proceeding with server total', {
+        orderId,
+        orderDocId,
+        clientAmount: amount,
+        serverItemsTotal: itemsTotal,
+      });
     }
 
     const auth = paymongoAuthHeader(true);
