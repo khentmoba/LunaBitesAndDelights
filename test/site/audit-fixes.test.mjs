@@ -282,6 +282,30 @@ test('kiosk menu waits for live overrides before opening an item sheet', () => {
   assert.match(src, /if \(card\.hidden\) return;/, 'a card hidden by fresh overrides no longer opens');
 });
 
+test('storefront picks stay in the URL until the live config loads', () => {
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  const start = src.indexOf('async function applyPicks()');
+  assert.ok(start >= 0, 'applyPicks exists');
+  const body = src.slice(start, src.indexOf('showSection(kioskSession.category())', start));
+  const loadAt = body.indexOf('await liveConfigOrRetry()');
+  const stripAt = body.indexOf("params.delete('pick')");
+  const resolveAt = body.indexOf('resolvePicks(picks');
+  assert.ok(loadAt >= 0 && stripAt > loadAt, 'the ?pick= strip must run only after the live config succeeds, so a failed fetch leaves the picks recoverable');
+  assert.ok(resolveAt > stripAt, 'picks still strip in the same tick that applies them, so a reload cannot double-add');
+});
+
+test('staff router restores scroll position for query-string paths', () => {
+  const src = readSrc('../../app/src/staff/router.ts');
+  assert.match(src, /scrollMemo\.set\(location\.pathname, window\.scrollY\)/, 'scroll is saved keyed by pathname');
+  assert.match(src, /scrollMemo\.get\(path\.split\('\?'\)\[0\] \?\? path\)/, 'scroll is restored pathname-only, so a ?search URL still finds it');
+});
+
+test('dashboard recent-orders empty state is not scoped to today', () => {
+  const src = readSrc('../../app/src/staff/dashboard.ts');
+  assert.doesNotMatch(src, /No orders yet today/, 'recent orders come from the multi-day active list, so the empty state must not claim today');
+  assert.match(src, /No recent orders/, 'empty state labels the recent list it actually shows');
+});
+
 test('GCash cancel keeps the placed order pending instead of claiming none was saved', () => {
   const gcashSrc = readSrc('../../app/src/pages/kiosk/gcash.astro');
   assert.doesNotMatch(gcashSrc, /pendingDocId: null/, 'cancel-back must keep idempotency state so a retry dedupes');

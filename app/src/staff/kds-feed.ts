@@ -143,6 +143,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   let liveTruncated = false;
   let scanned = 0;
   let ordersVersion = 0;
+  /** Signature of the last published `orders` projection; null until the first publish. */
+  let publishedOrdersSignature: string | null = null;
 
   let disposed = false;
   let fetchInFlight = false;
@@ -232,7 +234,18 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   function publish() {
     allOrders = mergeKdsOrders(live ?? [], polled, polledFresh);
     orders = showCompleted ? allOrders : allOrders.filter((o) => !isClosedKdsStatus(o.status));
-    ordersVersion++;
+    // Bump ordersVersion only when the projected board actually changes:
+    // every 20s poll used to rebuild the whole board (bar, banner, columns)
+    // even when the server returned the same orders. The signature covers
+    // every field a card paints (plus the showCompleted projection itself,
+    // so toggling History always re-renders); elapsed/age text is handled
+    // by the board's own 30s ticker, not by this version. `emit()` below
+    // still runs every publish, so mode/loading changes always propagate.
+    const nextSignature = `${showCompleted ? 'with-completed' : 'active-only'}|${kdsSnapshotSignature(orders)}`;
+    if (nextSignature !== publishedOrdersSignature) {
+      publishedOrdersSignature = nextSignature;
+      ordersVersion++;
+    }
     const now = clock.now();
     if (lastCacheWriteAt === null || now - lastCacheWriteAt >= CACHE_WRITE_THROTTLE_MS) {
       cache.write(orders);

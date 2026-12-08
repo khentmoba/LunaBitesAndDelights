@@ -614,17 +614,20 @@ $<HTMLElement>('[data-scroll]').addEventListener('click', async (e) => {
 });
 
 // Storefront picks: ?pick=... is read once, then dropped from the address.
+// The strip waits until the live config loads: if that fetch fails, the
+// picks stay in the URL so a reload can still apply them, instead of
+// silently discarding the shopper's selection on a flaky network.
 async function applyPicks() {
   const params = new URLSearchParams(location.search);
   const picks = params.getAll('pick');
   if (!picks.length) return;
-  params.delete('pick');
-  history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
   const config = await liveConfigOrRetry();
   if (!config) {
     toast('Could not load live prices — check your connection and try again.', 4000);
     return;
   }
+  params.delete('pick');
+  history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
   const result = resolvePicks(picks, Date.now(), config.items, config.customItems);
   if (result.skippedOutOfStock > 0 && !result.ready.length && !result.needsChoice.length) {
     toast('That item is currently out of stock.', 4000);

@@ -229,7 +229,7 @@ ${loading ? '<div class="dprogress" role="progressbar" aria-label="Loading dashb
 ${
   recent.length
     ? recent.map(orderTile).join('')
-    : `<div class="dempty">${icon('receipt_long_outlined')}<p class="dempty__title">No orders yet today</p><p class="dempty__sub">Start by placing a walk-in order!</p></div>`
+    : `<div class="dempty">${icon('receipt_long_outlined')}<p class="dempty__title">No recent orders</p><p class="dempty__sub">Start by placing a walk-in order!</p></div>`
 }`;
     fitValues(el);
     diagonals(el);
@@ -241,7 +241,7 @@ ${
   async function showSheet() {
     if (sheetLoading || !getStaff()) return;
     if (!orders.length) {
-      snack('No orders yet today.', { color: 'var(--plate)', seconds: 4 });
+      snack('No recent orders.', { color: 'var(--plate)', seconds: 4 });
       return;
     }
     const seq = fetchSeq;

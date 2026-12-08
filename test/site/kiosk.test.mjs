@@ -229,6 +229,12 @@ test('opening the map preserves typed delivery addresses until the shopper pins 
   assert.match(src, /const shouldGeocode = moveGuard\.onIdle\(\);/);
   assert.match(src, /!draft\?\.pinned && !userInteracted/);
   assert.match(src, /const resolved = await fetchAddress\(lat, lng\);\s*if \(!resolved\)/);
+  // The initial auto-locate must not reverse-geocode the store's default
+  // lat/lng when geolocation is denied — that presents the kiosk's own
+  // street as the shopper's address. fetchAddress runs only inside if (pos).
+  const autoLocate = src.slice(src.indexOf('void (async () => {'));
+  assert.match(autoLocate, /if \(pos\) \{[\s\S]*?await fetchAddress\(lat, lng\);/, 'auto-locate geocodes only a real position');
+  assert.doesNotMatch(autoLocate, /\}\s*await fetchAddress\(lat, lng\);/, 'auto-locate must not fall through to geocoding the store defaults');
 
   const guard = createMapMoveGuard();
   guard.beginProgrammaticMove();

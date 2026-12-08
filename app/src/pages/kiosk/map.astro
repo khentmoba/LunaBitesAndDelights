@@ -487,8 +487,12 @@ void (async () => {
       lng = pos.lng;
       userInteracted = true;
       moveTo(lat, lng);
+      await fetchAddress(lat, lng);
     }
-    await fetchAddress(lat, lng);
+    // No position (denied/unavailable): lat/lng still hold the store's
+    // defaults, so reverse-geocoding them would present the kiosk's own
+    // street as the shopper's address. Leave the card on its
+    // "Move the map to pin your location" copy instead.
   } finally {
     if (seq === locateSeq) {
       locating = false;
