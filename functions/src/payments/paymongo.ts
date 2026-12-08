@@ -262,35 +262,51 @@ export interface PaymentExceptionRecord {
  * order so staff/ops have a durable reconciliation queue instead of a log-only drop.
  */
 export async function recordPaymentException(
-  db: Pick<FirebaseFirestore.Firestore, 'collection'>,
+  db: Pick<FirebaseFirestore.Firestore, 'collection'> & { runTransaction?: FirebaseFirestore.Firestore['runTransaction'] },
   entry: PaymentExceptionRecord,
 ): Promise<void> {
   if (typeof db.collection !== 'function') return;
   const docId = String(entry.sessionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) || 'unknown';
   const nowIso = new Date().toISOString();
   const ref = db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(docId);
+  const record: Record<string, unknown> = {
+    sessionId: entry.sessionId,
+    paymentId: entry.paymentId ? String(entry.paymentId).slice(0, 128) : '',
+    orderDocId: entry.orderDocId ? String(entry.orderDocId).slice(0, 128) : '',
+    referenceNumber: entry.referenceNumber ? String(entry.referenceNumber).slice(0, 128) : '',
+    paidCentavos: entry.paidCentavos ?? null,
+    expectedCentavos: entry.expectedCentavos ?? null,
+    reason: String(entry.reason).slice(0, 300),
+    source: entry.source,
+    lastSeenAt: nowIso,
+    expireAt: Timestamp.fromMillis(Date.now() + PAYMENT_EXCEPTION_TTL_MS),
+  };
   // A resolved exception is terminal: a webhook redelivery or a repeated verify
   // poll must not flip it back to OPEN and make reconciled money look outstanding.
+  // Read-modify-write inside a transaction so a concurrent RESOLVE landing
+  // between the read and the write cannot be overwritten by a stale snapshot.
+  // A failed read must not overwrite a status we could not inspect.
+  const withStatus = (priorStatus: string, readFailed: boolean): Record<string, unknown> =>
+    readFailed || (priorStatus && priorStatus !== 'OPEN') ? record : { ...record, status: 'OPEN' };
+  if (typeof db.runTransaction === 'function') {
+    await db.runTransaction(async (tx) => {
+      let priorStatus = '';
+      let readFailed = false;
+      try {
+        const existing = await tx.get(ref);
+        priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
+      } catch {
+        readFailed = true;
+      }
+      tx.set(ref, withStatus(priorStatus, readFailed), { merge: true });
+    });
+    return;
+  }
+  // Minimal fakes without runTransaction keep the previous direct write path.
   const existing = await ref.get().catch(() => null);
   const readFailed = existing === null;
   const priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
-  await ref.set(
-    {
-      sessionId: entry.sessionId,
-      paymentId: entry.paymentId ? String(entry.paymentId).slice(0, 128) : '',
-      orderDocId: entry.orderDocId ? String(entry.orderDocId).slice(0, 128) : '',
-      referenceNumber: entry.referenceNumber ? String(entry.referenceNumber).slice(0, 128) : '',
-      paidCentavos: entry.paidCentavos ?? null,
-      expectedCentavos: entry.expectedCentavos ?? null,
-      reason: String(entry.reason).slice(0, 300),
-      source: entry.source,
-      // A failed read must not overwrite a status we could not inspect.
-      ...(readFailed || (priorStatus && priorStatus !== 'OPEN') ? {} : { status: 'OPEN' }),
-      lastSeenAt: nowIso,
-      expireAt: Timestamp.fromMillis(Date.now() + PAYMENT_EXCEPTION_TTL_MS),
-    },
-    { merge: true },
-  );
+  await ref.set(withStatus(priorStatus, readFailed), { merge: true });
 }
 
 /** Expected PayMongo checkout total in PHP: prefers verifiedTotal (food-only) over totalAmount. */

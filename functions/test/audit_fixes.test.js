@@ -585,6 +585,37 @@ test('REL-02: recordPaymentException stamps expireAt for TTL collection', async 
   assert.ok(delta > 0 && delta <= PAYMENT_EXCEPTION_TTL_MS + 5000, 'expireAt is within the TTL window');
 });
 
+test('recordPaymentException runs read-modify-write in a transaction when available', async () => {
+  const writes = [];
+  let txUsed = false;
+  const fakeDb = {
+    collection(col) {
+      return { doc: (id) => ({ id: `${col}/${id}` }) };
+    },
+    async runTransaction(fn) {
+      txUsed = true;
+      return fn({
+        get: async () => ({ exists: true, data: () => ({ status: 'RESOLVED' }) }),
+        set: (ref, payload, opts) => { writes.push({ ref, payload, opts }); },
+      });
+    },
+  };
+  await recordPaymentException(fakeDb, { sessionId: 'cs_tx', reason: 'amount_mismatch', source: 'webhook' });
+  assert.equal(txUsed, true, 'a db with runTransaction must take the transactional path');
+  assert.equal(writes.length, 1);
+  assert.equal('status' in writes[0].payload, false, 'transactional read sees RESOLVED and must not reopen it');
+  assert.deepEqual(writes[0].opts, { merge: true });
+});
+
+test('lifetime report fails loud past the bounded daily-stats scan instead of truncating silently', () => {
+  const { ensureLifetimeReportNotTruncated } = require('../lib/reporting/lifetime_report');
+  ensureLifetimeReportNotTruncated(3650);
+  assert.throws(
+    () => ensureLifetimeReportNotTruncated(3651),
+    (err) => err.code === 'failed-precondition' && /Narrow the date range/.test(err.message),
+  );
+});
+
 test('REL-03: backfill --apply aborts when an order changes during the scan', async () => {
   const { backfill } = require('../scripts/backfill-derived-views');
   const { Timestamp } = require('firebase-admin/firestore');

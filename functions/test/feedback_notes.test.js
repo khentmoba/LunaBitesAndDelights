@@ -374,3 +374,60 @@ test('reconcileUndeliveredFeedback stops past its time budget without touching l
   assert.deepEqual(summary, { checked: 2, retried: 2, sent: 2, failed: 0 });
   assert.deepEqual(updates.map((u) => u.id), ['n1', 'n2'], 'n3 must be deferred untouched');
 });
+
+test('reconcileUndeliveredFeedback pages past exhausted notes to reach retryable ones', async () => {
+  const { reconcileUndeliveredFeedback } = require('../lib/feedback/notes');
+  const nowMs = Date.parse('2026-12-08T04:00:00.000Z');
+  const iso = (msAgo) => new Date(nowMs - msAgo).toISOString();
+  const updates = [];
+  const makeDoc = (id, patch) => ({
+    id,
+    data: () => ({
+      category: 'idea',
+      message: `msg ${id}`,
+      contact: '',
+      page: '',
+      orderNumber: '',
+      viewport: '',
+      status: 'open',
+      telegramSent: false,
+      ...patch,
+    }),
+    ref: { update: async (p) => { updates.push({ id, patch: p }); } },
+  });
+  // More attempt-exhausted notes than one scan page, then a retryable note
+  // behind them: a single limited query would starve it forever.
+  const exhausted = Array.from({ length: 55 }, (_, i) =>
+    makeDoc(`x${String(i).padStart(3, '0')}`, { createdAtIso: iso(60 * 60 * 1000), telegramAttempts: 5 }));
+  const retryable = makeDoc('zz_retry', { createdAtIso: iso(60 * 60 * 1000), telegramAttempts: 1, message: 'retry me please' });
+  const all = [...exhausted, retryable];
+  const db = {
+    collection: () => ({
+      where: () => {
+        let cursor = null;
+        let lim = null;
+        const q = {
+          startAfter(doc) { cursor = doc.id; return q; },
+          limit(n) { lim = n; return q; },
+          async get() {
+            let docs = all.filter((d) => !cursor || d.id > cursor);
+            if (lim) docs = docs.slice(0, lim);
+            return { docs };
+          },
+        };
+        return q;
+      },
+    }),
+  };
+  const sentTexts = [];
+  const send = async (text) => {
+    sentTexts.push(text);
+    return Object.assign([], { deliveredChatIds: ['chat'] });
+  };
+
+  const summary = await reconcileUndeliveredFeedback(db, { nowMs, hasConfig: () => true, send });
+  assert.deepEqual(summary, { checked: 1, retried: 1, sent: 1, failed: 0 });
+  assert.equal(sentTexts.length, 1, 'only the retryable note behind the exhausted ones is sent');
+  assert.match(sentTexts[0], /retry me please/);
+  assert.deepEqual(updates.map((u) => u.id), ['zz_retry']);
+});

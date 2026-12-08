@@ -30,6 +30,8 @@ const FEEDBACK_FALLBACK_PAGE_SIZE = 200;
 /** Bounded retries for notes whose first Telegram delivery failed transiently. */
 export const FEEDBACK_TELEGRAM_MAX_ATTEMPTS = 5;
 export const FEEDBACK_TELEGRAM_SCAN_LIMIT = 50;
+/** Cap on docs scanned per sweep, including exhausted ones skipped while paging for retryable notes. */
+export const FEEDBACK_RECONCILE_MAX_SCAN = 500;
 /** A note younger than this may still be mid-delivery in submitFeedback. */
 export const FEEDBACK_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
 /**
@@ -309,11 +311,27 @@ export async function deliverFeedbackTelegram(
   }
 }
 
+export interface FeedbackReconcileDoc {
+  id: string;
+  ref: { update(patch: Record<string, unknown>): Promise<unknown> };
+  data(): Record<string, unknown> | undefined;
+}
+
+export interface FeedbackReconcilePage {
+  get(): Promise<{ docs: FeedbackReconcileDoc[] }>;
+}
+
+export interface FeedbackReconcileLimitedQuery {
+  limit(n: number): FeedbackReconcilePage;
+}
+
+export interface FeedbackReconcileQuery extends FeedbackReconcileLimitedQuery {
+  startAfter(doc: FeedbackReconcileDoc): FeedbackReconcileLimitedQuery;
+}
+
 export interface FeedbackReconcileDb {
   collection(name: string): {
-    where(field: string, op: '==', value: boolean): {
-      limit(n: number): { get(): Promise<{ docs: Array<{ id: string; ref: { update(patch: Record<string, unknown>): Promise<unknown> }; data(): Record<string, unknown> | undefined }> }> };
-    };
+    where(field: string, op: '==', value: boolean): FeedbackReconcileQuery;
   };
 }
 
@@ -347,46 +365,63 @@ export async function reconcileUndeliveredFeedback(
   const startedAtMs = clock();
   const maxAttempts = opts.maxAttempts ?? FEEDBACK_TELEGRAM_MAX_ATTEMPTS;
   const minAgeMs = opts.minAgeMs ?? FEEDBACK_RETRY_MIN_AGE_MS;
-  const snap = await db.collection(FEEDBACK_COLLECTION)
-    .where('telegramSent', '==', false)
-    .limit(opts.limit ?? FEEDBACK_TELEGRAM_SCAN_LIMIT)
-    .get();
+  const targetLimit = opts.limit ?? FEEDBACK_TELEGRAM_SCAN_LIMIT;
+  const pageSize = Math.max(1, Math.min(targetLimit, FEEDBACK_RECONCILE_MAX_SCAN));
 
   let checked = 0;
   let retried = 0;
   let sent = 0;
   let failed = 0;
-  for (const doc of snap.docs) {
-    const note = normalizeFeedbackDoc(doc.id, doc.data());
-    const attempts = typeof doc.data()?.telegramAttempts === 'number' ? (doc.data()!.telegramAttempts as number) : 0;
-    if (attempts >= maxAttempts) continue;
-    const createdMs = Date.parse(note.createdAt);
-    if (Number.isFinite(createdMs) && nowMs - createdMs < minAgeMs) continue;
-    // Stop starting new notes past the budget so the sweep always returns
-    // (and persists the attempts it made) before the platform timeout.
-    if (clock() - startedAtMs > budgetMs) {
-      logger.warn('reconcileUndeliveredFeedback: time budget exhausted; deferring remaining notes to the next sweep', {
-        elapsedMs: clock() - startedAtMs,
-        budgetMs,
+  // Page past exhausted/fresh notes with a cursor (bounded scan) instead of
+  // re-reading the same first page forever: once ~pageSize undeliverable
+  // notes exist, a single limited query would starve every retryable note
+  // behind them.
+  let scanned = 0;
+  let lastDoc: FeedbackReconcileDoc | null = null;
+  let budgetExhausted = false;
+  while (retried < targetLimit && scanned < FEEDBACK_RECONCILE_MAX_SCAN && !budgetExhausted) {
+    const query: FeedbackReconcileQuery = db.collection(FEEDBACK_COLLECTION).where('telegramSent', '==', false);
+    const paged: FeedbackReconcileLimitedQuery = lastDoc ? query.startAfter(lastDoc) : query;
+    const snap = await paged.limit(Math.min(pageSize, FEEDBACK_RECONCILE_MAX_SCAN - scanned)).get();
+    if (!snap.docs.length) break;
+    for (const doc of snap.docs) {
+      scanned += 1;
+      const data = doc.data();
+      const note = normalizeFeedbackDoc(doc.id, data);
+      const attempts = typeof data?.telegramAttempts === 'number' ? (data.telegramAttempts as number) : 0;
+      if (attempts >= maxAttempts) continue;
+      const createdMs = Date.parse(note.createdAt);
+      if (Number.isFinite(createdMs) && nowMs - createdMs < minAgeMs) continue;
+      // Stop starting new notes past the budget so the sweep always returns
+      // (and persists the attempts it made) before the platform timeout.
+      if (clock() - startedAtMs > budgetMs) {
+        logger.warn('reconcileUndeliveredFeedback: time budget exhausted; deferring remaining notes to the next sweep', {
+          elapsedMs: clock() - startedAtMs,
+          budgetMs,
+        });
+        budgetExhausted = true;
+        break;
+      }
+      checked += 1;
+      retried += 1;
+      const delivered = await deliverFeedbackTelegram(note, doc.id, opts.send);
+      const patch: Record<string, unknown> = {
+        telegramAttempts: attempts + 1,
+        telegramLastAttemptAt: FieldValue.serverTimestamp(),
+        ...(delivered ? { telegramSent: true } : {}),
+      };
+      await doc.ref.update(patch).catch((err) => {
+        logger.warn('reconcileUndeliveredFeedback failed to persist attempt state', {
+          noteId: doc.id,
+          error: String((err as any)?.message || err || 'unknown'),
+        });
       });
-      break;
+      if (delivered) sent += 1;
+      else failed += 1;
+      if (retried >= targetLimit) break;
     }
-    checked += 1;
-    retried += 1;
-    const delivered = await deliverFeedbackTelegram(note, doc.id, opts.send);
-    const patch: Record<string, unknown> = {
-      telegramAttempts: attempts + 1,
-      telegramLastAttemptAt: FieldValue.serverTimestamp(),
-      ...(delivered ? { telegramSent: true } : {}),
-    };
-    await doc.ref.update(patch).catch((err) => {
-      logger.warn('reconcileUndeliveredFeedback failed to persist attempt state', {
-        noteId: doc.id,
-        error: String((err as any)?.message || err || 'unknown'),
-      });
-    });
-    if (delivered) sent += 1;
-    else failed += 1;
+    lastDoc = snap.docs[snap.docs.length - 1];
+    if (snap.docs.length < pageSize) break;
   }
   return { checked, retried, sent, failed };
 }

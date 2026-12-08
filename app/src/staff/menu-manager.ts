@@ -310,6 +310,19 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let entries: CatalogEntry[] = buildCatalogEntries();
   let byId = new Map(entries.map((e) => [e.item.id, e]));
   const busyIds = new Set<string>();
+  // Serializes every full-snapshot mutation (price/stock save, custom-item
+  // save, delete) so a slower earlier response cannot overwrite a newer
+  // snapshot: each server response reflects every mutation applied when it
+  // answered, which is only safe to apply in the order requests were sent.
+  let mutationChain: Promise<void> = Promise.resolve();
+  function enqueueMutation<T>(task: () => Promise<T>): Promise<T> {
+    const run = mutationChain.then(task, task);
+    mutationChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
   /** Unsaved typed price values keyed by dirtyPriceKey; re-renders re-apply them. */
   const dirtyPrices = new Map<string, string>();
   let confirmDeleteId: string | null = null;
@@ -319,6 +332,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let formSaving = false;
   /** Bumped on every open/close so an in-flight save cannot clobber a newer form. */
   let formGeneration = 0;
+  /** Bumped on every photo pick/clear so a slower earlier compression cannot overwrite the current photo. */
+  let photoGeneration = 0;
   let formError: string | null = null;
   let editingId: string | null = null;
   let formName = '';
@@ -601,49 +616,51 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     busyIds.add(itemId);
     error = null;
     renderList();
-    try {
-      const res = await staffCall<{
-        success?: boolean;
-        items?: MenuOverridesMap;
-        customItems?: CustomMenuItemsMap;
-      }>(
-        'updateMenuOverride',
-        { itemId, ...payload },
-        { prefix: 'Could not save menu change', offline: 'Could not save menu change. Please try again.' },
-      );
-      if (disposed) return;
-      if (!res.ok) {
-        if (res.kind === 'auth') {
-          snack(res.message, { color: '#B3261E', seconds: 4 });
+    await enqueueMutation(async () => {
+      try {
+        const res = await staffCall<{
+          success?: boolean;
+          items?: MenuOverridesMap;
+          customItems?: CustomMenuItemsMap;
+        }>(
+          'updateMenuOverride',
+          { itemId, ...payload },
+          { prefix: 'Could not save menu change', offline: 'Could not save menu change. Please try again.' },
+        );
+        if (disposed) return;
+        if (!res.ok) {
+          if (res.kind === 'auth') {
+            snack(res.message, { color: '#B3261E', seconds: 4 });
+            return;
+          }
+          error = res.message;
           return;
         }
-        error = res.message;
-        return;
-      }
-      if (res.data.success === true && res.data.items) {
-        fetchSeq++;
-        // The server now holds this price; the typed copy is no longer dirty.
-        const variantPrices = payload.variantPrices as Record<string, unknown> | undefined;
-        if (variantPrices && typeof variantPrices === 'object') {
-          for (const label of Object.keys(variantPrices)) dirtyPrices.delete(dirtyPriceKey(itemId, label));
-        } else if ('price' in payload) {
-          dirtyPrices.delete(dirtyPriceKey(itemId));
+        if (res.data.success === true && res.data.items) {
+          fetchSeq++;
+          // The server now holds this price; the typed copy is no longer dirty.
+          const variantPrices = payload.variantPrices as Record<string, unknown> | undefined;
+          if (variantPrices && typeof variantPrices === 'object') {
+            for (const label of Object.keys(variantPrices)) dirtyPrices.delete(dirtyPriceKey(itemId, label));
+          } else if ('price' in payload) {
+            dirtyPrices.delete(dirtyPriceKey(itemId));
+          }
+          overrides = res.data.items;
+          if (res.data.customItems) {
+            customItems = res.data.customItems;
+            rebuildCatalog();
+          }
+          writeCache('menu-config', { items: overrides, customItems });
+          hasCachedMenu = true;
+          snack(successMsg, { color: '#1E7A3C', seconds: 3 });
+        } else {
+          error = 'Could not save menu change. Please try again.';
         }
-        overrides = res.data.items;
-        if (res.data.customItems) {
-          customItems = res.data.customItems;
-          rebuildCatalog();
-        }
-        writeCache('menu-config', { items: overrides, customItems });
-        hasCachedMenu = true;
-        snack(successMsg, { color: '#1E7A3C', seconds: 3 });
-      } else {
-        error = 'Could not save menu change. Please try again.';
+      } finally {
+        busyIds.delete(itemId);
+        if (!disposed) render();
       }
-    } finally {
-      busyIds.delete(itemId);
-      if (!disposed) render();
-    }
+    });
   }
 
   async function submitCustomForm() {
@@ -662,58 +679,68 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     }
     const savingGeneration = formGeneration;
     const wasEdit = Boolean(editingId);
+    // Snapshot every payload field before queueing: the save may wait behind
+    // a slower mutation while the user opens another form, and the queued
+    // callback must still write the form that was actually submitted.
+    const savingEditingId = editingId;
+    const savingSectionId = formSectionId;
+    const savingSubGroupId = formSubGroupId;
+    const savingDescription = formDescription;
+    const savingImageDataUrl = formImageDataUrl;
     formSaving = true;
     formError = null;
     renderEditor();
-    try {
-      const payload: Record<string, unknown> = {
-        ...(editingId ? { id: editingId } : {}),
-        name,
-        price,
-        sectionId: formSectionId,
-        ...(formSectionId === 'drinks' ? { subGroupId: formSubGroupId } : {}),
-        description: formDescription.trim(),
-        imageDataUrl: formImageDataUrl || null,
-      };
-      const res = await staffCall<{
-        success?: boolean;
-        item?: CustomMenuItem;
-        items?: MenuOverridesMap;
-        customItems?: CustomMenuItemsMap;
-      }>('saveCustomMenuItem', payload, {
-        prefix: 'Could not save item',
-        offline: 'Could not save item. Please check the fields and try again.',
-      });
-      if (disposed) return;
-      if (!res.ok) {
-        if (res.kind === 'auth') {
-          snack(res.message, { color: '#B3261E', seconds: 4 });
+    await enqueueMutation(async () => {
+      try {
+        const payload: Record<string, unknown> = {
+          ...(savingEditingId ? { id: savingEditingId } : {}),
+          name,
+          price,
+          sectionId: savingSectionId,
+          ...(savingSectionId === 'drinks' ? { subGroupId: savingSubGroupId } : {}),
+          description: savingDescription.trim(),
+          imageDataUrl: savingImageDataUrl || null,
+        };
+        const res = await staffCall<{
+          success?: boolean;
+          item?: CustomMenuItem;
+          items?: MenuOverridesMap;
+          customItems?: CustomMenuItemsMap;
+        }>('saveCustomMenuItem', payload, {
+          prefix: 'Could not save item',
+          offline: 'Could not save item. Please check the fields and try again.',
+        });
+        if (disposed) return;
+        if (!res.ok) {
+          if (res.kind === 'auth') {
+            snack(res.message, { color: '#B3261E', seconds: 4 });
+            return;
+          }
+          // A failure from a save whose form was replaced mid-flight must not
+          // paint its banner onto the newer form.
+          if (formGeneration === savingGeneration) formError = res.message;
           return;
         }
-        // A failure from a save whose form was replaced mid-flight must not
-        // paint its banner onto the newer form.
-        if (formGeneration === savingGeneration) formError = res.message;
-        return;
+        if (res.data.success === true && res.data.customItems) {
+          fetchSeq++;
+          if (res.data.items) overrides = res.data.items;
+          customItems = res.data.customItems;
+          rebuildCatalog();
+          writeCache('menu-config', { items: overrides, customItems });
+          hasCachedMenu = true;
+          // Only close when the form on screen is still the one that was saved;
+          // a form opened mid-save must survive this save completing.
+          if (formGeneration === savingGeneration) closeForm();
+          render();
+          snack(wasEdit ? `${name} updated` : `${name} added to live menu`, { color: '#1E7A3C', seconds: 3 });
+        } else {
+          if (formGeneration === savingGeneration) formError = 'Could not save custom item. Please try again.';
+        }
+      } finally {
+        formSaving = false;
+        if (!disposed) renderEditor();
       }
-      if (res.data.success === true && res.data.customItems) {
-        fetchSeq++;
-        if (res.data.items) overrides = res.data.items;
-        customItems = res.data.customItems;
-        rebuildCatalog();
-        writeCache('menu-config', { items: overrides, customItems });
-        hasCachedMenu = true;
-        // Only close when the form on screen is still the one that was saved;
-        // a form opened mid-save must survive this save completing.
-        if (formGeneration === savingGeneration) closeForm();
-        render();
-        snack(wasEdit ? `${name} updated` : `${name} added to live menu`, { color: '#1E7A3C', seconds: 3 });
-      } else {
-        if (formGeneration === savingGeneration) formError = 'Could not save custom item. Please try again.';
-      }
-    } finally {
-      formSaving = false;
-      if (!disposed) renderEditor();
-    }
+    });
   }
 
   async function deleteCustom(itemId: string) {
@@ -724,40 +751,42 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     confirmDeleteId = null;
     error = null;
     renderList();
-    try {
-      const res = await staffCall<{
-        success?: boolean;
-        items?: MenuOverridesMap;
-        customItems?: CustomMenuItemsMap;
-      }>('deleteCustomMenuItem', { itemId }, {
-        prefix: 'Could not delete item',
-        offline: 'Could not delete item. Please try again.',
-      });
-      if (disposed) return;
-      if (!res.ok) {
-        if (res.kind === 'auth') {
-          snack(res.message, { color: '#B3261E', seconds: 4 });
+    await enqueueMutation(async () => {
+      try {
+        const res = await staffCall<{
+          success?: boolean;
+          items?: MenuOverridesMap;
+          customItems?: CustomMenuItemsMap;
+        }>('deleteCustomMenuItem', { itemId }, {
+          prefix: 'Could not delete item',
+          offline: 'Could not delete item. Please try again.',
+        });
+        if (disposed) return;
+        if (!res.ok) {
+          if (res.kind === 'auth') {
+            snack(res.message, { color: '#B3261E', seconds: 4 });
+            return;
+          }
+          error = res.message;
           return;
         }
-        error = res.message;
-        return;
+        if (res.data.success === true && res.data.customItems) {
+          fetchSeq++;
+          if (res.data.items) overrides = res.data.items;
+          customItems = res.data.customItems;
+          if (editingId === itemId) closeForm();
+          rebuildCatalog();
+          writeCache('menu-config', { items: overrides, customItems });
+          hasCachedMenu = true;
+          snack(`${existing.name} removed from menu`, { color: '#1E7A3C', seconds: 3 });
+        } else {
+          error = 'Could not delete custom item. Please try again.';
+        }
+      } finally {
+        busyIds.delete(itemId);
+        if (!disposed) render();
       }
-      if (res.data.success === true && res.data.customItems) {
-        fetchSeq++;
-        if (res.data.items) overrides = res.data.items;
-        customItems = res.data.customItems;
-        if (editingId === itemId) closeForm();
-        rebuildCatalog();
-        writeCache('menu-config', { items: overrides, customItems });
-        hasCachedMenu = true;
-        snack(`${existing.name} removed from menu`, { color: '#1E7A3C', seconds: 3 });
-      } else {
-        error = 'Could not delete custom item. Please try again.';
-      }
-    } finally {
-      busyIds.delete(itemId);
-      if (!disposed) render();
-    }
+    });
   }
 
   function updatePriceRowButton(row: HTMLElement) {
@@ -857,14 +886,16 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       const file = field.files?.[0];
       if (!file) return;
       formError = null;
+      const generation = formGeneration;
+      const photoGen = ++photoGeneration;
       void compressItemImage(file)
         .then((dataUrl) => {
-          if (disposed) return;
+          if (disposed || formGeneration !== generation || photoGeneration !== photoGen) return;
           formImageDataUrl = dataUrl;
           renderEditor();
         })
         .catch((err) => {
-          if (disposed) return;
+          if (disposed || formGeneration !== generation || photoGeneration !== photoGen) return;
           formError = err instanceof Error ? err.message : 'Could not process that photo.';
           renderEditor();
         });
@@ -897,6 +928,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       else if (actBtn.dataset.act === 'open-add') openAddForm();
       else if (actBtn.dataset.act === 'close-form') { if (!formSaving) closeForm(); }
       else if (actBtn.dataset.act === 'clear-photo') {
+        photoGeneration++;
         formImageDataUrl = '';
         renderEditor();
       }
