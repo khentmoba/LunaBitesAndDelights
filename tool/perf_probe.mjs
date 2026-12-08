@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync } 
 import { dirname, join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { connectCdp } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = Object.fromEntries(
@@ -150,29 +151,11 @@ const server = createServer((req, res) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function cdp(wsUrl) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
-  });
-  let id = 0;
-  const pending = new Map();
+  // Shared client: pending sends reject on socket death and time out after
+  // 30s, so a Chrome crash mid-measure fails fast instead of hanging.
+  const { ws, send, on } = await connectCdp(wsUrl);
   const events = [];
-  ws.onmessage = (e) => {
-    const msg = parseJson(e.data, null);
-    if (!msg) return;
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    } else if (msg.method) events.push(msg);
-  };
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    const next = ++id;
-    pending.set(next, { resolve, reject });
-    ws.send(JSON.stringify({ id: next, method, params }));
-  });
+  on((msg) => events.push(msg));
   return { ws, send, events };
 }
 

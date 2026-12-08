@@ -5,6 +5,10 @@ export interface GeneratedMenuCatalogEntry {
   name: string;
   price?: number;
   variantPrices?: Record<string, number>;
+  multiSelect?: {
+    maxSelect: number;
+    variantPrices: Record<string, number>;
+  };
 }
 
 export const GENERATED_MENU_CATALOG: Record<string, GeneratedMenuCatalogEntry> = {
@@ -108,19 +112,51 @@ export const GENERATED_MENU_CATALOG: Record<string, GeneratedMenuCatalogEntry> =
   },
   "f4": {
     "name": "Buy 1 Take 1 French Fries",
-    "price": 50
+    "price": 50,
+    "multiSelect": {
+      "maxSelect": 2,
+      "variantPrices": {
+        "Cheese": 0,
+        "BBQ": 0,
+        "Sour Cream": 0
+      }
+    }
   },
   "f3": {
     "name": "Large Fries",
-    "price": 75
+    "price": 75,
+    "multiSelect": {
+      "maxSelect": 1,
+      "variantPrices": {
+        "Cheese": 0,
+        "BBQ": 0,
+        "Sour Cream": 0
+      }
+    }
   },
   "f5": {
     "name": "Bucket Fries",
-    "price": 99
+    "price": 99,
+    "multiSelect": {
+      "maxSelect": 1,
+      "variantPrices": {
+        "Cheese": 0,
+        "BBQ": 0,
+        "Sour Cream": 0
+      }
+    }
   },
   "f2": {
     "name": "Terra Fries",
-    "price": 150
+    "price": 150,
+    "multiSelect": {
+      "maxSelect": 3,
+      "variantPrices": {
+        "Cheese": 0,
+        "BBQ": 0,
+        "Sour Cream": 0
+      }
+    }
   },
   "c1": {
     "name": "Combo 1 – Burger + Fries",
@@ -212,7 +248,20 @@ export const GENERATED_MENU_CATALOG: Record<string, GeneratedMenuCatalogEntry> =
   },
   "c_3for100": {
     "name": "3 for ₱100 Coolers",
-    "price": 100
+    "price": 100,
+    "multiSelect": {
+      "maxSelect": 3,
+      "variantPrices": {
+        "Purple Taro": 0,
+        "Cookies N Cream": 0,
+        "Dark Chocolate": 0,
+        "Black Forest": 0,
+        "Leche Flan": 0,
+        "Strawberry": 0,
+        "Rocky Road": 0,
+        "Choco Kisses": 0
+      }
+    }
   },
   "ls1": {
     "name": "Classic Lemonade",

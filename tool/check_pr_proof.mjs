@@ -7,13 +7,31 @@
 // Backend/logic change (functions/src/, app/src/ pure-logic files, config/tooling/workflows, rules): needs a docs/evidence/ reference.
 // Attribution check: rejects Co-authored-by trailers and AI model/harness attribution in PR_BODY.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ATTRIBUTION_RE =
   /(?:Co-authored-by:|\b(?:Generated with \[?Claude(?:\s+Code)?\]?|Claude Opus|Claude Sonnet|Gemini \d|Hy4 Flash|DeepSeek-V\d|gpt-\d\.\d-codex)\b)/i;
 
-export function checkPrProof({ body = '', files = [] } = {}) {
+/**
+ * Extracts `docs/evidence/...` references from a PR body, normalizing
+ * markdown links and blob URLs (query/fragment stripped, sentence
+ * punctuation trimmed) to repo-relative paths.
+ */
+export function extractEvidenceRefs(body = '') {
+  const refs = new Set();
+  // Exclude markdown wrapping characters (backtick, closing bracket, star)
+  // so backtick-wrapped, bold, and link-label refs stop at the path itself
+  // instead of trailing into punctuation that would fail the .md test.
+  for (const match of String(body).matchAll(/docs\/evidence\/[^\s)'"<>`*\]]+/g)) {
+    const ref = match[0].split(/[?#]/)[0].replace(/[_~!.,;:]+$/, '');
+    if (ref.length > 'docs/evidence/'.length) refs.add(ref);
+  }
+  return [...refs];
+}
+
+export function checkPrProof({ body = '', files = [], evidenceExists } = {}) {
   const isUiFile = (file) =>
     /^app\/public\//.test(file) ||
     /^app\/src\/(pages|layouts|components)\//.test(file) ||
@@ -35,6 +53,19 @@ export function checkPrProof({ body = '', files = [] } = {}) {
   if (isUI && !hasImage) failures.push('UI change: embed a screenshot in the PR body as ![alt](url).');
   if ((isUI || isBackend) && !hasEvidence) {
     failures.push('Product change: reference the proof file under docs/evidence/ in the PR body.');
+  }
+  // A substring match alone passed on typo'd or never-committed paths: when
+  // the caller can check the tree (the CLI does), every referenced .md
+  // evidence file must actually exist. Image URLs are remote evidence
+  // branch objects and are not checked against the local tree.
+  if (evidenceExists && (isUI || isBackend)) {
+    const exists = typeof evidenceExists === 'function'
+      ? evidenceExists
+      : (ref) => evidenceExists.has(ref);
+    for (const ref of extractEvidenceRefs(body)) {
+      if (!/\.md$/i.test(ref)) continue;
+      if (!exists(ref)) failures.push(`Referenced evidence file does not exist: ${ref}`);
+    }
   }
   const attrMatch = ATTRIBUTION_RE.exec(body);
   if (attrMatch) {
@@ -101,7 +132,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(String(err?.message || err));
     process.exit(1);
   }
-  const { ok, isUI, isBackend, failures } = checkPrProof({ body, files });
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const { ok, isUI, isBackend, failures } = checkPrProof({
+    body,
+    files,
+    evidenceExists: (ref) => existsSync(join(repoRoot, ref)),
+  });
   if (!ok) {
     console.error(`Proof check failed for ${files.length} changed files:`);
     for (const failure of failures) console.error(`- ${failure}`);

@@ -9,15 +9,19 @@ import {
   customItemToMenuItem,
   effectiveMenuItem,
   fetchMenuConfig,
+  fetchPublicMenuConfig,
+  mergeSlimCustomMenuItems,
   parseFirestoreMenuConfig,
   parseFirestoreOverridesDoc,
   syncCartWithOverrides,
 } from '../../app/src/kiosk/menu-overrides.ts';
 import { resolvePicks } from '../../app/src/kiosk/preselect.ts';
 import {
+  assertImageFileWithinLimits,
   buildCatalogEntries,
   countOverrideStats,
   filterMenuCatalog,
+  MAX_IMAGE_FILE_BYTES,
   parsePesoInput,
 } from '../../app/src/staff/menu-manager.ts';
 
@@ -392,4 +396,105 @@ test('fetchMenuConfig single-flights concurrent cache callers and caches the sha
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test('fetchPublicMenuConfig reads the slim doc first and falls back to the full doc only when it is empty', async () => {
+  const publicDoc = {
+    fields: {
+      items: {
+        mapValue: {
+          fields: {
+            e6: { mapValue: { fields: { outOfStock: { booleanValue: true } } } },
+          },
+        },
+      },
+      customItems: { mapValue: { fields: {} } },
+    },
+  };
+  const fullDoc = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: {
+              mapValue: {
+                fields: {
+                  name: { stringValue: 'Iced Matcha Cooler' },
+                  price: { integerValue: '59' },
+                  sectionId: { stringValue: 'drinks' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const calls = [];
+  const fakeFetch = async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes('menuPublic')) return { status: 200, ok: true, json: async () => publicDoc };
+    return { status: 200, ok: true, json: async () => fullDoc };
+  };
+  const slim = await fetchPublicMenuConfig(fakeFetch);
+  assert.deepEqual(slim.items, { e6: { outOfStock: true } });
+  assert.equal(calls.length, 1, 'a non-empty slim doc never fetches the full photo-bearing doc');
+  assert.ok(calls[0].includes('menuPublic'), 'first fetch targets the slim endpoint');
+
+  calls.length = 0;
+  const missingPublicFetch = async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes('menuPublic')) return { status: 404, ok: false, json: async () => ({}) };
+    return { status: 200, ok: true, json: async () => fullDoc };
+  };
+  const fellBack = await fetchPublicMenuConfig(missingPublicFetch, { bypassCache: true });
+  assert.equal(fellBack.customItems.custom_matcha1?.name, 'Iced Matcha Cooler', 'missing slim doc falls back to the full doc');
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].includes('menuOverrides'), 'fallback targets the full endpoint');
+});
+
+test('mergeSlimCustomMenuItems applies slim prices, preserves known photos, and drops deleted items', () => {
+  const imgA = 'data:image/webp;base64,AAAA';
+  const current = {
+    custom_a: { id: 'custom_a', name: 'Dish A', description: '', price: 50, sectionId: 'extras', imageDataUrl: imgA, createdAt: '', updatedAt: '' },
+    custom_b: { id: 'custom_b', name: 'Dish B', description: '', price: 60, sectionId: 'extras', imageDataUrl: 'data:image/webp;base64,BBBB', createdAt: '', updatedAt: '' },
+    custom_e: { id: 'custom_e', name: 'Dish E', description: '', price: 65, sectionId: 'extras', imageDataUrl: 'data:image/webp;base64,EEEE', createdAt: '', updatedAt: '' },
+  };
+  const merged = mergeSlimCustomMenuItems(current, {
+    custom_a: { id: 'custom_a', name: 'Dish A', description: '', price: 55, sectionId: 'extras', hasImage: true, createdAt: '', updatedAt: '', outOfStock: true },
+    custom_c: { id: 'custom_c', name: 'Dish C', description: '', price: 70, sectionId: 'extras', createdAt: '', updatedAt: '' },
+    // Server photo exists but this device never knew its bytes: the merged
+    // item must keep hasImage (with no imageDataUrl) so an edit omits the
+    // photo key on save instead of deleting the server photo.
+    custom_d: { id: 'custom_d', name: 'Dish D', description: '', price: 80, sectionId: 'extras', hasImage: true, createdAt: '', updatedAt: '' },
+    // Slim item without hasImage: the server item has no photo, so a
+    // locally stale photo must be dropped, not resurrected.
+    custom_e: { id: 'custom_e', name: 'Dish E', description: '', price: 66, sectionId: 'extras', createdAt: '', updatedAt: '' },
+  });
+  assert.equal(merged.custom_a.price, 55, 'slim price wins');
+  assert.equal(merged.custom_a.outOfStock, true, 'slim stock flag wins');
+  assert.equal(merged.custom_a.imageDataUrl, imgA, 'locally known photo survives the slim response');
+  assert.equal('hasImage' in merged.custom_a, false, 'known photo: flag stripped from the full shape');
+  assert.equal(merged.custom_b, undefined, 'items absent from the slim map were deleted');
+  assert.equal(merged.custom_c.price, 70);
+  assert.equal('imageDataUrl' in merged.custom_c, false);
+  assert.equal(merged.custom_d.hasImage, true, 'unknown server photo keeps its hasImage flag');
+  assert.equal('imageDataUrl' in merged.custom_d, false, 'unknown server photo has no local bytes');
+  assert.equal('imageDataUrl' in merged.custom_e, false, 'photo-less slim item drops the locally stale photo');
+  assert.equal('hasImage' in merged.custom_e, false);
+});
+
+test('staff photo upload guard rejects oversized and non-image files before decode', () => {
+  assert.doesNotThrow(() => assertImageFileWithinLimits({ type: 'image/jpeg', size: 1024 }));
+  assert.throws(
+    () => assertImageFileWithinLimits({ type: 'image/jpeg', size: MAX_IMAGE_FILE_BYTES + 1 }),
+    /too large/,
+  );
+  assert.throws(
+    () => assertImageFileWithinLimits({ type: 'application/pdf', size: 1024 }),
+    /choose a JPG, PNG, or WebP/,
+  );
 });

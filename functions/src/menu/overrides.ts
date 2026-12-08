@@ -52,6 +52,10 @@ export interface MenuCatalogEntry {
   name: string;
   price?: number;
   variantPrices?: Record<string, number>;
+  multiSelect?: {
+    maxSelect: number;
+    variantPrices: Record<string, number>;
+  };
 }
 
 export interface MenuItemOverride {
@@ -600,7 +604,7 @@ export const updateMenuOverride = onCall(async (request) => {
     success: true,
     itemId: result.itemId,
     items: result.items,
-    customItems: result.customItems,
+    customItems: buildMenuPublicCustomItems(result.customItems),
     updatedAt,
     updatedBy,
   };
@@ -640,7 +644,7 @@ export const saveCustomMenuItem = onCall(async (request) => {
     success: true,
     item: result.item,
     items: result.items,
-    customItems: result.customItems,
+    customItems: buildMenuPublicCustomItems(result.customItems),
     updatedAt,
     updatedBy,
   };
@@ -680,7 +684,7 @@ export const deleteCustomMenuItem = onCall(async (request) => {
     success: true,
     itemId: result.itemId,
     items: result.items,
-    customItems: result.customItems,
+    customItems: buildMenuPublicCustomItems(result.customItems),
     updatedAt,
     updatedBy,
   };

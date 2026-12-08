@@ -445,3 +445,109 @@ test('reconcileUndeliveredFeedback pages past exhausted notes to reach retryable
   assert.deepEqual(updates.map((u) => u.id), ['zz_retry']);
   assert.equal(updates[0].patch.telegramSent, true);
 });
+
+test('persistWithBackoff retries transient failures and reports exhaustion', async () => {
+  const { persistWithBackoff } = require('../lib/feedback/notes');
+  let calls = 0;
+  const flaky = async () => {
+    calls += 1;
+    if (calls < 3) throw new Error('firestore unavailable');
+  };
+  assert.equal(await persistWithBackoff(flaky, [0, 0, 0]), true);
+  assert.equal(calls, 3);
+
+  let failCalls = 0;
+  const always = async () => {
+    failCalls += 1;
+    throw new Error('still down');
+  };
+  assert.equal(await persistWithBackoff(always, [0, 0]), false);
+  assert.equal(failCalls, 2);
+});
+
+test('reconciler persists telegramSent through transient update failures without re-sending', async () => {
+  const { reconcileUndeliveredFeedback } = require('../lib/feedback/notes');
+  const nowMs = Date.parse('2026-12-08T04:00:00.000Z');
+  const successful = [];
+  let updateCalls = 0;
+  const doc = {
+    id: 'note_flaky',
+    data: () => ({
+      category: 'idea', message: 'persist me please', contact: '', page: '', orderNumber: '',
+      viewport: '', status: 'open', telegramSent: false, telegramAttempts: 1,
+      createdAtIso: new Date(nowMs - 60 * 60 * 1000).toISOString(),
+    }),
+    ref: {
+      update: async (patch) => {
+        updateCalls += 1;
+        if (updateCalls < 3) throw new Error('transient firestore failure');
+        successful.push(patch);
+      },
+    },
+  };
+  const db = { collection: () => ({ where: () => ({ limit: () => ({ get: async () => ({ docs: [doc] }) }) }) }) };
+  let sendCalls = 0;
+  const send = async () => {
+    sendCalls += 1;
+    return Object.assign([], { deliveredChatIds: ['chat-a', 'chat-b'] });
+  };
+
+  const summary = await reconcileUndeliveredFeedback(db, {
+    nowMs, hasConfig: () => true, send, persistBackoffMs: [0, 0, 0],
+  });
+  assert.deepEqual(summary, { checked: 1, retried: 1, sent: 1, failed: 0 });
+  assert.equal(sendCalls, 1, 'Telegram send happens once; only the persist retries');
+  assert.equal(successful.length, 1);
+  assert.equal(successful[0].telegramSent, true);
+  assert.deepEqual(successful[0].telegramDeliveredChatIds, ['chat-a', 'chat-b']);
+});
+
+test('reconciler records delivered chats when sent-persist exhausts, then skips them next sweep', async () => {
+  const { reconcileUndeliveredFeedback } = require('../lib/feedback/notes');
+  const nowMs = Date.parse('2026-12-08T04:00:00.000Z');
+  const iso = new Date(nowMs - 60 * 60 * 1000).toISOString();
+  const makeDoc = (id, patch, update) => ({
+    id,
+    data: () => ({
+      category: 'idea', message: 'delivered but unrecorded', contact: '', page: '', orderNumber: '',
+      viewport: '', status: 'open', telegramSent: false, telegramAttempts: 1, createdAtIso: iso, ...patch,
+    }),
+    ref: { update },
+  });
+  const dbFor = (doc) => ({ collection: () => ({ where: () => ({ limit: () => ({ get: async () => ({ docs: [doc] }) }) }) }) });
+
+  // First sweep: the sent-patch exhausts its retries, but the fallback
+  // delivered-chats-only update lands.
+  const fallbackPatches = [];
+  let calls = 0;
+  const firstDoc = makeDoc('note_partial', {}, async (patch) => {
+    calls += 1;
+    if (calls <= 3) throw new Error('transient firestore failure');
+    fallbackPatches.push(patch);
+  });
+  const send1 = async () => Object.assign([], { deliveredChatIds: ['chat-a', 'chat-b'] });
+  const first = await reconcileUndeliveredFeedback(dbFor(firstDoc), {
+    nowMs, hasConfig: () => true, send: send1, persistBackoffMs: [0, 0, 0],
+  });
+  assert.equal(first.sent, 1);
+  assert.deepEqual(fallbackPatches, [{ telegramDeliveredChatIds: ['chat-a', 'chat-b'] }]);
+
+  // Next sweep: those chats are skipped (sendToAll receives them as
+  // skipChatIds and delivers to nobody), and the note finally marks sent.
+  const secondPatches = [];
+  const secondDoc = makeDoc('note_partial', { telegramDeliveredChatIds: ['chat-a', 'chat-b'], telegramAttempts: 2 }, async (patch) => {
+    secondPatches.push(patch);
+  });
+  const seenOpts = [];
+  const send2 = async (text, opts) => {
+    seenOpts.push(opts);
+    return Object.assign([], { deliveredChatIds: [] });
+  };
+  const second = await reconcileUndeliveredFeedback(dbFor(secondDoc), {
+    nowMs, hasConfig: () => true, send: send2, persistBackoffMs: [0],
+  });
+  assert.deepEqual(seenOpts[0].skipChatIds, ['chat-a', 'chat-b']);
+  assert.equal(second.sent, 1);
+  assert.equal(secondPatches[0].telegramSent, true);
+  assert.deepEqual(secondPatches[0].telegramDeliveredChatIds, ['chat-a', 'chat-b']);
+});

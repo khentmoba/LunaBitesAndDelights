@@ -50,6 +50,13 @@ export interface CustomMenuItem {
   sectionId: string;
   subGroupId?: string;
   imageDataUrl?: string;
+  /**
+   * Slim-projection flag retained only when the server has a photo whose
+   * bytes are not known locally (`hasImage: true` with no `imageDataUrl`).
+   * Editing such an item must omit the photo key on save instead of
+   * sending null, which the server treats as photo deletion.
+   */
+  hasImage?: boolean;
   outOfStock?: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -125,6 +132,11 @@ export function normalizeMenuConfigData(raw: {
       const img = typeof obj.imageDataUrl === 'string' ? obj.imageDataUrl.trim() : '';
       if (isValidImageDataUrl(img)) {
         entry.imageDataUrl = img;
+      } else if (obj.hasImage === true) {
+        // Slim projection: the server has a photo whose bytes this payload
+        // does not carry. Keep the flag so a later edit cannot mistake the
+        // item for photo-less and delete the server photo.
+        entry.hasImage = true;
       }
       if (obj.outOfStock === true) entry.outOfStock = true;
       customItems[itemId] = entry;

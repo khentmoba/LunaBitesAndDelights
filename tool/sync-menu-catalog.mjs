@@ -44,6 +44,18 @@ for (const item of items) {
     if (new Set(item.variants.map((v) => v.price)).size > 1) {
       variantPrices[item.name] = vp;
     }
+  } else if (item.allowMultiSelect && item.variants?.length) {
+    // Multi-select items need their variant labels and prices server-side:
+    // the generated line-price subset sums alone cannot tell a valid
+    // 3-flavour label from an 8-flavour one at the same total.
+    catalog[item.id] = {
+      name: item.name,
+      price: item.price,
+      multiSelect: {
+        maxSelect: item.maxSelect ?? 1,
+        variantPrices: Object.fromEntries(item.variants.map((v) => [v.label, v.price])),
+      },
+    };
   } else {
     catalog[item.id] = { name: item.name, price: item.price };
   }
@@ -63,6 +75,10 @@ export interface GeneratedMenuCatalogEntry {
   name: string;
   price?: number;
   variantPrices?: Record<string, number>;
+  multiSelect?: {
+    maxSelect: number;
+    variantPrices: Record<string, number>;
+  };
 }
 
 export const GENERATED_MENU_CATALOG: Record<string, GeneratedMenuCatalogEntry> = ${JSON.stringify(catalog, null, 2)};

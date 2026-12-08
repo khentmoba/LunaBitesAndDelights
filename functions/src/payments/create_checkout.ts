@@ -4,6 +4,7 @@ import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
+  GENERATED_MENU_CATALOG,
   GENERATED_MENU_PRICES,
   GENERATED_VARIANT_PRICES,
 } from '../menu/generated_catalog';
@@ -91,6 +92,25 @@ const MENU_PRICES: Record<string, number[]> = {
 // the lower variant price while labelling the order with the higher tier.
 const VARIANT_PRICES: Record<string, Record<string, number>> = GENERATED_VARIANT_PRICES;
 
+// Multi-select bundles (e.g. "3 for ₱100 Coolers"): the label is a
+// comma-joined flavour list, so subset-sum line prices alone cannot tell a
+// valid label from an inflated one. Keyed by item name like VARIANT_PRICES.
+interface MultiSelectItemInfo {
+  maxSelect: number;
+  variantPrices: Record<string, number>;
+  basePrice: number;
+}
+const MULTI_SELECT_BY_NAME: Record<string, MultiSelectItemInfo> = {};
+for (const entry of Object.values(GENERATED_MENU_CATALOG)) {
+  if (entry.multiSelect && typeof entry.price === 'number') {
+    MULTI_SELECT_BY_NAME[entry.name] = {
+      maxSelect: entry.multiSelect.maxSelect,
+      variantPrices: entry.multiSelect.variantPrices,
+      basePrice: entry.price,
+    };
+  }
+}
+
 export interface PricedItem {
   name: string;
   variant: string;
@@ -169,6 +189,42 @@ export function validateAndPriceItems(
         return { name, variant, price, quantity, total: lineTotal };
       }
       throw new HttpsError('invalid-argument', `Unknown item: ${name}`);
+    }
+    const multiSelect = Object.prototype.hasOwnProperty.call(MULTI_SELECT_BY_NAME, name)
+      ? MULTI_SELECT_BY_NAME[name]
+      : undefined;
+    if (multiSelect) {
+      // Mirror the client item sheet: 1..maxSelect distinct known flavours,
+      // priced as the (possibly overridden) base plus each chosen variant.
+      // The label is validated even on the trustServerPricedItems fast path,
+      // exactly like single-variant maps above.
+      const labels = variant ? variant.split(',').map((s) => s.trim()) : [];
+      if (
+        labels.length === 0 ||
+        labels.some((label) => !label) ||
+        labels.length > multiSelect.maxSelect ||
+        new Set(labels).size !== labels.length ||
+        labels.some((label) => !Object.prototype.hasOwnProperty.call(multiSelect.variantPrices, label))
+      ) {
+        throw new HttpsError('invalid-argument', `Invalid variant for ${name}`);
+      }
+      const variantSum = labels.reduce((sum, label) => sum + multiSelect.variantPrices[label]!, 0);
+      const price = Number(i?.price);
+      if (options?.trustServerPricedItems) {
+        if (!Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) {
+          throw new HttpsError('invalid-argument', `Price mismatch for ${name} (${variant})`);
+        }
+      } else {
+        const overrideBase = typeof override?.price === 'number' ? override.price : multiSelect.basePrice;
+        const expected = overrideBase + variantSum;
+        const baseFallback = multiSelect.basePrice + variantSum;
+        if (price !== expected && !(options?.allowBasePriceFallback && price === baseFallback)) {
+          throw new HttpsError('invalid-argument', `Price mismatch for ${name} (${variant})`);
+        }
+      }
+      const lineTotal = price * quantity;
+      total += lineTotal;
+      return { name, variant, price, quantity, total: lineTotal };
     }
     const baseVariantMap = Object.prototype.hasOwnProperty.call(VARIANT_PRICES, name)
       ? VARIANT_PRICES[name]

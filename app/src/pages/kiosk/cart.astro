@@ -137,7 +137,7 @@ body { overflow: hidden; }
 <script>
 import { cart, peso, type CartItem } from '../../kiosk/cart';
 import { menuSections } from '../../data/menu';
-import { fetchMenuConfig, syncCartWithOverrides } from '../../kiosk/menu-overrides';
+import { fetchPublicMenuConfig, syncCartWithOverrides } from '../../kiosk/menu-overrides';
 import { snack } from '../../kiosk/snackbar';
 import { $, esc, itemThumb, itemThumbAvif } from '../../kiosk/dom';
 import { glyph } from '../../kiosk/icons';
@@ -257,7 +257,7 @@ for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('cl
 $('[data-cancel]').addEventListener('click', resetKiosk);
 
 cart.subscribe(render);
-void fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => {
+void fetchPublicMenuConfig(fetch, { throwOnError: true }).then((config) => {
   if ((!Object.keys(config.items).length && !Object.keys(config.customItems).length) || !cart.items().length) return;
   const allMenuItems = menuSections.flatMap((s) => s.items);
   const { updated, removedNames, priceChangedCount, renamedCount } = syncCartWithOverrides(
@@ -277,5 +277,5 @@ void fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => 
   // of silently trusting them (checkout still re-verifies with the server).
   $<HTMLElement>('[data-config-warn]').hidden = false;
 });
-watchInactivity();
+watchInactivity(undefined, { pauseWhenHidden: true });
 </script>

@@ -7,9 +7,11 @@ import {
 import {
   customItemToMenuItem,
   fetchMenuConfig,
+  mergeSlimCustomMenuItems,
   type CustomMenuItem,
   type CustomMenuItemsMap,
   type MenuOverridesMap,
+  type SlimCustomMenuItemsMap,
 } from '../kiosk/menu-overrides.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { peekCache, writeCache } from './cache.ts';
@@ -156,11 +158,28 @@ function isPricedVariantItem(item: MenuItem): boolean {
   return Boolean(item.variants?.length && !item.allowMultiSelect);
 }
 
-/** Center-crops and compresses an uploaded image file to a square WebP/JPEG data URL under 42 KB. */
-async function compressItemImage(file: File): Promise<string> {
+/** Uploads above this size are rejected before any decode attempt. */
+export const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024;
+/** Decoded images above this many pixels are rejected before drawing. */
+export const MAX_IMAGE_PIXELS = 40_000_000;
+
+/**
+ * Pre-decode guard for a user-picked photo: type and file size are checked
+ * before `URL.createObjectURL`, so a huge gallery photo is rejected
+ * instantly instead of being fully decoded on a low-end staff tablet.
+ */
+export function assertImageFileWithinLimits(file: { type: string; size: number }): void {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a JPG, PNG, or WebP photo.');
   }
+  if (file.size > MAX_IMAGE_FILE_BYTES) {
+    throw new Error('That photo is too large. Please choose a smaller photo (under 15 MB).');
+  }
+}
+
+/** Center-crops and compresses an uploaded image file to a square WebP/JPEG data URL under 42 KB. */
+async function compressItemImage(file: File): Promise<string> {
+  assertImageFileWithinLimits(file);
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -172,6 +191,9 @@ async function compressItemImage(file: File): Promise<string> {
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
     if (!srcW || !srcH) throw new Error('Image dimensions could not be read.');
+    if (srcW * srcH > MAX_IMAGE_PIXELS) {
+      throw new Error('That photo is too large. Please choose a smaller photo.');
+    }
     const side = Math.min(srcW, srcH);
     const sx = Math.floor((srcW - side) / 2);
     const sy = Math.floor((srcH - side) / 2);
@@ -353,6 +375,10 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   let formSubGroupId = 'header_coolers';
   let formDescription = '';
   let formImageDataUrl = '';
+  /** Editing an item whose server photo bytes are unknown locally (slim merge
+   *  kept `hasImage`): save must omit the photo key, not send null (deletion),
+   *  until the user explicitly picks a new photo or clears this one. */
+  let formImageUnknownServerPhoto = false;
 
   function rebuildCatalog() {
     entries = buildCatalogEntries(customItems);
@@ -405,6 +431,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     formSubGroupId = 'header_coolers';
     formDescription = '';
     formImageDataUrl = '';
+    formImageUnknownServerPhoto = false;
     formError = null;
     formOpen = true;
     renderEditor();
@@ -422,6 +449,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     formSubGroupId = item.subGroupId || 'header_coolers';
     formDescription = item.description || '';
     formImageDataUrl = item.imageDataUrl || '';
+    formImageUnknownServerPhoto = !item.imageDataUrl && item.hasImage === true;
     formError = null;
     formOpen = true;
     renderEditor();
@@ -445,6 +473,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     }
     const isDrinks = formSectionId === 'drinks';
     const previewSrc = formImageDataUrl || '/kiosk/images/luna_logo.webp';
+    const hasPhotoState = Boolean(formImageDataUrl || formImageUnknownServerPhoto);
     editorEl.innerHTML = `<section class="smenu-form" aria-labelledby="smenu-form-title">
       <div class="smenu-form__head">
         <h2 class="smenu-form__title" id="smenu-form-title">${editingId ? 'Edit custom item' : 'Add new menu item'}</h2>
@@ -458,10 +487,10 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           </div>
           <div class="smenu-form__photo-controls">
             <label class="smenu-btn smenu-btn--ghost smenu-form__upload">
-              <span>${formImageDataUrl ? 'Change photo' : 'Upload photo'}</span>
+              <span>${hasPhotoState ? 'Change photo' : 'Upload photo'}</span>
               <input type="file" accept="image/*" data-field="photo" ${formSaving ? 'disabled' : ''}>
             </label>
-            ${formImageDataUrl ? `<button type="button" class="smenu-btn smenu-btn--ghost" data-act="clear-photo" ${formSaving ? 'disabled' : ''}>Remove</button>` : ''}
+            ${hasPhotoState ? `<button type="button" class="smenu-btn smenu-btn--ghost" data-act="clear-photo" ${formSaving ? 'disabled' : ''}>Remove</button>` : ''}
             <p class="smenu-form__hint">Square crop &amp; compression happen automatically. Optional — defaults to the Luna logo.</p>
           </div>
         </div>
@@ -635,7 +664,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         const res = await staffCall<{
           success?: boolean;
           items?: MenuOverridesMap;
-          customItems?: CustomMenuItemsMap;
+          customItems?: SlimCustomMenuItemsMap;
         }>(
           'updateMenuOverride',
           { itemId, ...payload },
@@ -661,7 +690,9 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           }
           overrides = res.data.items;
           if (res.data.customItems) {
-            customItems = res.data.customItems;
+            // Mutation responses are slim (no photos); merge over the
+            // locally known full items so thumbnails survive the save.
+            customItems = mergeSlimCustomMenuItems(customItems, res.data.customItems);
             rebuildCatalog();
           }
           writeCache('menu-config', { items: overrides, customItems });
@@ -701,6 +732,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     const savingSubGroupId = formSubGroupId;
     const savingDescription = formDescription;
     const savingImageDataUrl = formImageDataUrl;
+    const savingImageUnknownServerPhoto = formImageUnknownServerPhoto;
     formSaving = true;
     if (savingGeneration === formGeneration) formError = null;
     renderEditor();
@@ -713,13 +745,18 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           sectionId: savingSectionId,
           ...(savingSectionId === 'drinks' ? { subGroupId: savingSubGroupId } : {}),
           description: savingDescription.trim(),
-          imageDataUrl: savingImageDataUrl || null,
+          // Unknown-but-present server photo: omit the key so the server
+          // preserves the photo. A picked photo sends its data URL; an
+          // explicit clear (or a new/photo-less item) sends null.
+          ...(savingImageUnknownServerPhoto && !savingImageDataUrl
+            ? {}
+            : { imageDataUrl: savingImageDataUrl || null }),
         };
         const res = await staffCall<{
           success?: boolean;
           item?: CustomMenuItem;
           items?: MenuOverridesMap;
-          customItems?: CustomMenuItemsMap;
+          customItems?: SlimCustomMenuItemsMap;
         }>('saveCustomMenuItem', payload, {
           prefix: 'Could not save item',
           offline: 'Could not save item. Please check the fields and try again.',
@@ -738,7 +775,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         if (res.data.success === true && res.data.customItems) {
           fetchSeq++;
           if (res.data.items) overrides = res.data.items;
-          customItems = res.data.customItems;
+          customItems = mergeSlimCustomMenuItems(customItems, res.data.customItems);
+          if (res.data.item) customItems[res.data.item.id] = res.data.item;
           rebuildCatalog();
           writeCache('menu-config', { items: overrides, customItems });
           hasCachedMenu = true;
@@ -770,7 +808,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         const res = await staffCall<{
           success?: boolean;
           items?: MenuOverridesMap;
-          customItems?: CustomMenuItemsMap;
+          customItems?: SlimCustomMenuItemsMap;
         }>('deleteCustomMenuItem', { itemId }, {
           prefix: 'Could not delete item',
           offline: 'Could not delete item. Please try again.',
@@ -787,7 +825,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         if (res.data.success === true && res.data.customItems) {
           fetchSeq++;
           if (res.data.items) overrides = res.data.items;
-          customItems = res.data.customItems;
+          customItems = mergeSlimCustomMenuItems(customItems, res.data.customItems);
           if (editingId === itemId) closeForm();
           rebuildCatalog();
           writeCache('menu-config', { items: overrides, customItems });
@@ -906,6 +944,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         .then((dataUrl) => {
           if (disposed || formGeneration !== generation || photoGeneration !== photoGen) return;
           formImageDataUrl = dataUrl;
+          formImageUnknownServerPhoto = false;
           renderEditor();
         })
         .catch((err) => {
@@ -944,6 +983,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       else if (actBtn.dataset.act === 'clear-photo') {
         photoGeneration++;
         formImageDataUrl = '';
+        formImageUnknownServerPhoto = false;
         renderEditor();
       }
       return;

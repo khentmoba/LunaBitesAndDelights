@@ -6,11 +6,11 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ciSummary, isDepsCurrent, isFastSkippedStep, loadSteps, unresolvedEnv } from '../../tool/ci-local.mjs';
-import { checkPrProof, collectLocalChangedFiles } from '../../tool/check_pr_proof.mjs';
+import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
 import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
 import { parseShotSpec } from '../../tool/screenshot.mjs';
-import { assertEmulatorBuild } from '../../tool/parity/cdp.mjs';
+import { assertEmulatorBuild, connectCdp } from '../../tool/parity/cdp.mjs';
 import { ORDER_E2E_CART } from '../../tool/parity/order_e2e.mjs';
 import { menuSections } from '../../app/src/data/menu.ts';
 import { GENERATED_MENU_PRICES } from '../../functions/src/menu/generated_catalog.ts';
@@ -244,5 +244,108 @@ test('order_e2e cart fixtures match canonical menu catalog and server prices', (
       const variants = (canonical.variants ?? []).map((v) => v.name);
       assert.ok(variants.includes(item.variant), `order_e2e variant "${item.variant}" missing on ${item.name}`);
     }
+  }
+});
+
+test('checkPrProof rejects evidence references that do not exist when a tree checker is given', () => {
+  // Built by joining parts so the repo path-reference scan (file-refs
+  // test) does not flag these deliberately fake paths as dangling.
+  const ref = (...parts) => parts.join('/');
+  const missingRef = ref('docs', 'evidence', 'missing-proof.md');
+  const existing = new Set(['docs/evidence/agent-environment.md']);
+  const missing = checkPrProof({
+    body: `Proof: ${missingRef}`,
+    files: ['functions/src/index.ts'],
+    evidenceExists: existing,
+  });
+  assert.equal(missing.ok, false);
+  assert.ok(
+    missing.failures.some((f) => f.includes(missingRef)),
+    `failure names the missing path: ${missing.failures}`,
+  );
+
+  const present = checkPrProof({
+    body: 'Proof: [evidence](docs/evidence/agent-environment.md)',
+    files: ['functions/src/index.ts'],
+    evidenceExists: existing,
+  });
+  assert.equal(present.ok, true);
+
+  // Without a checker the pure function keeps its substring semantics.
+  const unchecked = checkPrProof({
+    body: `Proof: ${missingRef}`,
+    files: ['functions/src/index.ts'],
+  });
+  assert.equal(unchecked.ok, true);
+
+  // Backtick-wrapped refs (the canonical AGENTS.md style) must not slip
+  // past the existence check via trailing punctuation.
+  const bt = String.fromCharCode(96);
+  const wrapped = checkPrProof({
+    body: `Proof: ${bt}${missingRef}${bt}`,
+    files: ['functions/src/index.ts'],
+    evidenceExists: existing,
+  });
+  assert.equal(wrapped.ok, false);
+  assert.ok(wrapped.failures.some((f) => f.includes(missingRef)));
+
+  // Trailing punctuation and an uppercase extension must not skip the check.
+  const suffixed = checkPrProof({
+    body: `Proof: ${missingRef}_ and ${ref('docs', 'evidence', 'MISSING.MD')}`,
+    files: ['functions/src/index.ts'],
+    evidenceExists: existing,
+  });
+  assert.equal(suffixed.ok, false);
+  assert.ok(suffixed.failures.filter((f) => f.includes('does not exist')).length >= 2);
+});
+
+test('extractEvidenceRefs normalizes markdown links and blob URLs to repo paths', () => {
+  const ref = (...parts) => parts.join('/');
+  const one = ref('docs', 'evidence', 'one.md');
+  const two = ref('docs', 'evidence', 'two.md');
+  const three = ref('docs', 'evidence', 'three.png');
+  assert.deepEqual(
+    extractEvidenceRefs(`See [a](${one}) and https://github.com/x/y/blob/main/${two}?raw=true plus ${three}.`),
+    [one, two, three],
+  );
+  // Wrapped forms: backtick-quoted, bold, and link-label refs must extract
+  // the bare path (a trailing wrap character used to defeat the .md test).
+  const bt = String.fromCharCode(96);
+  assert.deepEqual(
+    extractEvidenceRefs(`${bt}${one}${bt} **${two}** [${three}](https://example.test/x)`),
+    [one, two, three],
+  );
+  // Trailing wrapper punctuation is stripped before the .md suffix test,
+  // and the extension test is case-insensitive.
+  assert.deepEqual(extractEvidenceRefs(`${one}_ ${two}!`), [one, two]);
+  assert.deepEqual(extractEvidenceRefs(ref('docs', 'evidence', 'upper.MD')), [ref('docs', 'evidence', 'upper.MD')]);
+});
+
+test('connectCdp rejects pending sends when the socket closes or the send times out', async () => {
+  const prevWebSocket = globalThis.WebSocket;
+  const instances = [];
+  globalThis.WebSocket = class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.sent = [];
+      instances.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+
+    send(data) {
+      this.sent.push(data);
+    }
+  };
+  try {
+    const { ws, send } = await connectCdp('ws://127.0.0.1:9222/devtools/page/1', { sendTimeoutMs: 5_000 });
+    const pendingClose = send('Page.navigate', { url: 'https://example.test/' });
+    ws.onclose();
+    await assert.rejects(pendingClose, /closed/);
+
+    const timed = await connectCdp('ws://127.0.0.1:9222/devtools/page/2', { sendTimeoutMs: 20 });
+    await assert.rejects(timed.send('Runtime.evaluate', {}), /timed out/);
+    assert.equal(instances.length, 2);
+  } finally {
+    globalThis.WebSocket = prevWebSocket;
   }
 });

@@ -127,6 +127,73 @@ test('validateAndPriceItems enforces server prices and rejects tampered totals/v
   assert.throws(() => validateAndPriceItems([{ name: 'Fake Item', variant: '', price: 1, quantity: 1 }]), /Unknown item/);
 });
 
+test('validateAndPriceItems enforces multi-select flavour count, labels, and price', () => {
+  const { validateAndPriceItems } = require('../lib/payments/create_checkout');
+  // Valid 3-flavour bundle at the bundle price.
+  const ok = validateAndPriceItems([
+    { name: '3 for ₱100 Coolers', variant: 'Purple Taro, Dark Chocolate, Choco Kisses', price: 100, quantity: 1 },
+  ]);
+  assert.strictEqual(ok.total, 100);
+  // 8 flavours labelled on a 3-flavour bundle must be rejected even though
+  // the price is a known subset sum.
+  assert.throws(
+    () => validateAndPriceItems([{ name: '3 for ₱100 Coolers', variant: 'Purple Taro, Cookies N Cream, Dark Chocolate, Black Forest, Leche Flan, Strawberry, Rocky Road, Choco Kisses', price: 100, quantity: 1 }]),
+    /Invalid variant/,
+  );
+  // Unknown flavour, duplicate flavour, and empty variant are all rejected.
+  assert.throws(
+    () => validateAndPriceItems([{ name: '3 for ₱100 Coolers', variant: 'Purple Taro, Banana Split Surprise', price: 100, quantity: 1 }]),
+    /Invalid variant/,
+  );
+  assert.throws(
+    () => validateAndPriceItems([{ name: '3 for ₱100 Coolers', variant: 'Purple Taro, Purple Taro', price: 100, quantity: 1 }]),
+    /Invalid variant/,
+  );
+  assert.throws(
+    () => validateAndPriceItems([{ name: '3 for ₱100 Coolers', variant: '', price: 100, quantity: 1 }]),
+    /Invalid variant/,
+  );
+  // Buy 1 Take 1 Fries allows exactly 2 flavours; Large Fries allows 1.
+  assert.strictEqual(
+    validateAndPriceItems([{ name: 'Buy 1 Take 1 French Fries', variant: 'Cheese, BBQ', price: 50, quantity: 1 }]).total,
+    50,
+  );
+  assert.throws(
+    () => validateAndPriceItems([{ name: 'Buy 1 Take 1 French Fries', variant: 'Cheese, BBQ, Sour Cream', price: 50, quantity: 1 }]),
+    /Invalid variant/,
+  );
+  assert.throws(
+    () => validateAndPriceItems([{ name: 'Large Fries', variant: 'Cheese, BBQ', price: 75, quantity: 1 }]),
+    /Invalid variant/,
+  );
+  // A staff base-price override reprices the bundle; the old base price is
+  // only accepted with the explicit base-price fallback (checkout retry).
+  const withOverride = { overridesByName: { '3 for ₱100 Coolers': { price: 90 } } };
+  assert.strictEqual(
+    validateAndPriceItems([{ name: '3 for ₱100 Coolers', variant: 'Purple Taro', price: 90, quantity: 1 }], withOverride).total,
+    90,
+  );
+  assert.throws(
+    () => validateAndPriceItems([{ name: '3 for ₱100 Coolers', variant: 'Purple Taro', price: 100, quantity: 1 }], withOverride),
+    /Price mismatch/,
+  );
+  assert.strictEqual(
+    validateAndPriceItems(
+      [{ name: '3 for ₱100 Coolers', variant: 'Purple Taro', price: 100, quantity: 1 }],
+      { ...withOverride, allowBasePriceFallback: true },
+    ).total,
+    100,
+  );
+  // The label is still validated on the server-priced fast path.
+  assert.throws(
+    () => validateAndPriceItems(
+      [{ name: '3 for ₱100 Coolers', variant: 'Purple Taro, Cookies N Cream, Dark Chocolate, Black Forest', price: 100, quantity: 1 }],
+      { trustServerPricedItems: true },
+    ),
+    /Invalid variant/,
+  );
+});
+
 test('PayMongo payment status helpers identify paid vs failed sessions', () => {
   assert.strictEqual(hasPaidPayment([{ id: 'pay_1', attributes: { status: 'paid' } }]), true);
   assert.strictEqual(hasPaidPayment([{ id: 'pay_2', attributes: { status: 'failed' } }]), false);

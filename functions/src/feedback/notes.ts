@@ -46,6 +46,37 @@ export const FEEDBACK_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
  * yet attempted keep their attempt count for the next sweep.
  */
 export const FEEDBACK_RECONCILE_BUDGET_MS = 480_000;
+/** Backoff for persisting `telegramSent` after a successful send (mirrors orders/send_notification.ts). */
+export const FEEDBACK_TELEGRAM_PERSIST_BACKOFF_MS: readonly number[] = [0, 250, 500, 1000];
+
+/**
+ * Retries an update with backoff (same schedule the order-notification
+ * path uses) and returns true on the first success. Without this, a
+ * transient Firestore failure in the seconds after a successful Telegram
+ * send left the note `telegramSent: false` and the reconciler re-sent the
+ * full note to every chat.
+ */
+export async function persistWithBackoff(
+  update: () => Promise<unknown>,
+  backoffMs: readonly number[] = FEEDBACK_TELEGRAM_PERSIST_BACKOFF_MS,
+): Promise<boolean> {
+  const delays = backoffMs.length > 0 ? backoffMs : [0];
+  for (const delay of delays) {
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      await update();
+      return true;
+    } catch {
+      // Fall through to the next backoff attempt.
+    }
+  }
+  return false;
+}
+
+function normalizeDeliveredChatIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(new Set(raw.filter((id): id is string => typeof id === 'string' && id.length > 0)));
+}
 
 const CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
 const STATUS_SET = new Set<string>(FEEDBACK_STATUSES);
@@ -298,16 +329,40 @@ export async function fetchFeedbackNotesList(
   }
 }
 
-/** Delivers a customer feedback note via the shared resilient Telegram pipeline. */
-export async function deliverFeedbackTelegram(
+export interface FeedbackTelegramDelivery {
+  sent: boolean;
+  deliveredChatIds: string[];
+}
+
+/**
+ * Delivers a customer feedback note via the shared resilient Telegram
+ * pipeline, reporting which chats received it. `skipChatIds` are chats a
+ * previous attempt already delivered to (persisted on the note), so a
+ * retry only sends to the chats that have not seen the note yet. A
+ * resolved send counts as complete when the merged delivered set is
+ * non-empty: every non-skipped chat succeeded on this attempt and every
+ * skipped chat succeeded on an earlier one.
+ */
+export async function deliverFeedbackTelegramDetailed(
   note: ValidatedFeedbackPayload,
   noteId: string,
   send: typeof sendToAll = sendToAll,
-): Promise<boolean> {
+  skipChatIds: string[] = [],
+): Promise<FeedbackTelegramDelivery> {
+  const previouslyDelivered = normalizeDeliveredChatIds(skipChatIds);
   try {
-    const res = await send(formatFeedbackTelegramMessage(note), { parse_mode: undefined });
-    return Array.isArray(res?.deliveredChatIds) && res.deliveredChatIds.length > 0;
+    const res = await send(formatFeedbackTelegramMessage(note), {
+      parse_mode: undefined,
+      skipChatIds: previouslyDelivered,
+    });
+    const deliveredChatIds = Array.from(
+      new Set([...previouslyDelivered, ...normalizeDeliveredChatIds(res?.deliveredChatIds)]),
+    );
+    return { sent: deliveredChatIds.length > 0, deliveredChatIds };
   } catch (err: any) {
+    const deliveredChatIds = Array.from(
+      new Set([...previouslyDelivered, ...normalizeDeliveredChatIds(err?.deliveredChatIds)]),
+    );
     logger.warn('submitFeedback Telegram delivery failed', {
       noteId,
       error: String(err?.message || err || 'unknown'),
@@ -317,9 +372,18 @@ export async function deliverFeedbackTelegram(
     // reconciler re-sends, bounded by the attempt cap). Only a
     // permanent-only partial failure is terminal — retrying could never
     // reach the failed chats.
-    if (!isPermanentTelegramError(err)) return false;
-    return Array.isArray(err?.deliveredChatIds) && err.deliveredChatIds.length > 0;
+    if (!isPermanentTelegramError(err)) return { sent: false, deliveredChatIds };
+    return { sent: deliveredChatIds.length > 0, deliveredChatIds };
   }
+}
+
+/** Delivers a customer feedback note via the shared resilient Telegram pipeline. */
+export async function deliverFeedbackTelegram(
+  note: ValidatedFeedbackPayload,
+  noteId: string,
+  send: typeof sendToAll = sendToAll,
+): Promise<boolean> {
+  return (await deliverFeedbackTelegramDetailed(note, noteId, send)).sent;
 }
 
 export interface FeedbackReconcileDoc {
@@ -364,6 +428,7 @@ export async function reconcileUndeliveredFeedback(
     clock?: () => number;
     send?: typeof sendToAll;
     hasConfig?: () => boolean;
+    persistBackoffMs?: readonly number[];
   } = {},
 ): Promise<{ checked: number; retried: number; sent: number; failed: number }> {
   const empty = { checked: 0, retried: 0, sent: 0, failed: 0 };
@@ -417,19 +482,27 @@ export async function reconcileUndeliveredFeedback(
       }
       checked += 1;
       retried += 1;
-      const delivered = await deliverFeedbackTelegram(note, doc.id, opts.send);
+      const previouslyDelivered = normalizeDeliveredChatIds(data?.telegramDeliveredChatIds);
+      const delivery = await deliverFeedbackTelegramDetailed(note, doc.id, opts.send, previouslyDelivered);
       const patch: Record<string, unknown> = {
         telegramAttempts: attempts + 1,
         telegramLastAttemptAt: FieldValue.serverTimestamp(),
-        ...(delivered ? { telegramSent: true } : {}),
+        telegramDeliveredChatIds: delivery.deliveredChatIds,
+        ...(delivery.sent ? { telegramSent: true } : {}),
       };
-      await doc.ref.update(patch).catch((err: any) => {
-        logger.warn('reconcileUndeliveredFeedback failed to persist attempt state', {
+      const persisted = await persistWithBackoff(() => doc.ref.update(patch), opts.persistBackoffMs);
+      if (!persisted) {
+        logger.warn('reconcileUndeliveredFeedback failed to persist attempt state after retries; recording delivered chats only', {
           noteId: doc.id,
-          error: String((err as any)?.message || err || 'unknown'),
         });
-      });
-      if (delivered) sent += 1;
+        await doc.ref.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }).catch((err: any) => {
+          logger.warn('reconcileUndeliveredFeedback failed to record delivered chats', {
+            noteId: doc.id,
+            error: String((err as any)?.message || err || 'unknown'),
+          });
+        });
+      }
+      if (delivery.sent) sent += 1;
       else failed += 1;
       if (retried >= limit) break;
     }
@@ -522,14 +595,35 @@ export const submitFeedback = onCall(
 
     let telegramSent = false;
     if (hasTelegramConfig()) {
-      telegramSent = await deliverFeedbackTelegram(validated.payload, docRef.id);
+      const delivery = await deliverFeedbackTelegramDetailed(validated.payload, docRef.id);
+      telegramSent = delivery.sent;
       if (telegramSent) {
-        await docRef.update({ telegramSent: true }).catch((err) => {
-          logger.warn('submitFeedback failed to persist telegramSent', {
+        const persisted = await persistWithBackoff(() =>
+          docRef.update({ telegramSent: true, telegramDeliveredChatIds: delivery.deliveredChatIds }),
+        );
+        if (!persisted) {
+          logger.warn('submitFeedback failed to persist telegramSent after retries; recording delivered chats only', {
             noteId: docRef.id,
-            error: String(err?.message || err || 'unknown'),
           });
-        });
+          await docRef.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }).catch((err) => {
+            logger.warn('submitFeedback failed to record delivered chats', {
+              noteId: docRef.id,
+              error: String(err?.message || err || 'unknown'),
+            });
+          });
+        }
+      } else if (delivery.deliveredChatIds.length > 0) {
+        // Partial transient delivery: record which chats already received
+        // the note so the reconciler's retry skips them instead of
+        // duplicating the alert in those chats.
+        const persisted = await persistWithBackoff(() =>
+          docRef.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }),
+        );
+        if (!persisted) {
+          logger.warn('submitFeedback failed to record delivered chats after retries', {
+            noteId: docRef.id,
+          });
+        }
       }
     }
 

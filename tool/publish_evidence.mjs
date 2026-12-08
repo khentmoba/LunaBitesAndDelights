@@ -52,6 +52,23 @@ function publishOnce(entries) {
   const env = { ...process.env, GIT_INDEX_FILE: index };
   try {
     git(parent ? ['read-tree', parent] : ['read-tree', '--empty'], { env });
+    // Refuse to silently replace a different file already published at the
+    // same path: its ?raw=true URL is what earlier PRs embedded, so an
+    // overwrite would change their evidence under review. Identical
+    // content (same blob) stays a no-op success via the tree comparison.
+    for (const entry of entries) {
+      const existing = git(['ls-files', '--stage', '--', entry.path], { env });
+      if (!existing) continue;
+      const existingBlob = existing.split(/\s+/)[1];
+      if (existingBlob && existingBlob !== entry.blob) {
+        const ext = extname(entry.path);
+        const suffixed = `${entry.path.slice(0, -ext.length)}-${entry.blob.slice(0, 7)}${ext}`;
+        throw new Error(
+          `Refusing to publish ${entry.path}: a different file already exists at that path on the ${BRANCH} branch. ` +
+          `Rename yours (e.g. ${suffixed}) and publish again.`,
+        );
+      }
+    }
     git(['update-index', '--add', '--index-info'], { env, input: entries.map((e) => `100644 ${e.blob}\t${e.path}`).join('\n') });
     const tree = git(['write-tree'], { env });
     if (parent && tree === git(['rev-parse', `${parent}^{tree}`])) return parent;
@@ -93,7 +110,7 @@ function main(args) {
       console.error(`${BRANCH} @ ${publishOnce(entries).slice(0, 7)}`);
       break;
     } catch (e) {
-      if (attempt === 3) throw e;
+      if (attempt === 3 || String(e?.message || '').includes('Refusing to publish')) throw e;
     }
   }
   const lines = entries.map((e) => `![${basename(e.path)}](${url(e.path)})`);

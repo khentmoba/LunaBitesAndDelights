@@ -128,12 +128,15 @@ test('map re-confirm keeps pending idempotency state unless the pin actually mov
 });
 
 test('kiosk menu and cart surface a failed live-menu refresh instead of silently trusting base prices', () => {
-  for (const page of ['../../app/src/pages/kiosk/menu.astro', '../../app/src/pages/kiosk/cart.astro']) {
-    const src = readSrc(page);
-    assert.match(src, /fetchMenuConfig\(fetch, undefined, \{ throwOnError: true \}\)/, page);
-    assert.match(src, /data-config-warn/, page);
-    assert.match(src, /Live prices unavailable/, page);
-  }
+  const menuSrc = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(menuSrc, /fetchMenuConfig\(fetch, undefined, \{ throwOnError: true \}\)/);
+  assert.match(menuSrc, /data-config-warn/);
+  assert.match(menuSrc, /Live prices unavailable/);
+  // Cart sync reads the slim public projection instead of the full doc.
+  const cartSrc = readSrc('../../app/src/pages/kiosk/cart.astro');
+  assert.match(cartSrc, /fetchPublicMenuConfig\(fetch, \{ throwOnError: true \}\)/);
+  assert.match(cartSrc, /data-config-warn/);
+  assert.match(cartSrc, /Live prices unavailable/);
 });
 
 test('GCash checkout sessions offer GCash only (no PayMaya recorded as GCash)', () => {
@@ -227,12 +230,50 @@ test('kiosk service worker does not count fonts/images against the navigation bu
   assert.ok(!urls.includes('https://example.test/kiosk/page0/'), 'oldest navigation entry is the one evicted');
 });
 
-test('storefront photo loader retries after a timeout instead of caching a dead promise', () => {
+test('storefront photo loader backs off after a failure instead of re-downloading on every peek', () => {
   const src = readSrc('../../app/src/pages/index.astro');
-  assert.match(src, /window\.__lunaMenuPhotosPromise=null/, 'timeout/failure clears the cached promise so the next peek retries');
+  assert.match(src, /window\.__lunaMenuPhotosPromise=null/, 'timeout/failure clears the cached promise');
+  assert.match(src, /photosFailedAt=Date\.now\(\)/, 'the failure time is recorded');
+  assert.match(src, /Date\.now\(\)-photosFailedAt<60000/, 'peeks within the backoff window skip the refetch');
   assert.match(src, /signal:ctl\?ctl\.signal:undefined/, 'photo fetch is abortable');
   assert.match(src, /ctl\.abort\(\)/, 'timeout aborts the underlying fetch');
   assert.match(src, /row\.setAttribute\('data-photo-pending','1'\)/, 'pending flag survives a photo load that applied nothing');
+});
+
+test('phone ordering pages pause the inactivity wipe while hidden', () => {
+  for (const page of ['menu', 'cart', 'checkout', 'map']) {
+    const src = readSrc(`../../app/src/pages/kiosk/${page}.astro`);
+    assert.match(
+      src,
+      /watchInactivity\(undefined, \{ pauseWhenHidden: true \}\)/,
+      `${page}.astro must not burn the idle window in a backgrounded phone tab`,
+    );
+  }
+});
+
+test('kiosk menu refuses card taps and storefront picks when the live config fetch fails', () => {
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(src, /return null;\n\s*\}\);/, 'a failed config refresh resolves to null, not a verified empty config');
+  assert.match(src, /if \(!config\) \{\n\s*toast\('Could not load live prices/, 'card taps and picks bail out with a toast on null config');
+});
+
+test('kiosk menu retries the live config fetch on the next tap after a failure', () => {
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(src, /async function liveConfigOrRetry\(\)/, 'taps/picks route through a retrying loader');
+  assert.match(src, /overridesReady = fetchLiveConfig\(\);/, 'a null config re-runs the fetch instead of refusing for the page lifetime');
+  assert.equal(src.split('await liveConfigOrRetry()').length - 1, 2, 'both card taps and storefront picks retry');
+});
+
+test('staff edit of an unknown-server-photo item omits the photo key instead of deleting it', () => {
+  const managerSrc = readSrc('../../app/src/staff/menu-manager.ts');
+  assert.match(managerSrc, /formImageUnknownServerPhoto = !item\.imageDataUrl && item\.hasImage === true;/);
+  assert.match(
+    managerSrc,
+    /\.\.\.\(savingImageUnknownServerPhoto && !savingImageDataUrl/,
+    'save omits imageDataUrl for an unknown-but-present server photo (server preserves it when the key is absent)',
+  );
+  const overridesSrc = readSrc('../../app/src/kiosk/menu-overrides.ts');
+  assert.match(overridesSrc, /hasImage: true/, 'slim merge retains the unknown-photo flag');
 });
 
 test('kiosk menu waits for live overrides before opening an item sheet', () => {
