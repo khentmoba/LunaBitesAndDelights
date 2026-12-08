@@ -1,4 +1,5 @@
 // Small DOM helpers shared by the staff screens.
+import { closeFeeSheet } from '../kiosk/fee-sheet.ts';
 import { snack } from '../kiosk/snackbar.ts';
 export { esc, icon } from '../kiosk/dom.ts';
 
@@ -69,6 +70,10 @@ export function showDialog(html: string, cls = 'sdialog'): HTMLDialogElement {
 
 /** Closes and removes any open staff modal dialogs (e.g. on logout or screen teardown). */
 export function closeAllDialogs(): void {
+  // The fee sheet is its own <dialog> (also used by the POS checkout), so it
+  // is tracked separately; without this it floats over the next screen after
+  // KDS navigation and its save silently resolves into a disposed screen.
+  closeFeeSheet();
   for (const d of [...openDialogs]) {
     openDialogs.delete(d);
     if (d.open) d.close();

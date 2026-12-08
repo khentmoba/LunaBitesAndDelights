@@ -1,7 +1,7 @@
 // The live kitchen board. Feed state lives in kds-feed.ts; this module owns
 // the DOM board, print/cancel dialogs, wake lock, and audio chime.
 import { cart } from '../kiosk/cart.ts';
-import { openFeeSheet } from '../kiosk/fee-sheet.ts';
+import { closeFeeSheet, openFeeSheet } from '../kiosk/fee-sheet.ts';
 import { peso, sameFeeList, type OrderFee } from '../kiosk/fees.ts';
 import { firebaseDb } from '../kiosk/firebase.ts';
 import { glyph, type IconName } from '../kiosk/icons.ts';
@@ -27,7 +27,7 @@ import {
   type TypeFilter,
 } from './kds-data.ts';
 import { createKdsFeed, KDS_POLL_MS, type KdsFeedSnapshot } from './kds-feed.ts';
-import { renderKdsColumnList, type KdsColumnDef, type KdsColumnStatus } from './kds-view.ts';
+import { pruneKdsCardCache, renderKdsColumnList, type KdsCardCache, type KdsColumnDef, type KdsColumnStatus } from './kds-view.ts';
 import { logout, type Staff } from './session.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { ERROR, INK, INK_SOFT, PLATE, SUCCESS, cameFromApp, esc, go, icon, showDialog, staffSnack } from './ui.ts';
@@ -466,8 +466,12 @@ ${staffNav('kds', getStaff())}
     banner.innerHTML = html;
   }
 
+  // Card HTML is the board's hot path on every publish; reuse the previous
+  // render for orders whose signature (and minute bucket) is unchanged.
+  const cardCache: KdsCardCache = new Map();
+
   function list(col: KdsColumnDef, rows: KdsOrder[]): string {
-    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted: snap.authHalted });
+    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted: snap.authHalted }, cardCache);
   }
 
   function buckets() {
@@ -487,6 +491,7 @@ ${staffNav('kds', getStaff())}
   const lastHtml = new Map<string, string>();
 
   function renderBoard() {
+    pruneKdsCardCache(cardCache, snap.allOrders);
     const b = buckets();
     if (wideMq.matches) {
       const cols = COLUMNS.filter((c) => c.status !== 'Completed' || showCompleted);
@@ -910,6 +915,7 @@ ${staffNav('kds', getStaff())}
 
   return () => {
     disposed = true;
+    closeFeeSheet();
     feed.dispose();
     unbindNav();
     stopUiActivity();

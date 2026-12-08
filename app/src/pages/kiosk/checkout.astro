@@ -505,7 +505,7 @@ function restore() {
   if (draft.gcashCancelled) {
     delete draft.gcashCancelled;
     persist();
-    snack('GCash is not available yet. No order was saved — please place a Cash order.', { color: ERROR, seconds: 6 });
+    snack('GCash is not available yet. Your unpaid order is saved and will expire if not paid — please place a Cash order.', { color: ERROR, seconds: 6 });
   }
 }
 

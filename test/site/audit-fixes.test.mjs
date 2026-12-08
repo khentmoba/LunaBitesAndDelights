@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 import { MAX_FEES_TOTAL, normalizeFeeList } from '../../app/src/kiosk/fees.ts';
 import { fetchMenuConfig, menuOverridesEndpoint, menuPublicEndpoint, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
 import { createSerialQueue } from '../../app/src/staff/menu-manager.ts';
 import { DASHBOARD_SHEET_LIMIT, orderSheetCountLabel } from '../../app/src/staff/dashboard.ts';
+import { reportViewState } from '../../app/src/staff/reports.ts';
+import { kdsCardCacheKey, pruneKdsCardCache, renderKdsCardCached } from '../../app/src/staff/kds-view.ts';
 
 test('A5: normalizeFeeList enforces the total fees cap even when individual lines are legal', () => {
   const raw = [
@@ -149,4 +152,112 @@ test('cart render restores stepper focus after rebuilding the rows', () => {
 test('customer receipts are not destroyed by the 2-minute kiosk idle reset', () => {
   const receiptSrc = readSrc('../../app/src/pages/kiosk/receipt.astro');
   assert.match(receiptSrc, /r\.isWalkIn \? undefined : 30 \* 60 \* 1000/);
+});
+
+test('reportViewState keeps cached data on screen when a refresh fails', () => {
+  assert.equal(reportViewState(true, null, true), 'loading');
+  assert.equal(reportViewState(false, 'offline', true), 'data', 'cached payload survives a failed background refresh');
+  assert.equal(reportViewState(false, 'offline', false), 'error', 'no payload yet still shows the error panel');
+  assert.equal(reportViewState(false, null, false), 'data');
+});
+
+test('report data presence is scoped to the requested cache key', () => {
+  const src = readSrc('../../app/src/staff/reports.ts');
+  assert.match(src, /let dataKey: string \| undefined;/);
+  assert.match(src, /if \(key !== dataKey\) hasData = false;/, 'switching preset/range drops the previous key figures');
+  assert.match(src, /dataKey = key;/, 'successful loads record which key their data belongs to');
+});
+
+test('kds card cache key tracks signature, minute bucket, checked, and busy state', () => {
+  const base = {
+    id: 'ord_cache1', orderNumber: 'LU-1', customerName: 'Bea', type: 'Pickup',
+    status: 'Pending', timestamp: '2026-12-08T10:00:00Z', total: 120,
+    items: [{ name: 'Wrap', quantity: 2, price: 60 }],
+  };
+  const ctx = { now: Date.parse('2026-12-08T10:05:10Z'), checked: new Set(), updating: new Set(), authHalted: false };
+  const key = kdsCardCacheKey(base, ctx);
+  // Same minute bucket: re-render is skipped across publishes.
+  assert.equal(kdsCardCacheKey(base, { ...ctx, now: Date.parse('2026-12-08T10:05:50Z') }), key);
+  // Next minute, a status change, a checked item, and busy state each bust it.
+  assert.notEqual(kdsCardCacheKey(base, { ...ctx, now: Date.parse('2026-12-08T10:06:10Z') }), key);
+  assert.notEqual(kdsCardCacheKey({ ...base, status: 'Preparing' }, ctx), key);
+  assert.notEqual(kdsCardCacheKey(base, { ...ctx, checked: new Set(['ord_cache1_0']) }), key);
+  assert.notEqual(kdsCardCacheKey(base, { ...ctx, updating: new Set(['ord_cache1']) }), key);
+
+  const cache = new Map();
+  const html = renderKdsCardCached(base, ctx, cache);
+  assert.match(html, /LU-1/);
+  assert.equal(renderKdsCardCached(base, ctx, cache), html, 'unchanged order reuses its rendered card');
+  pruneKdsCardCache(cache, []);
+  assert.equal(cache.size, 0, 'entries for orders off the board are pruned');
+});
+
+test('kiosk service worker does not count fonts/images against the navigation budget', async () => {
+  const swSrc = readSrc('../../app/public/kiosk/kiosk-sw.js');
+  const store = new Map();
+  const seed = (url) => store.set(url, true);
+  for (let i = 0; i < 12; i++) seed(`https://example.test/kiosk/page${i}/`);
+  for (let i = 0; i < 20; i++) seed(`https://example.test/kiosk/images/dish${i}.webp`);
+  seed('https://example.test/kiosk/fonts/bricolage.woff2');
+  const cache = {
+    put: async (req) => { store.set(req.url, true); },
+    keys: async () => [...store.keys()].map((url) => ({ url })),
+    delete: async (k) => { store.delete(k.url); },
+  };
+  const ctx = vm.createContext({
+    self: { addEventListener: () => {} },
+    location: { origin: 'https://example.test' },
+    caches: { open: async () => cache },
+    URL, Promise, console,
+  });
+  vm.runInContext(swSrc, ctx);
+  assert.equal(ctx.isKioskNav('/kiosk/menu/'), true);
+  assert.equal(ctx.isKioskNav('/kiosk/fonts/bricolage.woff2'), false);
+  assert.equal(ctx.isKioskNav('/kiosk/images/dish1.webp'), false);
+
+  await ctx.cacheAndPrune({ url: 'https://example.test/kiosk/cart/' }, {}, true);
+  const urls = [...store.keys()];
+  assert.equal(urls.filter((u) => u.includes('/kiosk/images/')).length, 20, 'asset entries survive nav pruning');
+  assert.ok(urls.includes('https://example.test/kiosk/fonts/bricolage.woff2'), 'fonts survive nav pruning');
+  assert.equal(
+    urls.filter((u) => /\/kiosk\/page\d+\//.test(u) || u.endsWith('/kiosk/cart/')).length,
+    12,
+    'navigation entries stay within the 12-entry budget',
+  );
+  assert.ok(!urls.includes('https://example.test/kiosk/page0/'), 'oldest navigation entry is the one evicted');
+});
+
+test('storefront photo loader retries after a timeout instead of caching a dead promise', () => {
+  const src = readSrc('../../app/src/pages/index.astro');
+  assert.match(src, /window\.__lunaMenuPhotosPromise=null/, 'timeout/failure clears the cached promise so the next peek retries');
+  assert.match(src, /signal:ctl\?ctl\.signal:undefined/, 'photo fetch is abortable');
+  assert.match(src, /ctl\.abort\(\)/, 'timeout aborts the underlying fetch');
+  assert.match(src, /row\.setAttribute\('data-photo-pending','1'\)/, 'pending flag survives a photo load that applied nothing');
+});
+
+test('kiosk menu waits for live overrides before opening an item sheet', () => {
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(src, /await overridesReady;/);
+  assert.match(src, /if \(card\.hidden\) return;/, 'a card hidden by fresh overrides no longer opens');
+});
+
+test('GCash cancel keeps the placed order pending instead of claiming none was saved', () => {
+  const gcashSrc = readSrc('../../app/src/pages/kiosk/gcash.astro');
+  assert.doesNotMatch(gcashSrc, /pendingDocId: null/, 'cancel-back must keep idempotency state so a retry dedupes');
+  const checkoutSrc = readSrc('../../app/src/pages/kiosk/checkout.astro');
+  assert.doesNotMatch(checkoutSrc, /No order was saved/);
+  const cancelSrc = readSrc('../../app/src/pages/payment/cancel/index.astro');
+  assert.doesNotMatch(cancelSrc, /no order was saved/);
+});
+
+test('dashboard View-all sheet tells staff when a refresh raced it', () => {
+  const src = readSrc('../../app/src/staff/dashboard.ts');
+  assert.match(src, /Refreshing orders — tap View all again/);
+});
+
+test('staff dialog teardown also closes the fee sheet', () => {
+  const uiSrc = readSrc('../../app/src/staff/ui.ts');
+  assert.match(uiSrc, /closeAllDialogs\(\): void \{\n\s*\/\/[^}]*closeFeeSheet\(\);/s);
+  const kdsSrc = readSrc('../../app/src/staff/kds.ts');
+  assert.match(kdsSrc, /closeFeeSheet\(\);\n\s*feed\.dispose\(\)/);
 });

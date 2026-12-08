@@ -251,9 +251,20 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
       }
     }
     if (!hit) {
-      await ref.delete().catch((err) => {
+      // Prune transactionally: re-check the doc still points at the stale
+      // mapping we just failed to verify, so a concurrent login's backfill
+      // that recreated this index (for a different account) is not clobbered.
+      try {
+        await db.runTransaction(async (tx) => {
+          const fresh = await tx.get(ref);
+          if (!fresh.exists) return;
+          const freshStaffDocId = typeof fresh.data()?.staffDocId === 'string' ? fresh.data()!.staffDocId : '';
+          if (freshStaffDocId !== staffDocId) return;
+          tx.delete(ref);
+        });
+      } catch (err) {
         logger.warn(`Failed to prune stale staff_pin_index doc ${ref.id.slice(0, 8)}`, err);
-      });
+      }
     }
   };
   await tryIndexRef(indexRef, true);

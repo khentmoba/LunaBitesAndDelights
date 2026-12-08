@@ -146,6 +146,12 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
 
   let disposed = false;
   let fetchInFlight = false;
+  /** A listen() start is still awaiting registration; concurrent starts coalesce onto it. */
+  let listenerStarting = false;
+  /** Monotonic start sequence: a start abandoned by timeout/offline/reset must not clobber a newer one when it settles late. */
+  let listenSeq = 0;
+  /** Sequence of the installed live listener, tracked apart from in-flight starts so abandoning a start never deafens the active listener. */
+  let activeListenSeq = 0;
   let fetchSeq = 0;
   let liveSignature = '';
   let lastCacheWriteAt: number | null = null;
@@ -209,6 +215,9 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   }
 
   function stopTimersAndListener() {
+    listenSeq++;
+    activeListenSeq = 0;
+    listenerStarting = false;
     unsub?.();
     unsub = null;
     clearInitialFallback();
@@ -262,6 +271,9 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   }
 
   function fallBackToPolling() {
+    listenSeq++;
+    activeListenSeq = 0;
+    listenerStarting = false;
     unsub?.();
     unsub = null;
     liveSignature = '';
@@ -339,7 +351,13 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   }
 
   async function startLiveListener(silent = false): Promise<void> {
-    if (disposed || authHalted || connecting) return;
+    // Silent starts deliberately skip `connecting` (they must not flash a
+    // connecting state over a healthy board), so coalesce them on their own
+    // flag: the reconnect/lookback timers must not stack a second listen()
+    // while a silent one is still registering.
+    if (disposed || authHalted || connecting || listenerStarting) return;
+    const seq = ++listenSeq;
+    listenerStarting = true;
     if (!silent) {
       connecting = true;
       emit();
@@ -347,6 +365,15 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     clearInitialFallback();
     initialFallbackTimer = clock.setTimeout(() => {
       initialFallbackTimer = null;
+      // This start is declared failed after the fallback window; unblock the
+      // next attempt even if its listen() promise is still hanging, and bump
+      // the sequence so that late settle/reject is ignored entirely. Applies
+      // even when an older listener is live (it stays current via
+      // activeListenSeq), or the latch would strand every later reconnect.
+      if (seq === listenSeq && listenerStarting) {
+        listenerStarting = false;
+        listenSeq++;
+      }
       if (disposed || authHalted || (isLive && !fromCache)) return;
       clearCacheFallback();
       connecting = false;
@@ -360,7 +387,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     try {
       const nextUnsub = await deps.listen(
         (ev) => {
-          if (disposed || authHalted) return;
+          const isCurrent = seq === activeListenSeq || (listenerStarting && seq === listenSeq);
+          if (disposed || authHalted || !isCurrent) return;
           connecting = false;
           const wasLive = isLive;
           isLive = true;
@@ -431,7 +459,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
           publish();
         },
         (err) => {
-          if (disposed || authHalted) return;
+          const isCurrent = seq === activeListenSeq || (listenerStarting && seq === listenSeq);
+          if (disposed || authHalted || !isCurrent) return;
           const code = typeof err?.code === 'string' ? err.code.replace(/^firestore\//, '') : '';
           if (isAuthCode(code)) {
             haltAuth(`Staff session expired or unauthorized (${code}). Please sign in again.`);
@@ -445,10 +474,19 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
         connecting = false;
         return;
       }
+      if (seq !== listenSeq) {
+        // Abandoned by timeout/offline/reset while a newer start owns the
+        // latch: drop this listener instead of overwriting the newer unsub.
+        nextUnsub();
+        return;
+      }
       unsub?.();
       unsub = nextUnsub;
+      activeListenSeq = seq;
     } catch {
-      fallBackToPolling();
+      if (seq === listenSeq) fallBackToPolling();
+    } finally {
+      if (seq === listenSeq) listenerStarting = false;
     }
   }
 
@@ -504,6 +542,10 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     if (disposed) return;
     isOffline = nextOffline;
     if (isOffline) {
+      // Abandon any pending start so its late settle cannot clobber the
+      // listener started when connectivity returns.
+      listenSeq++;
+      listenerStarting = false;
       connecting = false;
       clearInitialFallback();
       clearCacheFallback();

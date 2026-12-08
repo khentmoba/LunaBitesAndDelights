@@ -28,11 +28,21 @@ interface Report {
   onClick?: (t: HTMLElement, reload: () => void) => void;
 }
 
+/** Which body a report screen paints: a failed refresh must not discard cached data. */
+export function reportViewState(loading: boolean, error: string | null, hasData: boolean): 'loading' | 'error' | 'data' {
+  if (loading) return 'loading';
+  if (error !== null && !hasData) return 'error';
+  return 'data';
+}
+
 function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report): () => void {
   let loading = false;
   let refreshing = false;
   let error: string | null = null;
   let data: Data = {};
+  let hasData = false;
+  /** Cache key `data` belongs to; a preset/range switch must not paint the previous key's figures. */
+  let dataKey: string | undefined;
   let disposed = false;
 
   root.innerHTML = `<div class="staff-shell staff-shell--locked">${staffNav('reports', getStaff())}<div class="rep">
@@ -77,8 +87,14 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
     const cached = key ? peekCache<Data>(key) : null;
     if (cached) {
       data = cached;
+      hasData = true;
+      dataKey = key;
       loading = false;
     } else {
+      // No cached payload for this key: figures from another key/range must
+      // not stand in for it if this fetch fails. Same-key refreshes keep
+      // hasData so a failed background refresh retains its own numbers.
+      if (key !== dataKey) hasData = false;
       loading = true;
     }
     refreshing = true;
@@ -90,6 +106,8 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
       error = res.message;
     } else if (res.data.success === true) {
       data = res.data;
+      hasData = true;
+      dataKey = key;
       if (key) writeCache(key, res.data);
     } else {
       error = typeof res.data.message === 'string' ? res.data.message : r.failMsg;
@@ -101,13 +119,16 @@ function mountReport(root: HTMLElement, getStaff: () => Staff | null, r: Report)
 
   function render() {
     refresh.disabled = loading || refreshing;
-    main.innerHTML = loading
+    const view = reportViewState(loading, error, hasData);
+    main.innerHTML = view === 'loading'
       ? '<div class="rep__center"><span class="rspin" role="progressbar" aria-label="Loading"></span></div>'
-      : error !== null
+      : view === 'error'
         // Keep the range chips on screen: after a failed fetch staff must
         // still be able to switch range instead of leaving the screen.
         ? `${r.top?.() ?? ''}<div class="rep__center rerr" role="alert">${icon('error_outline_rounded', 'rerr__icon')}<p class="rerr__msg">${esc(error)}</p><button type="button" class="rerr__btn" data-act="retry">Retry</button></div>`
-        : `${r.top?.() ?? ''}<div class="rep__scroll">${r.body(data)}</div>`;
+        // Cached data stays up when a background refresh fails (matching the
+        // dashboard/notes screens): the error becomes a banner, not a wipe.
+        : `${r.top?.() ?? ''}${error !== null ? `<div class="derr" role="alert">${icon('warning_amber_rounded')}<span class="derr__text">${esc(error)}</span><button type="button" class="dtext" data-act="retry">RETRY</button></div>` : ''}<div class="rep__scroll">${r.body(data)}</div>`;
   }
 
   const onRootClick = (ev: Event) => {

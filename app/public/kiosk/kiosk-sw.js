@@ -24,6 +24,11 @@ function isKioskNav(pathname) {
   if (pathname === '/kiosk/sw.js' || pathname === '/kiosk/kiosk-sw.js' || pathname === '/kiosk/manifest.json') {
     return false;
   }
+  // Fonts and menu images live under /kiosk/ too; counting them as pages
+  // spent the 12-entry navigation budget on assets and evicted HTML early.
+  if (pathname.startsWith('/kiosk/fonts/') || pathname.startsWith('/kiosk/images/')) {
+    return false;
+  }
   return pathname === '/kiosk' || pathname.startsWith('/kiosk/');
 }
 

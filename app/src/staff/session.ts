@@ -66,6 +66,8 @@ function rememberSnapshot(staff: Staff | null): void {
 type Listener = (staff: Staff | null) => void;
 const listeners = new Set<Listener>();
 let current: Staff | null | undefined;
+/** Username whose token claims actually verified; the mirrored snapshot in `current` does not count. */
+let verifiedUsername: string | null = null;
 let bound = false;
 let authSeq = 0;
 let deferredRetryCleanup: (() => void) | null = null;
@@ -76,6 +78,7 @@ function clearDeferredRetry() {
 }
 
 function emit(next: Staff | null) {
+  if (!next) verifiedUsername = null;
   if (current === next || (current && next && current.username === next.username && current.role === next.role)) return;
   current = next;
   rememberSnapshot(next);
@@ -98,16 +101,28 @@ async function bind() {
         if (seq !== authSeq) return;
         const role = staffRoleFor(token.claims);
         if (!role) void logout();
-        else emit(make(username, role));
+        else {
+          verifiedUsername = username;
+          emit(make(username, role));
+        }
       })
       .catch((e: unknown) => {
         if (seq !== authSeq) return;
         console.warn('Staff token verification failed', e);
         const code = typeof (e as { code?: unknown })?.code === 'string' ? (e as { code: string }).code : '';
-        const action = tokenErrorAction(code, current?.username === username);
+        // Only a token-verified session counts as "matching current": the
+        // mirrored snapshot emitted by an earlier defer must not turn the
+        // next retry into 'keep' and stop deferred verification for good.
+        const action = tokenErrorAction(code, verifiedUsername === username);
         if (action === 'keep') return;
         if (action === 'defer') {
-          emit(null);
+          // Cold load offline: keep painting from the mirrored snapshot when
+          // it names this same staff user instead of emitting null, which
+          // flashes the login gate and wipes the snapshot the next load
+          // paints from. The deferred retry below still verifies for real.
+          const preserved = current?.username === username ? current : cachedStaff();
+          if (preserved && preserved.username === username) emit(preserved);
+          else emit(null);
           if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
             clearDeferredRetry();
             const retryNow = () => {

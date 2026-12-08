@@ -33,6 +33,13 @@ const rowHtml = (fee: OrderFee, i: number): string => `<li class="feesheet__row"
 
 /** The one sheet currently open, if any. A double-tap must not stack two dialogs. */
 let activeFeeSheet: Promise<OrderFee[] | null> | null = null;
+/** Settles the open sheet with null; staff teardown calls this so a sheet never outlives its screen. */
+let activeFeeSheetClose: (() => void) | null = null;
+
+/** Closes the open fee sheet (if any), resolving its promise with null. Safe to call repeatedly. */
+export function closeFeeSheet(): void {
+  activeFeeSheetClose?.();
+}
 
 /**
  * Opens the fee sheet and resolves with the edited list, or null when staff
@@ -132,10 +139,13 @@ export function openFeeSheet(opts: FeeSheetOptions): Promise<OrderFee[] | null> 
   });
 
   const finish = (result: OrderFee[] | null) => {
+    if (activeFeeSheetClose === closeSelf) activeFeeSheetClose = null;
     settle(result);
     if (dialog.open) dialog.close();
     else dialog.remove();
   };
+  const closeSelf = () => finish(null);
+  activeFeeSheetClose = closeSelf;
 
   dialog.addEventListener('close', () => {
     dialog.remove();
