@@ -128,6 +128,18 @@ async function backfill(db, { apply = false, skipToday = false, log = console.lo
     });
   }
   await writer.close();
+  // An order landing between the pre-write fingerprint and writer.close()
+  // would be overwritten by the stale recomputed value; the stats_events
+  // guard then stops the trigger re-applying its delta. Re-fingerprint now
+  // and refuse to mark the backfill complete if anything moved during the
+  // writes, converting silent corruption into an explicit rerun.
+  const afterWrites = await fingerprintOrders(db);
+  if (afterWrites !== scannedFingerprint) {
+    throw new Error(
+      `orders changed during the backfill write (scan ${scannedFingerprint}, now ${afterWrites}); ` +
+      'derived views may be stale and stats_meta was not marked. Rerun outside opening hours.',
+    );
+  }
   await db.doc('stats_meta/dailyStats').set({ backfilledAt: Timestamp.now(), ordersRead });
   log('Backfill written; getLifetimeSalesReport now reads dailyStats.');
   return summary;

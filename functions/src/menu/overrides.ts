@@ -7,6 +7,15 @@ import { GENERATED_MENU_CATALOG, GENERATED_SECTION_TITLES } from './generated_ca
 
 export const MENU_OVERRIDES_COLLECTION = 'config';
 export const MENU_OVERRIDES_DOC = 'menuOverrides';
+/**
+ * Slim public projection of `menuOverrides` for the storefronts: same
+ * `items`, and `customItems` without `imageDataUrl` (each custom item keeps
+ * a `hasImage` flag instead). Storefront pages only need name/price/section/
+ * stock/createdAt, so they no longer download up to ~900 KB of base64 photos
+ * on every load. Written in the same transactions as the full doc; the
+ * kiosk/staff keep reading the full doc (thumbnails need the photos).
+ */
+export const MENU_PUBLIC_DOC = 'menuPublic';
 export const MAX_MENU_PRICE = 50_000;
 export const MAX_CUSTOM_ITEMS = 20;
 export const MAX_IMAGE_DATA_URL_CHARS = 45_000;
@@ -132,6 +141,30 @@ export function normalizeCustomMenuItems(raw: unknown): CustomMenuItemsMap {
     out[itemId] = clean;
   }
   return out;
+}
+
+export interface PublicCustomMenuItem extends Omit<CustomMenuItem, 'imageDataUrl'> {
+  hasImage?: boolean;
+}
+
+export type PublicCustomMenuItemsMap = Record<string, PublicCustomMenuItem>;
+
+/** Projects custom items to the slim storefront shape: no base64 photos, just a `hasImage` flag. */
+export function buildMenuPublicCustomItems(customItems: CustomMenuItemsMap): PublicCustomMenuItemsMap {
+  const out: PublicCustomMenuItemsMap = {};
+  for (const [itemId, item] of Object.entries(customItems)) {
+    const { imageDataUrl, ...rest } = item;
+    out[itemId] = imageDataUrl ? { ...rest, hasImage: true } : rest;
+  }
+  return out;
+}
+
+/** The slim `config/menuPublic` document body derived from a full menu-config state. */
+export function buildMenuPublicState(
+  items: MenuOverridesMap,
+  customItems: CustomMenuItemsMap,
+): { items: MenuOverridesMap; customItems: PublicCustomMenuItemsMap } {
+  return { items, customItems: buildMenuPublicCustomItems(customItems) };
 }
 
 /** Indexes custom menu items by canonical item name for order pricing and validation. */
@@ -507,6 +540,7 @@ export const updateMenuOverride = onCall(async (request) => {
   const updatedBy = requireStaff(request);
   const db = getFirestore();
   const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
+  const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);
   const updatedAt = new Date().toISOString();
 
   const result = await db.runTransaction(async (tx) => {
@@ -527,6 +561,11 @@ export const updateMenuOverride = onCall(async (request) => {
         updatedAt,
         updatedBy,
       });
+      tx.set(publicRef, {
+        ...buildMenuPublicState(currentItems, nextCustom),
+        updatedAt,
+        updatedBy,
+      });
       return { itemId, items: currentItems, customItems: nextCustom };
     }
 
@@ -534,6 +573,11 @@ export const updateMenuOverride = onCall(async (request) => {
     tx.set(ref, {
       items: nextItems,
       customItems: currentCustom,
+      updatedAt,
+      updatedBy,
+    });
+    tx.set(publicRef, {
+      ...buildMenuPublicState(nextItems, currentCustom),
       updatedAt,
       updatedBy,
     });
@@ -557,6 +601,7 @@ export const saveCustomMenuItem = onCall(async (request) => {
   const updatedBy = requireStaff(request);
   const db = getFirestore();
   const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
+  const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);
   const updatedAt = new Date().toISOString();
 
   const result = await db.runTransaction(async (tx) => {
@@ -568,6 +613,11 @@ export const saveCustomMenuItem = onCall(async (request) => {
     tx.set(ref, {
       items: currentItems,
       customItems: nextCustomItems,
+      updatedAt,
+      updatedBy,
+    });
+    tx.set(publicRef, {
+      ...buildMenuPublicState(currentItems, nextCustomItems),
       updatedAt,
       updatedBy,
     });
@@ -591,6 +641,7 @@ export const deleteCustomMenuItem = onCall(async (request) => {
   const updatedBy = requireStaff(request);
   const db = getFirestore();
   const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
+  const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);
   const updatedAt = new Date().toISOString();
 
   const result = await db.runTransaction(async (tx) => {
@@ -602,6 +653,11 @@ export const deleteCustomMenuItem = onCall(async (request) => {
     tx.set(ref, {
       items: currentItems,
       customItems: nextCustomItems,
+      updatedAt,
+      updatedBy,
+    });
+    tx.set(publicRef, {
+      ...buildMenuPublicState(currentItems, nextCustomItems),
       updatedAt,
       updatedBy,
     });

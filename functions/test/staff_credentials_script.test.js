@@ -16,16 +16,30 @@ function fakeDb(accounts = {}) {
     writes,
     collection(name) {
       assert.equal(name, 'staff_accounts');
+      let limitN = Infinity;
+      let cursorId = null;
       const query = {
         select() {
           return query;
         },
-        limit() {
+        orderBy() {
+          return query;
+        },
+        limit(n) {
+          limitN = n;
+          return query;
+        },
+        startAfter(doc) {
+          cursorId = doc.id;
           return query;
         },
         async get() {
+          const sorted = [...docs.entries()].sort(([a], [b]) => a.localeCompare(b));
+          const start = cursorId ? sorted.findIndex(([id]) => id === cursorId) + 1 : 0;
+          const slice = sorted.slice(start, start + limitN);
           return {
-            docs: [...docs.entries()].map(([id, data]) => ({ id, get: (field) => data[field] })),
+            empty: slice.length === 0,
+            docs: slice.map(([id, data]) => ({ id, get: (field) => data[field] })),
           };
         },
       };
@@ -63,6 +77,22 @@ describe('reset-staff-credentials script', () => {
     await assert.rejects(
       resetStaffCredentials(db, { username: 'admin', pin: '8888' }),
       /already used by staff account "staff1"/,
+    );
+    assert.equal(db.writes.length, 0, 'nothing may be written when the PIN is rejected');
+  });
+
+  test('finds a PIN owner beyond the first 50 accounts', async () => {
+    const otherHash = await hashPasswordAsync('0000');
+    const accounts = {};
+    for (let i = 0; i < 60; i++) {
+      accounts[`acct${String(i).padStart(2, '0')}`] = { pinHash: otherHash };
+    }
+    accounts.acct59 = { pinHash: await hashPasswordAsync('7777') };
+    const db = fakeDb(accounts);
+    assert.equal(await findPinOwner(db, '7777', 'admin'), 'acct59', 'the duplicate scan must page past 50 accounts');
+    await assert.rejects(
+      resetStaffCredentials(db, { username: 'admin', pin: '7777' }),
+      /already used by staff account "acct59"/,
     );
     assert.equal(db.writes.length, 0, 'nothing may be written when the PIN is rejected');
   });

@@ -6,6 +6,8 @@ const {
   applyMenuOverrideMutation,
   applySaveCustomMenuItem,
   buildCustomItemsByName,
+  buildMenuPublicCustomItems,
+  buildMenuPublicState,
   buildOverridesByName,
   normalizeCustomMenuItems,
   normalizeMenuOverrides,
@@ -241,6 +243,35 @@ test('applySaveCustomMenuItem and applyDeleteCustomMenuItem validate create, edi
     () => applyDeleteCustomMenuItem({}, { itemId: created.item.id }),
     /not found/,
   );
+});
+
+test('buildMenuPublicState strips base64 photos for the storefront slim doc', () => {
+  const img = `data:image/webp;base64,${'A'.repeat(64)}`;
+  const customItems = normalizeCustomMenuItems({
+    custom_photo1: {
+      id: 'custom_photo1', name: 'Photo Dish', description: 'With photo', price: 59,
+      sectionId: 'drinks', subGroupId: 'header_coolers', imageDataUrl: img,
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    custom_plain1: {
+      id: 'custom_plain1', name: 'Plain Dish', description: '', price: 49,
+      sectionId: 'extras', outOfStock: true,
+      createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z',
+    },
+  });
+  assert.equal(customItems.custom_photo1.imageDataUrl, img, 'fixture item carries a photo');
+
+  const pub = buildMenuPublicState({ e6: { outOfStock: true } }, customItems);
+  assert.deepEqual(pub.items, { e6: { outOfStock: true } });
+  assert.equal('imageDataUrl' in pub.customItems.custom_photo1, false, 'photo bytes never reach the slim doc');
+  assert.equal(pub.customItems.custom_photo1.hasImage, true);
+  assert.equal(pub.customItems.custom_photo1.name, 'Photo Dish');
+  assert.equal(pub.customItems.custom_photo1.price, 59);
+  assert.equal(pub.customItems.custom_photo1.subGroupId, 'header_coolers');
+  assert.equal('hasImage' in pub.customItems.custom_plain1, false, 'photoless items get no hasImage flag');
+  assert.equal(pub.customItems.custom_plain1.outOfStock, true);
+  assert.ok(!JSON.stringify(pub).includes('base64'), 'no base64 payload anywhere in the slim state');
+  assert.equal(buildMenuPublicCustomItems({}).custom_photo1, undefined);
 });
 
 test('validateAndPriceItems enforces custom item prices, out-of-stock, and server-verified checkout retries', () => {
