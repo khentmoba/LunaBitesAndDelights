@@ -483,7 +483,8 @@ test('kds delayed badge keeps INK contrast on elapsed-time ticks and dashboard h
   const dashSrc = readFileSync(join(root, 'app/src/staff/dashboard.ts'), 'utf8');
   assert.match(dashSrc, /staff\?\.isAdmin\s*\?\s*'ADMIN DASHBOARD'\s*:\s*'STAFF DASHBOARD'/);
   assert.match(dashSrc, /if\s*\(sheetLoading\s*\|\|\s*!getStaff\(\)\)\s*return;/);
-  assert.match(dashSrc, /if\s*\(disposed\s*\|\|\s*seq\s*!==\s*fetchSeq\s*\|\|\s*!getStaff\(\)\)\s*return;/);
+  assert.match(dashSrc, /if\s*\(disposed\s*\|\|\s*!getStaff\(\)\)\s*return;/);
+  assert.match(dashSrc, /if\s*\(seq\s*!==\s*fetchSeq\)\s*\{[^}]*Refreshing orders/, 'a raced sheet fetch gives feedback instead of silently returning');
 
   const checkoutSubmitSrc = readFileSync(join(root, 'app/src/kiosk/checkout-submit.ts'), 'utf8');
   assert.match(checkoutSubmitSrc, /isWalkIn:\s*order\.type\s*===\s*'Walk-In'/);
@@ -634,6 +635,141 @@ test('createKdsFeed keeps polling while truncated so preserved orders reconcile'
   // The poll's own scan was complete (truncated: false), but the live window
   // is still truncated, so the snapshot must keep reporting truncated.
   assert.equal(feed.getSnapshot().truncated, true);
+  feed.dispose();
+});
+
+test('createKdsFeed abandons a hung silent start on fallback and ignores its late settle', async () => {
+  const clock = createFakeClock();
+  let starts = 0;
+  let onEvent = null;
+  const unsubs = [];
+  const releaseByStart = new Map();
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => ({ success: true, orders: [], truncated: false, scanned: 0 }),
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      starts += 1;
+      const n = starts;
+      onEvent = ev;
+      if (n === 1) return () => { unsubs.push(n); };
+      return new Promise((resolve) => { releaseByStart.set(n, () => resolve(() => { unsubs.push(n); })); });
+    },
+  });
+
+  await feed.open();
+  assert.equal(starts, 1);
+  onEvent({ orders: [{ id: 'o1', orderNumber: '101', status: 'Pending', timestamp: '2026-12-07T00:00:00Z' }], fromCache: false, docCount: 1, hasDocChanges: true });
+
+  // First lookback refresh starts a silent listen that hangs in registration.
+  clock.advance(6 * 60 * 60 * 1000);
+  assert.equal(starts, 2);
+
+  // The initial-fallback window declares that start failed even though the
+  // first listener is live, so the next lookback may start a fresh listener
+  // instead of being latched out forever.
+  clock.advance(KDS_INITIAL_FALLBACK_MS);
+  // Stop at the lookback fire time: a full 6h here would also cross start 3's
+  // own 4s fallback timer (scheduled from the previous advance's 4s offset).
+  clock.advance(6 * 60 * 60 * 1000 - KDS_INITIAL_FALLBACK_MS);
+  assert.equal(starts, 3);
+
+  // The abandoned start settles late: it must unsubscribe itself and not
+  // overwrite the newer start's listener slot.
+  releaseByStart.get(2)();
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(unsubs, [2], 'stale settle unsubscribes only its own listener');
+
+  // The newer start lands and replaces the first listener as usual.
+  releaseByStart.get(3)();
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(unsubs, [2, 1], 'newer settle replaces the previous listener');
+  clock.advance(6 * 60 * 60 * 1000);
+  assert.equal(starts, 4, 'later lookbacks keep working after the stale settle');
+  releaseByStart.get(4)();
+  await new Promise((r) => setTimeout(r, 0));
+  feed.dispose();
+});
+
+test('createKdsFeed still processes live listener errors after an offline blip', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  let onError = null;
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => ({ success: true, orders: [], truncated: false, scanned: 0 }),
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev, err) => {
+      onEvent = ev;
+      onError = err;
+      return () => {};
+    },
+  });
+
+  await feed.open();
+  onEvent({ orders: [{ id: 'o1', orderNumber: '101', status: 'Pending', timestamp: '2026-12-07T00:00:00Z' }], fromCache: false, docCount: 1, hasDocChanges: true });
+  assert.equal(feed.getSnapshot().isLive, true);
+
+  feed.setOffline(true);
+  feed.setOffline(false);
+  onError({ code: 'firestore/unavailable' });
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(feed.getSnapshot().isLive, false, 'live listener error after an offline blip still falls back to polling');
+  feed.dispose();
+});
+
+test('createKdsFeed ignores a hung start settling after abandonment, before any newer start', async () => {
+  const clock = createFakeClock();
+  let starts = 0;
+  let onEvent = null;
+  const unsubs = [];
+  const releaseByStart = new Map();
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => ({ success: true, orders: [], truncated: false, scanned: 0 }),
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      starts += 1;
+      const n = starts;
+      onEvent = ev;
+      if (n === 1) return () => { unsubs.push(n); };
+      return new Promise((resolve) => { releaseByStart.set(n, () => resolve(() => { unsubs.push(n); })); });
+    },
+  });
+
+  await feed.open();
+  onEvent({ orders: [{ id: 'o1', orderNumber: '101', status: 'Pending', timestamp: '2026-12-07T00:00:00Z' }], fromCache: false, docCount: 1, hasDocChanges: true });
+
+  clock.advance(6 * 60 * 60 * 1000);
+  assert.equal(starts, 2);
+  // Fallback window abandons the hung silent start while listener 1 is live.
+  clock.advance(KDS_INITIAL_FALLBACK_MS);
+
+  releaseByStart.get(2)();
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(unsubs, [2], 'abandoned start unsubscribes itself on late settle');
+  assert.equal(feed.getSnapshot().isLive, true, 'late settle does not tear down the healthy live listener');
+
+  clock.advance(6 * 60 * 60 * 1000 - KDS_INITIAL_FALLBACK_MS);
+  assert.equal(starts, 3, 'next lookback starts fresh after the abandoned settle');
+  releaseByStart.get(3)();
+  await new Promise((r) => setTimeout(r, 0));
   feed.dispose();
 });
 
@@ -884,6 +1020,45 @@ test('showDialog tracks open modals and closeAllDialogs removes them on teardown
     assert.equal(d2.open, false);
     assert.equal(dom.window.document.querySelectorAll('dialog').length, 0);
   } finally {
+    globalThis.document = prevDocument;
+    dom.window.close();
+  }
+});
+
+test('closeAllDialogs closes the fee sheet and resolves it null so teardown cannot orphan it', async () => {
+  const { closeAllDialogs } = await import('../../app/src/staff/ui.ts');
+  const { openFeeSheet, closeFeeSheet } = await import('../../app/src/kiosk/fee-sheet.ts');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const prevDocument = globalThis.document;
+  const origCreate = dom.window.document.createElement.bind(dom.window.document);
+  dom.window.document.createElement = (tag, opts) => {
+    const el = origCreate(tag, opts);
+    if (tag.toLowerCase() === 'dialog') {
+      el.open = false;
+      el.showModal = () => { el.open = true; };
+      el.close = () => {
+        if (!el.open) return;
+        el.open = false;
+        el.dispatchEvent(new dom.window.Event('close'));
+      };
+    }
+    return el;
+  };
+  globalThis.document = dom.window.document;
+  try {
+    const pending = openFeeSheet({ fees: [{ label: 'Lunch box', amount: 10 }], baseTotal: 100 });
+    assert.equal(dom.window.document.querySelectorAll('dialog').length, 1);
+    closeAllDialogs();
+    assert.equal(await pending, null, 'teardown resolves the sheet as backed out');
+    assert.equal(dom.window.document.querySelectorAll('dialog').length, 0, 'dialog removed from the document');
+    closeFeeSheet();
+    const second = openFeeSheet({ fees: [], baseTotal: 0 });
+    closeFeeSheet();
+    closeFeeSheet();
+    assert.equal(await second, null, 'closeFeeSheet is idempotent');
+    assert.equal(dom.window.document.querySelectorAll('dialog').length, 0);
+  } finally {
+    closeFeeSheet();
     globalThis.document = prevDocument;
     dom.window.close();
   }
@@ -2058,6 +2233,92 @@ export const signInWithCustomToken = async () => {};`,
     hooks.deregister();
     delete globalThis.__sessionOnlineStubs;
     globalThis.window = prevWindow;
+    dom.window.close();
+  }
+});
+
+test('watchStaff deferred offline check preserves the mirrored staff session instead of flashing login', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/kds',
+  });
+  const prevWindow = globalThis.window;
+  const prevLocalStorage = globalThis.localStorage;
+  globalThis.window = dom.window;
+  globalThis.localStorage = dom.window.localStorage;
+  dom.window.localStorage.setItem('luna.staff.session', JSON.stringify({ username: 'admin', role: 'admin' }));
+
+  let attempts = 0;
+  const fakeUser = {
+    uid: 'staff_admin',
+    async getIdTokenResult() {
+      attempts += 1;
+      if (attempts < 3) throw { code: 'auth/network-request-failed' };
+      return { claims: { role: 'admin' } };
+    },
+  };
+  globalThis.__sessionDeferStubs = {
+    auth: { currentUser: fakeUser },
+    onAuthStateChanged(_auth, cb) {
+      cb(fakeUser);
+      return () => {};
+    },
+    signOut: async () => {},
+  };
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../kiosk/firebase.ts') return { url: 'stub://session-defer-firebase', shortCircuit: true };
+      if (specifier === 'firebase/auth') return { url: 'stub://session-defer-auth', shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://session-defer-firebase') {
+        return { format: 'module', source: 'export const firebaseAuth = async () => globalThis.__sessionDeferStubs.auth;', shortCircuit: true };
+      }
+      if (url === 'stub://session-defer-auth') {
+        return {
+          format: 'module',
+          source: `export const onAuthStateChanged = (...args) => globalThis.__sessionDeferStubs.onAuthStateChanged(...args);
+export const signOut = (...args) => globalThis.__sessionDeferStubs.signOut(...args);
+export const signInWithCustomToken = async () => {};`,
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { watchStaff } = await import(`../../app/src/staff/session.ts?defer=${Date.now()}`);
+    const seen = [];
+    const unsub = watchStaff((s) => seen.push(s));
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(seen[seen.length - 1], { username: 'admin', role: 'admin', isAdmin: true }, 'mirrored session stays painted while offline verification defers');
+      assert.ok(!seen.includes(null), 'defer must not emit null over a matching cached session');
+      assert.equal(
+        dom.window.localStorage.getItem('luna.staff.session'),
+        JSON.stringify({ username: 'admin', role: 'admin' }),
+        'the snapshot the next load paints from is not wiped',
+      );
+      // The preserved snapshot must not masquerade as a verified session:
+      // the first deferred retry (still offline) has to re-defer, not stop,
+      // so a later `online` event still re-runs token verification.
+      dom.window.dispatchEvent(new dom.window.Event('online'));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(attempts, 2, 'first deferred retry re-verifies while offline');
+      dom.window.dispatchEvent(new dom.window.Event('online'));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(attempts, 3, 'a later online event still triggers getIdTokenResult after re-deferring');
+    } finally {
+      unsub();
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__sessionDeferStubs;
+    globalThis.window = prevWindow;
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
     dom.window.close();
   }
 });

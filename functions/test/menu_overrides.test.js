@@ -378,3 +378,37 @@ test('applyCustomMenuOverrideMutation validates and updates custom item price an
     /whole peso amount/,
   );
 });
+
+test('loadMenuConfig does not cache a fetch invalidated mid-flight by a staff mutation', async () => {
+  const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+  let releaseFirst;
+  let calls = 0;
+  const firstFetchGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const snap = (price) => ({ exists: true, data: () => ({ items: { e6: { price } }, customItems: {} }) });
+  const db = {
+    collection: () => ({
+      doc: () => ({
+        get: async () => {
+          const n = ++calls;
+          if (n === 1) await firstFetchGate;
+          return n === 1 ? snap(111) : snap(222);
+        },
+      }),
+    }),
+  };
+
+  const inflight = loadMenuConfig(db, 1_000);
+  // Staff mutation lands while the first fetch is still reading.
+  invalidateMenuConfigCache(db);
+  const fresh = await loadMenuConfig(db, 1_000);
+  assert.equal(fresh.items.e6.price, 222);
+
+  releaseFirst();
+  const stale = await inflight;
+  assert.equal(stale.items.e6.price, 111, 'the pre-mutation caller still gets its snapshot');
+
+  // But its late write must not have overwritten the fresh cache entry.
+  const after = await loadMenuConfig(db, 1_000);
+  assert.equal(after.items.e6.price, 222, 'stale in-flight fetch must not re-cache over the invalidation');
+  assert.equal(calls, 2);
+});

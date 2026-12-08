@@ -254,7 +254,13 @@ ${
           limit: DASHBOARD_SHEET_LIMIT,
           summaryOnly: true,
         });
-        if (disposed || seq !== fetchSeq || !getStaff()) return;
+        if (disposed || !getStaff()) return;
+        if (seq !== fetchSeq) {
+          // A refresh raced this sheet fetch; its list is stale, so say so
+          // instead of silently doing nothing on the tap.
+          snack('Refreshing orders — tap View all again in a moment.', { color: 'var(--plate)', seconds: 4 });
+          return;
+        }
         if (!res.ok) {
           if (res.kind === 'auth') return;
           // Fall back to the already-loaded recent orders if the expanded fetch fails.

@@ -303,6 +303,60 @@ test('built storefront and full menu pages inject custom items into matching sec
   }
 });
 
+test('built storefront applies lazy custom-item photos from the full doc on first peek', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const customFields = (withPhoto) => ({
+    name: { stringValue: 'Iced Matcha Cooler' },
+    price: { integerValue: '59' },
+    sectionId: { stringValue: 'drinks' },
+    subGroupId: { stringValue: 'header_coolers' },
+    ...(withPhoto
+      ? { imageDataUrl: { stringValue: validImg } }
+      : { hasImage: { booleanValue: true } }),
+    createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+  });
+  const docFor = (withPhoto) => ({
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: { mapValue: { fields: customFields(withPhoto) } },
+          },
+        },
+      },
+    },
+  });
+  const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  // Primary read is the slim menuPublic doc (photo bytes stripped, hasImage
+  // set); the lazy peek loader reads the full menuOverrides doc.
+  window.fetch = async (input) => ({
+    ok: true,
+    json: async () => (String(input).includes('menuPublic') ? docFor(false) : docFor(true)),
+  });
+  window.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const { document } = window;
+  const row = document.querySelector('.row[data-pick="custom_matcha1"]');
+  assert.ok(row, 'custom row injected from the slim doc');
+  assert.equal(row.getAttribute('data-photo-pending'), '1', 'photo is pending until the lazy full-doc load');
+
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(row.getAttribute('data-photo'), validImg, 'lazy loader unwraps mapValue.fields and applies the photo');
+  assert.equal(row.getAttribute('data-photo-pending'), null, 'pending flag clears once the photo lands');
+  const panelImg = row.querySelector('.row__photo img');
+  assert.ok(panelImg, 'peek panel was created');
+  assert.equal(panelImg.getAttribute('src'), validImg);
+  dom.window.close();
+});
+
 test('fetchMenuConfig single-flights concurrent cache callers and caches the shared result', async () => {
   const prevFetch = globalThis.fetch;
   let calls = 0;

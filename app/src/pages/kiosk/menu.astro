@@ -411,6 +411,8 @@ const overridesReady = fetchMenuConfig(fetch, undefined, { throwOnError: true })
   $<HTMLElement>('[data-config-warn]').hidden = false;
   return { items: {}, customItems: {} };
 });
+let overridesSettled = false;
+void overridesReady.then(() => { overridesSettled = true; });
 
 function showSection(id: string) {
   if (!menuSections.some((s) => s.id === id)) id = menuSections[0]!.id;
@@ -574,9 +576,18 @@ function openSheet(item: MenuItem): Promise<void> {
 }
 
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
-$<HTMLElement>('[data-scroll]').addEventListener('click', (e) => {
+$<HTMLElement>('[data-scroll]').addEventListener('click', async (e) => {
   const card = (e.target as Element).closest<HTMLElement>('[data-item]');
   if (!card) return;
+  // Cards paint from the built-in catalog before live overrides land; a tap
+  // in that window would open the sheet at base price/stock. Wait for the
+  // config to settle (applyPicks already does), then re-check visibility:
+  // an item a fresh override marked out of stock is hidden by now. The
+  // server stays authoritative either way; this just avoids the confusing
+  // first add that checkout later rejects.
+  if (!overridesSettled) toast('Loading live prices…', 2000);
+  await overridesReady;
+  if (card.hidden) return;
   const item = items.get(card.dataset.item!);
   if (item) void openSheet(item);
 });

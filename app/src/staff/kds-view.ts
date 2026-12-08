@@ -7,7 +7,9 @@ import {
   formatElapsed,
   isClosedKdsStatus,
   isDelayed,
+  kdsSnapshotSignature,
   mapsDirectionsUrl,
+  minutesSince,
   numText,
   orderTimeOf,
   qtyOf,
@@ -136,7 +138,52 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
 </article>`;
 }
 
-export function renderKdsColumnList(col: KdsColumnDef, rows: KdsOrder[], ctx: KdsCardRenderCtx): string {
+/**
+ * Cache key for one rendered card: everything the card paints from, nothing
+ * it doesn't. The elapsed bucket is whole minutes, so a card re-renders when
+ * its age rolls over (that is also what crosses the delayed threshold), not
+ * on every publish inside the same minute.
+ */
+export function kdsCardCacheKey(o: KdsOrder, ctx: KdsCardRenderCtx): string {
+  const id = String(o.id ?? '');
+  const checkedSig = (o.items ?? []).map((_, i) => (ctx.checked.has(`${id}_${i}`) ? '1' : '0')).join('');
+  return [
+    kdsSnapshotSignature([o]),
+    minutesSince(orderTimeOf(o), ctx.now) ?? '',
+    checkedSig,
+    ctx.updating.has(id) ? 'busy' : '',
+    ctx.authHalted ? 'halted' : '',
+  ].join('|');
+}
+
+export interface KdsCardCacheEntry {
+  key: string;
+  html: string;
+}
+
+export type KdsCardCache = Map<string, KdsCardCacheEntry>;
+
+/** Renders a card through the cache; cards without an id are never cached. */
+export function renderKdsCardCached(o: KdsOrder, ctx: KdsCardRenderCtx, cache: KdsCardCache): string {
+  const id = String(o.id ?? '');
+  if (!id) return renderKdsCard(o, ctx);
+  const key = kdsCardCacheKey(o, ctx);
+  const hit = cache.get(id);
+  if (hit && hit.key === key) return hit.html;
+  const html = renderKdsCard(o, ctx);
+  cache.set(id, { key, html });
+  return html;
+}
+
+/** Drops cache entries for orders no longer on the board so a long session cannot grow it without bound. */
+export function pruneKdsCardCache(cache: KdsCardCache, orders: readonly KdsOrder[]): void {
+  const live = new Set(orders.map((o) => String(o.id ?? '')).filter(Boolean));
+  for (const id of [...cache.keys()]) {
+    if (!live.has(id)) cache.delete(id);
+  }
+}
+
+export function renderKdsColumnList(col: KdsColumnDef, rows: KdsOrder[], ctx: KdsCardRenderCtx, cache?: KdsCardCache): string {
   if (!rows.length) return `<div class="kempty">${icon(col.emptyIcon)}<p>${col.empty}</p></div>`;
-  return `<div class="klist">${rows.map((o) => renderKdsCard(o, ctx)).join('')}</div>`;
+  return `<div class="klist">${rows.map((o) => (cache ? renderKdsCardCached(o, ctx, cache) : renderKdsCard(o, ctx))).join('')}</div>`;
 }

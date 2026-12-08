@@ -455,11 +455,15 @@ export function applyDeleteCustomMenuItem(
 export const MENU_CONFIG_CACHE_TTL_MS = 5_000;
 const menuConfigCacheByDb = new WeakMap<object, { value: MenuConfigState; expiresAt: number }>();
 const menuConfigInFlightByDb = new WeakMap<object, Promise<MenuConfigState>>();
+const menuConfigGenerationByDb = new WeakMap<object, number>();
 
 /** Invalidates the in-memory menu config cache for the given Firestore instance. */
 export function invalidateMenuConfigCache(db: object = getFirestore()): void {
   menuConfigCacheByDb.delete(db);
   menuConfigInFlightByDb.delete(db);
+  // A fetch that started before this invalidation must not write its
+  // pre-mutation snapshot back over the cleared cache when it lands.
+  menuConfigGenerationByDb.set(db, (menuConfigGenerationByDb.get(db) ?? 0) + 1);
 }
 
 /** Loads live menu overrides and custom items from Firestore (`config/menuOverrides`) with a short bounded TTL cache. */
@@ -472,6 +476,7 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
   // fetch instead of each reading the config doc (mirrors the client cache).
   const pending = menuConfigInFlightByDb.get(db);
   if (pending) return pending;
+  const generation = menuConfigGenerationByDb.get(db) ?? 0;
   const fetchPromise = (async (): Promise<MenuConfigState> => {
     const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
     const value: MenuConfigState = !snap.exists
@@ -480,7 +485,12 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
           items: normalizeMenuOverrides(snap.data()?.items),
           customItems: normalizeCustomMenuItems(snap.data()?.customItems),
         };
-    menuConfigCacheByDb.set(db, { value, expiresAt: nowMs + MENU_CONFIG_CACHE_TTL_MS });
+    // Only cache when no staff mutation invalidated mid-flight; the caller
+    // that started before the mutation still gets its snapshot, but the
+    // next caller refetches instead of reading the stale write for 5s.
+    if ((menuConfigGenerationByDb.get(db) ?? 0) === generation) {
+      menuConfigCacheByDb.set(db, { value, expiresAt: nowMs + MENU_CONFIG_CACHE_TTL_MS });
+    }
     return value;
   })();
   menuConfigInFlightByDb.set(db, fetchPromise);
