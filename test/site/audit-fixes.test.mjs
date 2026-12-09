@@ -271,6 +271,14 @@ test('kiosk service worker does not count fonts/images against the navigation bu
   assert.ok(!urls.includes('https://example.test/kiosk/page0/'), 'oldest navigation entry is the one evicted');
 });
 
+test('storefront override fetches clear their abort timers when the fetch settles', () => {
+  for (const file of ['home-overrides.js', 'menu-overrides.js']) {
+    const src = readSrc(`../../app/src/storefront/${file}`);
+    assert.match(src, /\.finally\(function\(\)\{if\(t\)clearTimeout\(t\)\}\)/, `${file} clears the 8s abort timer`);
+    assert.match(src, /var t=c\?setTimeout/, `${file} keeps the timer id`);
+  }
+});
+
 test('storefront photo loader backs off after a failure instead of re-downloading on every peek', () => {
   const src = readSrc('../../app/src/storefront/home-overrides.js');
   assert.match(src, /window\.__lunaMenuPhotosPromise=null/, 'timeout/failure clears the cached promise');
@@ -280,6 +288,14 @@ test('storefront photo loader backs off after a failure instead of re-downloadin
   assert.match(src, /ctl\.abort\(\)/, 'timeout aborts the underlying fetch');
   const tallySrc = readSrc('../../app/src/storefront/home-tally.js');
   assert.match(tallySrc, /row\.setAttribute\('data-photo-pending','1'\)/, 'pending flag survives a photo load that applied nothing');
+});
+
+test('kiosk menu mirrors full-doc photos in sessionStorage so revisits skip the re-download', () => {
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(src, /PHOTOS_CACHE_KEY\s*=\s*'luna\.kiosk\.menuPhotos'/, 'photos mirror key is stable');
+  assert.match(src, /readPhotosMirror\(\)/, 'the slim load checks the mirror before fetching the full doc');
+  assert.match(src, /mirrored\.idsKey === idsKey/, 'the mirror is only used while the custom-id set matches');
+  assert.match(src, /writePhotosMirror\(idsKey, withPhotos\.customItems\)/, 'fresh full-doc photos are mirrored');
 });
 
 test('phone ordering pages pause the inactivity wipe while hidden', () => {

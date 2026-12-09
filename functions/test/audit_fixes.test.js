@@ -468,9 +468,10 @@ test('C3: loadMenuConfig caches within TTL and invalidateMenuConfigCache forces 
   const fakeDb = {
     collection() {
       return {
-        doc() {
+        doc(id) {
           return {
             async get() {
+              if (id !== 'menuPublic') throw new Error(`unexpected doc read: ${id}`);
               reads += 1;
               return { exists: true, data: () => ({ items: {}, customItems: {} }) };
             },
@@ -492,9 +493,10 @@ test('loadMenuConfig single-flights concurrent cold reads onto one Firestore fet
   const fakeDb = {
     collection() {
       return {
-        doc() {
+        doc(id) {
           return {
             async get() {
+              if (id !== 'menuPublic') throw new Error(`unexpected doc read: ${id}`);
               reads += 1;
               await new Promise((resolve) => setTimeout(resolve, 5));
               return { exists: true, data: () => ({ items: {}, customItems: {} }) };

@@ -3737,6 +3737,92 @@ test('staff router: a stale screen-load failure does not location.assign over a 
   }
 });
 
+test('staff router: chunk reload is one-shot even when sessionStorage throws', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'https://luna.test/staff/kds' });
+  const prev = {
+    window: globalThis.window, document: globalThis.document,
+    location: globalThis.location, history: globalThis.history,
+    sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.sessionStorage = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('blocked'); },
+    removeItem() { throw new Error('blocked'); },
+    key() { throw new Error('blocked'); },
+    get length() { throw new Error('blocked'); },
+  };
+  const assigned = [];
+  const fakeLocation = {
+    pathname: '/staff/kds',
+    search: '',
+    origin: 'https://luna.test',
+    href: 'https://luna.test/staff/kds',
+    assign: (p) => { assigned.push(p); },
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = fakeLocation;
+  globalThis.history = {
+    pushState: (_s, _t, url) => { fakeLocation.pathname = url; fakeLocation.href = `https://luna.test${url}`; },
+    replaceState: (_s, _t, url) => { fakeLocation.pathname = url; fakeLocation.href = `https://luna.test${url}`; },
+  };
+  dom.window.scrollTo = () => {};
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inRouter = parent.includes('app/src/staff/router.ts');
+      if (inRouter && specifier === './ui.ts') return { url: 'stub://router3-ui', shortCircuit: true };
+      if (inRouter && specifier === './kds.ts') return { url: 'stub://router3-kds-reject', shortCircuit: true };
+      if (inRouter && specifier === './dashboard.ts') return { url: 'stub://router3-dash', shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://router3-ui') return { format: 'module', source: 'export const closeAllDialogs = () => {}; export const noteAppNavigation = () => {}; export const setNavigateHook = () => {}; export const esc = (s) => String(s ?? "");', shortCircuit: true };
+      if (url === 'stub://router3-kds-reject') return { format: 'module', source: 'throw new Error("chunk gone");', shortCircuit: true };
+      if (url === 'stub://router3-dash') return { format: 'module', source: 'export const mountDashboard = (host) => { host.innerHTML = "<h1>Dash OK</h1>"; return () => {}; };', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 20));
+  try {
+    // Cache-bust: earlier tests resolved /staff/kds to working stubs and the
+    // router memoizes loaded screens per module instance.
+    const { startRouter, stopRouter, staffNavigate } = await import(`../../app/src/staff/router.ts?storage-blocked=${Date.now()}`);
+    const host = dom.window.document.getElementById('app');
+    startRouter(host, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+    await tick();
+    // With blocked storage the one-shot marker cannot survive a reload, so
+    // the catch must render the mount error directly instead of assign()ing
+    // into a fresh document that would loop forever.
+    assert.deepEqual(assigned, [], `blocked storage: no automatic reload (host=${JSON.stringify(host.textContent)})`);
+    assert.match(host.textContent, /failed to load/, 'the mount-error screen renders on the first failure');
+    // RETRY is user-initiated (one deliberate reload), then navigating back
+    // to the same broken screen still renders the error instead of looping.
+    const retry = host.querySelector('[data-staff-retry]');
+    assert.ok(retry, 'retry affordance renders');
+    retry.click();
+    await tick();
+    assert.deepEqual(assigned, ['/staff/kds'], 'retry grants exactly one user-initiated reload');
+    assert.equal(staffNavigate('/staff/dashboard'), true);
+    await tick();
+    assert.equal(staffNavigate('/staff/kds'), true);
+    await tick();
+    await tick();
+    assert.deepEqual(assigned, ['/staff/kds'], 'no further automatic reload under blocked storage');
+    assert.match(host.textContent, /failed to load/, 'the mount-error screen renders again');
+    stopRouter();
+  } finally {
+    hooks.deregister();
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.location = prev.location;
+    globalThis.history = prev.history;
+    globalThis.sessionStorage = prev.sessionStorage;
+    dom.window.close();
+  }
+});
+
 test('mountMenuManager: a failed save landing after a new form opened does not paint its error on the new form', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
   const prev = {

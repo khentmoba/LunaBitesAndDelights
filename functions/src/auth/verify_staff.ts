@@ -61,6 +61,23 @@ const SEED_CHECK_TTL_MS = 5 * 60 * 1000;
 // a module-global timestamp leaks visibility across databases in tests and
 // multi-project tooling, hiding an empty collection on a second database.
 const staffSeededAtByDb = new WeakMap<object, number>();
+// Short-TTL cache for the index-miss fallback scan: a wrong PIN matches no
+// fingerprint but still pays a full staff_accounts read (up to
+// STAFF_SCAN_MAX_ACCOUNTS docs) before the dummy scrypt, and the global
+// attempt limiter only caps the count, not the read cost per attempt. The
+// staff_pin_index fast path still bypasses the scan for enrolled accounts,
+// so correctness never depends on this cache; it only collapses repeated
+// misses onto one read per warm instance for ~30s.
+const STAFF_SCAN_CACHE_TTL_MS = 30_000;
+const staffScanCacheByDb = new WeakMap<object, {
+  attemptedAt: number;
+  docs: FirebaseFirestore.QueryDocumentSnapshot[];
+}>();
+
+/** Invalidates the cached index-miss scan; called in-process whenever a PIN changes. */
+export function invalidateStaffScanCache(db: Firestore): void {
+  staffScanCacheByDb.delete(db);
+}
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
@@ -371,7 +388,13 @@ async function verifyPinLoginReserved(
     // verify instead of up to STAFF_SCAN_MAX_ACCOUNTS scrypts. Never-fingerprinted
     // accounts (pre-backfill) have no fingerprint to narrow by, so they still
     // go through the bounded scan — and shrink to zero as logins backfill.
-    const staffAccountDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']);
+    const cachedScan = staffScanCacheByDb.get(db);
+    const staffAccountDocs = cachedScan && Date.now() - cachedScan.attemptedAt < STAFF_SCAN_CACHE_TTL_MS
+      ? cachedScan.docs
+      : await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']).then((docs) => {
+          staffScanCacheByDb.set(db, { attemptedAt: Date.now(), docs });
+          return docs;
+        });
     const candidates = pinIndexScanCandidates(staffAccountDocs, pinFp, legacyPinFp);
     if (candidates.length > 0) {
       match = await findMatchingPinAccount(pin, candidates);
@@ -397,6 +420,7 @@ async function verifyPinLoginReserved(
   const accountName = String(matchedUser.data.username || matchedUser.id);
   if (matchedPinResult === 'ok-legacy' && matchedUser.docRef) {
     await matchedUser.docRef.update({ pinHash: await hashPasswordAsync(pin) });
+    invalidateStaffScanCache(db);
     logger.info(`Upgraded legacy staff PIN hash to scrypt for ${matchedUser.id}`);
   }
 
@@ -418,6 +442,7 @@ async function verifyPinLoginReserved(
           tx.delete(db.collection(PIN_INDEX_COLLECTION).doc(prevPinFp));
         }
       });
+      invalidateStaffScanCache(db);
     } catch (err) {
       logger.warn(`Failed to backfill staff_pin_index for ${matchedUser.id}`, err);
     }
@@ -647,6 +672,7 @@ export const updateStaffPin = onCall(
   }
 
   await clearLoginAttempts(updateRateKey);
+  invalidateStaffScanCache(db);
   logger.info(`Updated PIN for staff account ${username}`);
   return { success: true };
 });

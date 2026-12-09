@@ -13,7 +13,8 @@ export const MENU_OVERRIDES_DOC = 'menuOverrides';
  * a `hasImage` flag instead). Storefront pages only need name/price/section/
  * stock/createdAt, so they no longer download up to ~900 KB of base64 photos
  * on every load. Written in the same transactions as the full doc; the
- * kiosk/staff keep reading the full doc (thumbnails need the photos).
+ * storefronts and server pricing (`loadMenuConfig`) read this projection,
+ * while the kiosk/staff keep reading the full doc (thumbnails need photos).
  */
 export const MENU_PUBLIC_DOC = 'menuPublic';
 export const MAX_MENU_PRICE = 50_000;
@@ -470,7 +471,15 @@ export function invalidateMenuConfigCache(db: object = getFirestore()): void {
   menuConfigGenerationByDb.set(db, (menuConfigGenerationByDb.get(db) ?? 0) + 1);
 }
 
-/** Loads live menu overrides and custom items from Firestore (`config/menuOverrides`) with a short bounded TTL cache. */
+/**
+ * Loads live menu overrides and custom items for server pricing with a
+ * short bounded TTL cache. Pricing needs names, prices, variants and
+ * stock only, so the slim `config/menuPublic` projection (written in the
+ * same transactions as the full doc) is read first; the full
+ * `config/menuOverrides` doc is the fallback only when the slim doc has
+ * not been written yet (rollout window), mirroring the client
+ * `fetchPublicMenuConfig`. Photo bytes never reach server pricing.
+ */
 export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): Promise<MenuConfigState> {
   const cached = menuConfigCacheByDb.get(db);
   if (cached && nowMs < cached.expiresAt) {
@@ -482,6 +491,20 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
   if (pending) return pending;
   const generation = menuConfigGenerationByDb.get(db) ?? 0;
   const fetchPromise = (async (): Promise<MenuConfigState> => {
+    const publicSnap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC).get();
+    if (publicSnap.exists) {
+      const value: MenuConfigState = {
+        items: normalizeMenuOverrides(publicSnap.data()?.items),
+        customItems: normalizeCustomMenuItems(publicSnap.data()?.customItems),
+      };
+      // Only cache when no staff mutation invalidated mid-flight; the caller
+      // that started before the mutation still gets its snapshot, but the
+      // next caller refetches instead of reading the stale write for 5s.
+      if ((menuConfigGenerationByDb.get(db) ?? 0) === generation) {
+        menuConfigCacheByDb.set(db, { value, expiresAt: nowMs + MENU_CONFIG_CACHE_TTL_MS });
+      }
+      return value;
+    }
     const snap = await db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC).get();
     const value: MenuConfigState = !snap.exists
       ? { items: {}, customItems: {} }
