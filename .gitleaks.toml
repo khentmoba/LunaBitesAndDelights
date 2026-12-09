@@ -4,8 +4,16 @@ title = "Luna Bites & Delights secret scanning"
 useDefault = true
 
 [allowlist]
-description = "Firebase web apiKey is a public client identifier, not a secret (SECURITY.md section 3). Access is enforced by Firestore rules and App Check."
+description = "Firebase web apiKey is a public client identifier, not a secret (SECURITY.md section 3). Access is enforced by Firestore rules and App Check. Test fixtures use fake tokens/keys (statusToken, idempotencyKey) that are not credentials."
 paths = [
   '''(^|/)app/src/kiosk/firebase\.ts$''',
+  '''(^|/)tool/parity/shoot\.mjs$''',
+  '''(^|/)docs/DEPLOYMENT_STATE\.md$''',
+  '''(^|/)docs/evidence/fix-firebase-auth-referrer-blocked\.md$''',
+  '''(^|/)test/site/receipt-status\.test\.mjs$''',
+  '''(^|/)functions/test/emulator/derived-views\.test\.js$''',
   '''(^|/)build/.*''',
+]
+secrets = [
+  '''AIzaSyBAtF167ua5zEH-xhP2U9dObFWlQz3lF-Y''',
 ]
