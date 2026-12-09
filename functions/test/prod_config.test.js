@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  evaluateProdConfigHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
   missingRequiredReferrers,
@@ -113,4 +114,92 @@ test('missingRequiredReferrers treats an unrestricted key as missing both requir
     missingRequiredReferrers({ restrictions: { browserKeyRestrictions: { allowedReferrers: [] } } }),
     ['lunabitesanddelights.web.app/*', 'lunabitesanddelights.firebaseapp.com/*'],
   );
+});
+
+test('evaluateProdConfigHealth names a missing key instead of calling it unrestricted', () => {
+  const base = {
+    firestoreRules: { matchesRepoFirestoreRules: true },
+    staffAuthSigning: { hasTokenCreatorRole: true },
+    firebaseAuth: { initialized: true },
+  };
+  // Absent key: allowedReferrers defaults to [], which must not read as "unrestricted".
+  const missingKey = evaluateProdConfigHealth({
+    ...base,
+    firebaseWebApiKey: {
+      present: false,
+      uid: null,
+      allowedReferrers: [],
+      missingRequiredReferrers: ['lunabitesanddelights.web.app/*', 'lunabitesanddelights.firebaseapp.com/*'],
+      allowsCanonicalHosts: false,
+    },
+  });
+  assert.equal(missingKey.ok, false);
+  assert.match(missingKey.issues.join('\n'), /Firebase browser API key not found/);
+  assert.doesNotMatch(missingKey.issues.join('\n'), /unrestricted/);
+
+  // Present but unrestricted: the unrestricted wording still fires.
+  const unrestricted = evaluateProdConfigHealth({
+    ...base,
+    firebaseWebApiKey: {
+      present: true,
+      uid: 'browser-key-uid',
+      allowedReferrers: [],
+      missingRequiredReferrers: ['lunabitesanddelights.web.app/*', 'lunabitesanddelights.firebaseapp.com/*'],
+      allowsCanonicalHosts: false,
+    },
+  });
+  assert.equal(unrestricted.ok, false);
+  assert.match(unrestricted.issues.join('\n'), /no browser-key referrer restrictions \(unrestricted/);
+
+  // Restricted but missing a host: plain missing-referrers wording.
+  const restricted = evaluateProdConfigHealth({
+    ...base,
+    firebaseWebApiKey: {
+      present: true,
+      uid: 'browser-key-uid',
+      allowedReferrers: ['lunabitesanddelights.web.app/*'],
+      missingRequiredReferrers: ['lunabitesanddelights.firebaseapp.com/*'],
+      allowsCanonicalHosts: false,
+    },
+  });
+  assert.equal(restricted.ok, false);
+  assert.match(restricted.issues.join('\n'), /missing required referrers: lunabitesanddelights\.firebaseapp\.com\/\*/);
+});
+
+test('evaluateProdConfigHealth distinguishes a missing browser key from an unrestricted one', () => {
+  const base = {
+    firestoreRules: { matchesRepoFirestoreRules: true },
+    staffAuthSigning: { hasTokenCreatorRole: true },
+    firebaseAuth: { initialized: true },
+  };
+  const missingKey = evaluateProdConfigHealth({
+    ...base,
+    firebaseWebApiKey: {
+      present: false,
+      allowedReferrers: [],
+      missingRequiredReferrers: [
+        'lunabitesanddelights.web.app/*',
+        'lunabitesanddelights.firebaseapp.com/*',
+      ],
+      allowsCanonicalHosts: false,
+    },
+  });
+  assert.equal(missingKey.ok, false);
+  assert.match(missingKey.issues[0], /Firebase browser API key not found/);
+  assert.doesNotMatch(missingKey.issues[0], /unrestricted/);
+
+  const unrestricted = evaluateProdConfigHealth({
+    ...base,
+    firebaseWebApiKey: {
+      present: true,
+      allowedReferrers: [],
+      missingRequiredReferrers: [
+        'lunabitesanddelights.web.app/*',
+        'lunabitesanddelights.firebaseapp.com/*',
+      ],
+      allowsCanonicalHosts: false,
+    },
+  });
+  assert.equal(unrestricted.ok, false);
+  assert.match(unrestricted.issues[0], /unrestricted/);
 });

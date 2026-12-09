@@ -187,6 +187,7 @@ async function main() {
     },
     firebaseAuth,
     firebaseWebApiKey: {
+      present: Boolean(browserKey),
       uid: browserKey?.uid || null,
       displayName: browserKey?.displayName || null,
       allowedReferrers,
@@ -214,10 +215,16 @@ function evaluateProdConfigHealth(report) {
     issues.push('Firebase Auth Identity Platform config is not initialized');
   }
   if (!report?.firebaseWebApiKey?.allowsCanonicalHosts) {
-    const allowedCount = (report?.firebaseWebApiKey?.allowedReferrers || []).length;
-    issues.push((allowedCount === 0
-      ? 'Firebase browser API key has no browser-key referrer restrictions (unrestricted — usable from any origin); add the canonical hosts: '
-      : 'Firebase browser API key missing required referrers: ') + (report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', '));
+    // An absent key also reports zero allowed referrers, so gate the
+    // "unrestricted" wording on key presence; either way the check fails.
+    if (report?.firebaseWebApiKey?.present === false) {
+      issues.push(`Firebase browser API key not found (no key targeting identitytoolkit.googleapis.com); missing required referrers: ${(report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', ')}`);
+    } else {
+      const allowedCount = (report?.firebaseWebApiKey?.allowedReferrers || []).length;
+      issues.push((allowedCount === 0
+        ? 'Firebase browser API key has no browser-key referrer restrictions (unrestricted — usable from any origin); add the canonical hosts: '
+        : 'Firebase browser API key missing required referrers: ') + (report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', '));
+    }
   }
   return { ok: issues.length === 0, issues };
 }
