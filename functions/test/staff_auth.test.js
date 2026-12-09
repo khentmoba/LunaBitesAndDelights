@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount, fetchAllStaffAccountDocs } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -75,6 +75,35 @@ describe('staff auth: scrypt PIN and password verification', () => {
 
     const miss = await findMatchingPinAccount('9999', entries, verifyPasswordAsync, 4);
     assert.equal(miss, null);
+  });
+
+  test('pinIndexScanCandidates narrows by fingerprint: wrong PIN on a populated collection yields no scan', () => {
+    const doc = (id, pinFingerprint) => ({
+      id,
+      ref: { id },
+      data: () => ({ pinHash: 'scrypt$x$y', pinFingerprint }),
+    });
+    const fpA = pinIndexDocId('1111');
+    const fpB = pinIndexDocId('2222');
+    const docs = [doc('staff1', fpA), doc('admin', fpB)];
+
+    // Populated multi-account collection + wrong PIN: nobody's fingerprint
+    // matches the attempt, so the caller takes the dummy-verify path and
+    // never scans scrypts.
+    assert.deepEqual(pinIndexScanCandidates(docs, pinIndexDocId('9999'), pinIndexDocId('9999')), []);
+
+    // Populated + correct PIN whose index doc is missing: exactly the
+    // owning account is a candidate, so the heal path still finds it.
+    const heal = pinIndexScanCandidates(docs, fpB, fpB);
+    assert.deepEqual(heal.map((e) => e.id), ['admin']);
+
+    // A never-fingerprinted account cannot be narrowed away.
+    const mixed = pinIndexScanCandidates([doc('staff1', fpA), doc('newhire', undefined)], pinIndexDocId('9999'), pinIndexDocId('9999'));
+    assert.deepEqual(mixed.map((e) => e.id), ['newhire']);
+
+    // Legacy fingerprint still matches during pepper transition.
+    const legacy = pinIndexScanCandidates(docs, pinIndexDocId('1111', 'pepper'), fpA);
+    assert.deepEqual(legacy.map((e) => e.id), ['staff1']);
   });
 
   test('resetStaffCredentials hashes password and PIN and writes staff_accounts doc', async () => {

@@ -171,12 +171,33 @@ export async function fetchMapImage(url: string, timeoutMs = 3000): Promise<Buff
       logger.warn(`Static map fetch rejected oversized content-length: ${contentLength}`);
       return null;
     }
-    const arrayBuffer = await res.arrayBuffer();
-    if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_MAP_IMAGE_BYTES) {
-      logger.warn(`Static map fetch rejected invalid payload size: ${arrayBuffer.byteLength}`);
+    // Stream the body and abort as soon as it exceeds the cap: a chunked
+    // response without content-length must not buffer unbounded bytes
+    // before the size guard runs.
+    if (!res.body) {
+      logger.warn('Static map fetch rejected: missing response body');
       return null;
     }
-    return Buffer.from(arrayBuffer);
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_MAP_IMAGE_BYTES) {
+        logger.warn(`Static map fetch rejected oversized streamed body: ${totalBytes}`);
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+    if (totalBytes === 0) {
+      logger.warn('Static map fetch rejected invalid payload size: 0');
+      return null;
+    }
+    return Buffer.concat(chunks, totalBytes);
   } catch (err: any) {
     const rawMsg = typeof err?.message === 'string' && err.message ? err.message : String(err || 'unknown');
     logger.warn(`Error fetching static map image: ${redactUrlSecrets(rawMsg)}`);

@@ -31,6 +31,30 @@ export function isValidPhMobile(phone: string): boolean {
   return PH_MOBILE_RE.test(compact);
 }
 
+// Kitchen bases, mirroring app/src/kiosk/order.ts (STORE / BASE2). The
+// distance is an audit field, so it is computed server-side from the
+// validated coordinates instead of trusting the client's copy.
+const KITCHEN_BASES = [
+  { lat: 9.020509, lng: 125.517591 },
+  { lat: 9.121259, lng: 125.5429739 },
+] as const;
+
+export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const p = 0.017453292519943295;
+  const a = 0.5 - Math.cos((lat2 - lat1) * p) / 2 + (Math.cos(lat1 * p) * Math.cos(lat2 * p) * (1 - Math.cos((lng2 - lng1) * p))) / 2;
+  return 12742 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
+}
+
+/** Kilometres from the nearer kitchen base, clamped to the legacy ≤500 envelope. */
+export function serverTotalDistanceKm(lat: number | null, lng: number | null): number {
+  if (lat === null || lng === null) return 0;
+  const distance = Math.min(
+    haversineKm(KITCHEN_BASES[0].lat, KITCHEN_BASES[0].lng, lat, lng),
+    haversineKm(KITCHEN_BASES[1].lat, KITCHEN_BASES[1].lng, lat, lng),
+  );
+  return Number.isFinite(distance) && distance >= 0 && distance <= 500 ? distance : 0;
+}
+
 /** Legacy SHA-256 fingerprint (pre-entryType) for seamless dedupe across deploy boundaries. */
 export function legacyOrderPayloadFingerprint(input: {
   type: string;
@@ -248,10 +272,9 @@ export const placeOrder = onCall(async (request) => {
   const hasValidCoords = rawLat !== null && rawLng !== null;
   const lat = hasValidCoords ? rawLat : null;
   const lng = hasValidCoords ? rawLng : null;
-  const totalDistance =
-    typeof d.totalDistance === 'number' && Number.isFinite(d.totalDistance) && d.totalDistance >= 0 && d.totalDistance <= 500
-      ? d.totalDistance
-      : 0;
+  // Audit distance is server-computed from the validated coordinates; the
+  // client-supplied `totalDistance` is ignored (server-authoritative rule).
+  const totalDistance = serverTotalDistanceKm(lat, lng);
 
   const rawOrderId = isStaff && typeof d.orderId === 'string' ? d.orderId.trim() : '';
   const orderId = rawOrderId && ORDER_ID_RE.test(rawOrderId) ? rawOrderId : serverOrderNumber();

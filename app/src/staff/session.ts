@@ -32,7 +32,10 @@ export function tokenErrorAction(code: string, hasMatchingCurrent: boolean): 'ke
 const make = (username: string, role: StaffRole): Staff => ({
   username,
   role,
-  isAdmin: role === 'admin' || username.toLowerCase() === 'admin',
+  // Role claim only: the username alone must never grant admin UI — a
+  // demoted `admin` account with a staff token would otherwise still
+  // paint ADMIN badges here even though the server enforces the claim.
+  isAdmin: role === 'admin',
 });
 
 // The last role the token confirmed, mirrored to localStorage so the gate can

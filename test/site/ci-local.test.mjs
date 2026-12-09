@@ -221,7 +221,16 @@ test('assertEmulatorBuild rejects production builds and accepts emulator builds'
     fs.mkdirSync(join(dir, '_astro'));
     fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'const projectId="lunaexpress";');
     assert.throws(() => assertEmulatorBuild(dir), /not an emulator build/);
-    fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'connectAuthEmulator(a,"http://127.0.0.1:9099")');
+    // Production shape: colon-form loopback URLs survive dead-code
+    // elimination (menuHub defaults) but no split-form SDK-connect literal
+    // exists, so the guard must still reject.
+    fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'const u="http://127.0.0.1:8080/v1/projects/demo-lunaexpress/x";');
+    assert.throws(() => assertEmulatorBuild(dir), /not an emulator build/);
+    // Emulator shape: split-form connect literal at the default port.
+    fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'connectFunctionsEmulator(f,`127.0.0.1`,5001)');
+    assert.doesNotThrow(() => assertEmulatorBuild(dir));
+    // Build-time port override flavor: split-form at a non-default port.
+    fs.writeFileSync(join(dir, '_astro', 'bundle.js'), 'connectFunctionsEmulator(f,`127.0.0.1`,59017)');
     assert.doesNotThrow(() => assertEmulatorBuild(dir));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -6,8 +6,24 @@ export const STATS_META_DOC = 'stats_meta/dailyStats';
 export const BACKFILL_CACHE_TTL_MS = 5 * 60 * 1000;
 export const FALLBACK_PAGE_SIZE = 1000;
 export const MAX_FALLBACK_PAGES = 20;
-let backfilledCachedUntil = 0;
-let notBackfilledCachedUntil = 0;
+
+// Keyed by Firestore handle: a flag learned from one database must not be
+// reused for another `db` (tests and multi-project instances share this
+// module). Mirrors menuConfigCacheByDb in functions/src/menu/overrides.ts.
+// WeakMap has no iteration, so also track live entries for the test reset.
+type BackfillCacheEntry = { backfilledCachedUntil: number; notBackfilledCachedUntil: number };
+const backfillCacheByDb = new WeakMap<object, BackfillCacheEntry>();
+const liveBackfillCaches = new Set<BackfillCacheEntry>();
+
+function backfillCacheFor(db: object): BackfillCacheEntry {
+  let entry = backfillCacheByDb.get(db);
+  if (!entry) {
+    entry = { backfilledCachedUntil: 0, notBackfilledCachedUntil: 0 };
+    backfillCacheByDb.set(db, entry);
+    liveBackfillCaches.add(entry);
+  }
+  return entry;
+}
 
 /**
  * Bounded cursor-paginated scan of one day's orders, used only by the legacy
@@ -48,23 +64,26 @@ export async function isDailyStatsBackfilled(
   db: Pick<Firestore, 'doc'>,
   nowMs = Date.now(),
 ): Promise<boolean> {
-  if (nowMs < backfilledCachedUntil) return true;
-  if (nowMs < notBackfilledCachedUntil) return false;
+  const cache = backfillCacheFor(db);
+  if (nowMs < cache.backfilledCachedUntil) return true;
+  if (nowMs < cache.notBackfilledCachedUntil) return false;
   const snap = await db.doc(STATS_META_DOC).get();
   if (snap.exists && snap.get('backfilledAt')) {
-    backfilledCachedUntil = nowMs + BACKFILL_CACHE_TTL_MS;
-    notBackfilledCachedUntil = 0;
+    cache.backfilledCachedUntil = nowMs + BACKFILL_CACHE_TTL_MS;
+    cache.notBackfilledCachedUntil = 0;
     return true;
   }
-  backfilledCachedUntil = 0;
-  notBackfilledCachedUntil = nowMs + BACKFILL_NEGATIVE_CACHE_TTL_MS;
+  cache.backfilledCachedUntil = 0;
+  cache.notBackfilledCachedUntil = nowMs + BACKFILL_NEGATIVE_CACHE_TTL_MS;
   return false;
 }
 
-/** Resets the in-memory backfill cache (used by tests). */
+/** Resets every per-db backfill cache (used by tests). */
 export function resetBackfillCache(): void {
-  backfilledCachedUntil = 0;
-  notBackfilledCachedUntil = 0;
+  for (const entry of liveBackfillCaches) {
+    entry.backfilledCachedUntil = 0;
+    entry.notBackfilledCachedUntil = 0;
+  }
 }
 
 /**

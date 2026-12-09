@@ -18,7 +18,7 @@ const PUBLIC_DOC_PATH = 'databases/(default)/documents/config/menuPublic';
 
 export function menuOverridesEndpoint(emulators = import.meta.env?.PUBLIC_FIREBASE_EMULATORS === '1'): string {
   return emulators
-    ? `http://127.0.0.1:8080/v1/projects/${EMU_PROJECT}/${DOC_PATH}`
+    ? `http://127.0.0.1:${Number(import.meta.env?.LUNA_EMULATOR_FIRESTORE_PORT ?? 8080)}/v1/projects/${EMU_PROJECT}/${DOC_PATH}`
     : `https://firestore.googleapis.com/v1/projects/${PROD_PROJECT}/${DOC_PATH}`;
 }
 
@@ -30,7 +30,7 @@ export function menuOverridesEndpoint(emulators = import.meta.env?.PUBLIC_FIREBA
  */
 export function menuPublicEndpoint(emulators = import.meta.env?.PUBLIC_FIREBASE_EMULATORS === '1'): string {
   return emulators
-    ? `http://127.0.0.1:8080/v1/projects/${EMU_PROJECT}/${PUBLIC_DOC_PATH}`
+    ? `http://127.0.0.1:${Number(import.meta.env?.LUNA_EMULATOR_FIRESTORE_PORT ?? 8080)}/v1/projects/${EMU_PROJECT}/${PUBLIC_DOC_PATH}`
     : `https://firestore.googleapis.com/v1/projects/${PROD_PROJECT}/${PUBLIC_DOC_PATH}`;
 }
 

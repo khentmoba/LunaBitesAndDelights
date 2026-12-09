@@ -586,28 +586,31 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
   test('fetchMapImage rejects non-image content types and oversized payloads', async () => {
     const { fetchMapImage } = require('../lib/orders/send_notification');
     const origFetch = global.fetch;
+    const streamed = (bytes, headers) => ({
+      ok: true,
+      headers: new Headers(headers),
+      body: new Response(Buffer.from(bytes)).body,
+      arrayBuffer: async () => Buffer.from(bytes).buffer,
+    });
     try {
-      global.fetch = async () => ({
-        ok: true,
-        headers: new Headers({ 'content-type': 'text/html' }),
-        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
-      });
+      global.fetch = async () => streamed([1, 2, 3], { 'content-type': 'text/html' });
       assert.equal(await fetchMapImage('https://example.com/bad'), null);
 
-      global.fetch = async () => ({
-        ok: true,
-        headers: new Headers({ 'content-type': 'image/png', 'content-length': String(6 * 1024 * 1024) }),
-        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
-      });
+      global.fetch = async () => streamed([1, 2, 3], { 'content-type': 'image/png', 'content-length': String(6 * 1024 * 1024) });
       assert.equal(await fetchMapImage('https://example.com/huge'), null);
 
-      global.fetch = async () => ({
-        ok: true,
-        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
-        arrayBuffer: async () => new Uint8Array([137, 80, 78]).buffer,
-      });
+      global.fetch = async () => streamed([137, 80, 78], { 'content-type': 'image/png', 'content-length': '3' });
       const ok = await fetchMapImage('https://example.com/ok.png');
       assert.ok(Buffer.isBuffer(ok) && ok.length === 3);
+
+      // Chunked oversize without content-length: the streamed abort must
+      // reject once accumulated bytes exceed the cap, not buffer it all.
+      global.fetch = async () => ({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png' }),
+        body: new Response(Buffer.alloc(6 * 1024 * 1024, 1)).body,
+      });
+      assert.equal(await fetchMapImage('https://example.com/streamed-huge'), null);
     } finally {
       global.fetch = origFetch;
     }
@@ -762,6 +765,7 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     global.fetch = async () => ({
       ok: true,
       headers: { get: () => 'image/png' },
+      body: new Response(Buffer.from([137, 80, 78, 71])).body,
       arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
     });
     try {
