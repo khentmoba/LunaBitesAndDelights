@@ -6,11 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { pagePairs, kernPairsFile } from '../../tool/kern_pairs.mjs';
 
-/// The storefront's behaviour script (the last inline <script>) is: the sticky bar, the
-/// scroll reveals, and the map/street-view swap. A tiny inline probe in each
-/// <head> flags weak devices before the stylesheet loads; jsdom does not run
-/// inline scripts, so these tests supply that flag themselves. A selector that
-/// stopped matching the markup would fail silently in production otherwise.
+/// The storefront's behaviour script is the built bundle each page references
+/// with <script type="module" src="/_astro/...">: the sticky bar, the scroll
+/// reveals, the map/street-view swap, the tally, and the menu-overrides fetch.
+/// The tiny lite probe (<script src="/lite-probe.js">, render-blocking in
+/// <head>) flags weak devices before the stylesheet loads; jsdom does not run
+/// page scripts, so these tests eval the built bundles themselves and supply
+/// that flag when a test needs it. A selector that stopped matching the
+/// markup would fail silently in production otherwise.
 ///
 /// These tests run the built `build/app/index.html` and `build/app/menu/index.html`
 /// (run `npm run build --prefix app` first) through their real scripts, so they
@@ -36,6 +39,47 @@ function inlineStyleOf(html) {
 function inlineScriptOf(html) {
   const matches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   return matches.length ? matches[matches.length - 1][1] : '';
+}
+
+/// Reads the built storefront JS bundle referenced by <script type="module">
+/// (Astro emits /_astro/<page>.<hash>.js, ESM with side-effect imports of
+/// shared chunks). jsdom cannot load module scripts, so this inlines the
+/// bundle graph (relative imports only) into one classic script that tests
+/// eval — the exact code production serves under the strict CSP.
+function bundleScriptOf(html, rel) {
+  const m = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i)
+    || html.match(/<script[^>]*src="([^"]+)"[^>]*type="module"/i);
+  assert.ok(m, rel + ' must reference a built JS bundle (script type="module")');
+  const seen = new Set();
+  const read = (spec) => {
+    const file = join(root, 'build', 'app', spec.replace(/^\//, ''));
+    assert.ok(existsSync(file), rel + ': bundle ' + spec + ' missing from build/app');
+    if (seen.has(file)) return '';
+    seen.add(file);
+    let code = readFileSync(file, 'utf8');
+    const dir = dirname(file);
+    code = code.replace(/import\s*(?:[^'";]+?\s*from\s*)?["']([^"']+)["'];?/g, (_m, dep) => {
+      if (!dep.startsWith('.')) return '';
+      const depFile = join(dir, dep);
+      return readFile(depFile);
+    });
+    code = code.replace(/^\s*export\s+/gm, '');
+    return code;
+  };
+  const readFile = (file) => {
+    if (seen.has(file)) return '';
+    seen.add(file);
+    assert.ok(existsSync(file), rel + ': chunk ' + file + ' missing from build/app');
+    let code = readFileSync(file, 'utf8');
+    const dir = dirname(file);
+    code = code.replace(/import\s*(?:[^'";]+?\s*from\s*)?["']([^"']+)["'];?/g, (_m, dep) => {
+      if (!dep.startsWith('.')) return '';
+      return readFile(join(dir, dep));
+    });
+    code = code.replace(/^\s*export\s+/gm, '');
+    return code;
+  };
+  return read(m[1]);
 }
 
 /// Boots the storefront in jsdom with the browser features app.js probes.
@@ -89,7 +133,7 @@ function load({
   }
 
   if (lite) window.document.documentElement.setAttribute('data-lite', '');
-  window.eval(inlineScriptOf(pages[page]));
+  window.eval(bundleScriptOf(pages[page], page === 'index' ? 'index.html' : 'menu/index.html'));
   return { window, observers };
 }
 
@@ -103,12 +147,19 @@ function scrollTo(window, value) {
   window.dispatchEvent(new window.Event('scroll'));
 }
 
-test('both pages inline their script and stylesheet with no external CSS/JS or cache-busting params', () => {
+test('both pages ship their behaviour as a built bundle with no executable inline script', () => {
   for (const [name, html] of Object.entries(pages)) {
-    assert.ok(inlineScriptOf(html).length > 100, `${name} must inline its behaviour script`);
-    assert.doesNotMatch(html, /\/styles\.css/, `${name} must not request external styles.css`);
-    assert.doesNotMatch(html, /\/app\.js/, `${name} must not request external app.js`);
+    const js = bundleScriptOf(html, name);
+    assert.ok(js.length > 100, `${name} bundle must carry its behaviour script`);
     assert.doesNotMatch(html, /\?v=\d+/, `${name} must not carry cache-busting query strings`);
+    // Strict CSP (no 'unsafe-inline'): the only inline scripts allowed are
+    // non-executable data blocks (JSON-LD, speculation rules).
+    for (const mm of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      const attrs = mm[1];
+      if (/\bsrc\s*=/.test(attrs)) continue;
+      if (/\btype\s*=\s*["'](application\/ld\+json|speculationrules)["']/i.test(attrs)) continue;
+      assert.equal(mm[2].trim(), '', `${name}: executable inline <script> violates strict script-src CSP`);
+    }
   }
 });
 
@@ -283,10 +334,15 @@ test('a weak device keeps every line visible and starts no observers', () => {
 
 test('both pages flag weak devices before the stylesheet', () => {
   for (const [name, html] of Object.entries(pages)) {
-    assert.match(html, /data-lite/, `${name} must carry the capability probe`);
-    assert.match(html, /navigator\.connection/, `${name} must check the connection`);
+    // The probe is now an external render-blocking script (/lite-probe.js)
+    // loaded before the inline stylesheet so data-lite is set before first
+    // paint — the same ordering guarantee the old inline probe provided.
+    assert.match(html, /<script src="\/lite-probe\.js"><\/script>/, `${name} must load /lite-probe.js`);
+    const probe = readFileSync(join(root, 'build', 'app', 'lite-probe.js'), 'utf8');
+    assert.match(probe, /data-lite/, `${name} probe must set data-lite`);
+    assert.match(probe, /navigator\.connection/, `${name} probe must check the connection`);
     assert.ok(
-      html.indexOf('data-lite') < html.indexOf('<style>'),
+      html.indexOf('/lite-probe.js') < html.indexOf('<style>'),
       `${name} must flag weak devices before inline styles`,
     );
   }

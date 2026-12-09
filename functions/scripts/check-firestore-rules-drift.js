@@ -73,6 +73,7 @@ async function accessToken() {
 async function getJson(url, token) {
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}`, 'x-goog-user-project': PROJECT_ID },
+    signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
   return res.json();

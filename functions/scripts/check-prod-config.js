@@ -26,6 +26,7 @@ async function postJson(url, token, body = {}) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
   return res.json();
@@ -59,7 +60,11 @@ function findFirebaseBrowserKey(keys) {
 
 function missingRequiredReferrers(key, required = REQUIRED_WEB_REFERRERS) {
   const allowed = key?.restrictions?.browserKeyRestrictions?.allowedReferrers;
-  if (!Array.isArray(allowed) || allowed.length === 0) return [];
+  // Absent/empty allowedReferrers means the browser key is unrestricted
+  // (usable from any origin), NOT "nothing missing". Report both required
+  // referrers as missing so the health check fails loudly instead of
+  // showing canonical hosts as covered on an unrestricted key.
+  if (!Array.isArray(allowed) || allowed.length === 0) return [...required];
   const normalized = new Set(allowed.map(normalizeReferrer));
   return required.filter((req) => !normalized.has(normalizeReferrer(req)));
 }
@@ -68,6 +73,7 @@ async function getApiKeys(token) {
   const url = `https://apikeys.googleapis.com/v2/projects/${PROJECT_ID}/locations/global/keys`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
   const data = await res.json();
@@ -81,6 +87,7 @@ async function getFirebaseAuthConfig(token) {
       Authorization: `Bearer ${token}`,
       'x-goog-user-project': PROJECT_ID,
     },
+    signal: AbortSignal.timeout(30_000),
   });
   if (res.status === 404) return { initialized: false, authorizedDomains: [] };
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} from ${url}\n${await res.text()}`);
@@ -180,6 +187,7 @@ async function main() {
     },
     firebaseAuth,
     firebaseWebApiKey: {
+      present: Boolean(browserKey),
       uid: browserKey?.uid || null,
       displayName: browserKey?.displayName || null,
       allowedReferrers,
@@ -207,7 +215,16 @@ function evaluateProdConfigHealth(report) {
     issues.push('Firebase Auth Identity Platform config is not initialized');
   }
   if (!report?.firebaseWebApiKey?.allowsCanonicalHosts) {
-    issues.push(`Firebase browser API key missing required referrers: ${(report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', ')}`);
+    // An absent key also reports zero allowed referrers, so gate the
+    // "unrestricted" wording on key presence; either way the check fails.
+    if (report?.firebaseWebApiKey?.present === false) {
+      issues.push(`Firebase browser API key not found (no key targeting identitytoolkit.googleapis.com); missing required referrers: ${(report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', ')}`);
+    } else {
+      const allowedCount = (report?.firebaseWebApiKey?.allowedReferrers || []).length;
+      issues.push((allowedCount === 0
+        ? 'Firebase browser API key has no browser-key referrer restrictions (unrestricted — usable from any origin); add the canonical hosts: '
+        : 'Firebase browser API key missing required referrers: ') + (report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', '));
+    }
   }
   return { ok: issues.length === 0, issues };
 }
