@@ -4,6 +4,48 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+/// Reads the built storefront JS bundle referenced by <script type="module">
+/// (Astro emits /_astro/<page>.<hash>.js, ESM with side-effect imports of
+/// shared chunks). jsdom cannot load module scripts, so this inlines the
+/// bundle graph (relative imports only) into one classic script that tests
+/// eval — the exact code production serves under the strict CSP.
+function bundleScriptOf(html, rel) {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const m = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i)
+    || html.match(/<script[^>]*src="([^"]+)"[^>]*type="module"/i);
+  assert.ok(m, rel + ' must reference a built JS bundle (script type="module")');
+  const seen = new Set();
+  const read = (spec) => {
+    const file = join(root, 'build', 'app', spec.replace(/^\//, ''));
+    assert.ok(existsSync(file), rel + ': bundle ' + spec + ' missing from build/app');
+    if (seen.has(file)) return '';
+    seen.add(file);
+    let code = readFileSync(file, 'utf8');
+    const dir = dirname(file);
+    code = code.replace(/import\s*(?:[^'";]+?\s*from\s*)?["']([^"']+)["'];?/g, (_m, dep) => {
+      if (!dep.startsWith('.')) return '';
+      const depFile = join(dir, dep);
+      return readFile(depFile);
+    });
+    code = code.replace(/^\s*export\s+/gm, '');
+    return code;
+  };
+  const readFile = (file) => {
+    if (seen.has(file)) return '';
+    seen.add(file);
+    assert.ok(existsSync(file), rel + ': chunk ' + file + ' missing from build/app');
+    let code = readFileSync(file, 'utf8');
+    const dir = dirname(file);
+    code = code.replace(/import\s*(?:[^'";]+?\s*from\s*)?["']([^"']+)["'];?/g, (_m, dep) => {
+      if (!dep.startsWith('.')) return '';
+      return readFile(join(dir, dep));
+    });
+    code = code.replace(/^\s*export\s+/gm, '');
+    return code;
+  };
+  return read(m[1]);
+}
+
 import { menuSections } from '../../app/src/data/menu.ts';
 import {
   customItemToMenuItem,
@@ -174,7 +216,12 @@ test('built storefront and full menu pages hide out-of-stock rows and update pri
     const file = join(root, rel);
     assert.ok(existsSync(file), `${rel} must exist after build`);
     const html = readFileSync(file, 'utf8');
-    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    const bundleMatch = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i)
+      || html.match(/<script[^>]*src="([^"]+)"[^>]*type="module"/i);
+    assert.ok(bundleMatch, `${rel} must reference a built JS bundle (script type="module")`);
+    const bundleFile = join(root, 'build', 'app', bundleMatch[1].replace(/^\//, ''));
+    assert.ok(existsSync(bundleFile), `${rel}: bundle ${bundleMatch[1]} missing from build/app`);
+    const scripts = [[null, bundleScriptOf(html, rel)]];
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
     const { window } = dom;
     window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
@@ -276,7 +323,12 @@ test('built storefront and full menu pages inject custom items into matching sec
     const file = join(root, rel);
     assert.ok(existsSync(file), `${rel} must exist after build`);
     const html = readFileSync(file, 'utf8');
-    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    const bundleMatch = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i)
+      || html.match(/<script[^>]*src="([^"]+)"[^>]*type="module"/i);
+    assert.ok(bundleMatch, `${rel} must reference a built JS bundle (script type="module")`);
+    const bundleFile = join(root, 'build', 'app', bundleMatch[1].replace(/^\//, ''));
+    assert.ok(existsSync(bundleFile), `${rel}: bundle ${bundleMatch[1]} missing from build/app`);
+    const scripts = [[null, bundleScriptOf(html, rel)]];
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
     const { window } = dom;
     window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
@@ -333,7 +385,12 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
     },
   });
   const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const bundleMatch = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i)
+    || html.match(/<script[^>]*src="([^"]+)"[^>]*type="module"/i);
+  assert.ok(bundleMatch, 'index.html must reference a built JS bundle (script type="module")');
+  const bundleFile = join(root, 'build', 'app', bundleMatch[1].replace(/^\//, ''));
+  assert.ok(existsSync(bundleFile), `index.html: bundle ${bundleMatch[1]} missing from build/app`);
+  const scripts = [[null, bundleScriptOf(html, 'build/app/index.html')]];
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
   const { window } = dom;
   window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });

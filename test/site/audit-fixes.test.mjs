@@ -231,13 +231,14 @@ test('kiosk service worker does not count fonts/images against the navigation bu
 });
 
 test('storefront photo loader backs off after a failure instead of re-downloading on every peek', () => {
-  const src = readSrc('../../app/src/pages/index.astro');
+  const src = readSrc('../../app/src/storefront/home-overrides.js');
   assert.match(src, /window\.__lunaMenuPhotosPromise=null/, 'timeout/failure clears the cached promise');
   assert.match(src, /photosFailedAt=Date\.now\(\)/, 'the failure time is recorded');
   assert.match(src, /Date\.now\(\)-photosFailedAt<60000/, 'peeks within the backoff window skip the refetch');
   assert.match(src, /signal:ctl\?ctl\.signal:undefined/, 'photo fetch is abortable');
   assert.match(src, /ctl\.abort\(\)/, 'timeout aborts the underlying fetch');
-  assert.match(src, /row\.setAttribute\('data-photo-pending','1'\)/, 'pending flag survives a photo load that applied nothing');
+  const tallySrc = readSrc('../../app/src/storefront/home-tally.js');
+  assert.match(tallySrc, /row\.setAttribute\('data-photo-pending','1'\)/, 'pending flag survives a photo load that applied nothing');
 });
 
 test('phone ordering pages pause the inactivity wipe while hidden', () => {

@@ -53,6 +53,21 @@ export function scheduledReportDate(scheduleTime?: string, eventTime?: string, n
   return phtDateLabel(now);
 }
 
+/**
+ * PHT day before the scheduled day, used by the 00:05 run so the report
+ * aggregates a complete PHT day. A 23:55 run aggregated dailyStats before
+ * the day ended, so orders placed in the last 5 minutes appeared in no
+ * Telegram daily report (totals stayed correct; only the message dropped).
+ */
+export function previousPhtDateLabel(dateLabel: string): string {
+  const [y, m, d] = (dateLabel || '').split('-').map(Number);
+  if (!y || !m || !d) return dateLabel;
+  const prev = new Date(Date.UTC(y, m - 1, d) - 24 * 60 * 60 * 1000);
+  const mm = String(prev.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(prev.getUTCDate()).padStart(2, '0');
+  return `${prev.getUTCFullYear()}-${mm}-${dd}`;
+}
+
 export type DailyReportClaimStatus = 'claimed' | 'already-sent' | 'in-flight' | 'failed-permanent';
 
 export function evaluateDailyReportClaim(
@@ -192,7 +207,7 @@ export async function runDailySalesReport(
 }
 
 export const dailySalesReport = onSchedule({
-  schedule: '55 23 * * *', // 11:55 PM, after the last order of the day
+  schedule: '5 0 * * *', // 12:05 AM PHT, aggregating the previous complete day
   timeZone: 'Asia/Manila',
   memory: '256MiB',
   secrets: [telegramToken, telegramChatIds],
@@ -201,9 +216,9 @@ export const dailySalesReport = onSchedule({
   // reclaims it. Without retries, that day's report is never sent.
   retryCount: 5,
 }, async (event) => {
-  // A delayed retry just after midnight must still report the day the
-  // schedule fired for, not the following PHT date.
-  const dateLabel = scheduledReportDate(event.scheduleTime);
+  // The 00:05 run reports the just-completed PHT day. A retry must stay
+  // anchored to the scheduled fire time, not drift to the retry's date.
+  const dateLabel = previousPhtDateLabel(scheduledReportDate(event.scheduleTime));
   const res = await runDailySalesReport(dateLabel);
   if (res.inFlight) {
     throw new Error(`Daily report for ${dateLabel} is still in-flight; retrying until settled`);

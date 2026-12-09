@@ -104,6 +104,13 @@ test('missingRequiredReferrers accepts bare and scheme-prefixed canonical referr
   assert.deepEqual(missingRequiredReferrers(key), []);
 });
 
-test('missingRequiredReferrers returns empty for an unrestricted key', () => {
-  assert.deepEqual(missingRequiredReferrers({ restrictions: {} }), []);
+test('missingRequiredReferrers treats an unrestricted key as missing both required referrers', () => {
+  assert.deepEqual(missingRequiredReferrers({ restrictions: {} }), [
+    'lunabitesanddelights.web.app/*',
+    'lunabitesanddelights.firebaseapp.com/*',
+  ]);
+  assert.deepEqual(
+    missingRequiredReferrers({ restrictions: { browserKeyRestrictions: { allowedReferrers: [] } } }),
+    ['lunabitesanddelights.web.app/*', 'lunabitesanddelights.firebaseapp.com/*'],
+  );
 });

@@ -13,6 +13,47 @@ function inlineScriptOf(html) {
   return matches.length ? matches[matches.length - 1][1] : '';
 }
 
+/// Reads the built storefront JS bundle referenced by <script type="module">
+/// (Astro emits /_astro/<page>.<hash>.js, ESM with side-effect imports of
+/// shared chunks). jsdom cannot load module scripts, so this inlines the
+/// bundle graph (relative imports only) into one classic script that tests
+/// eval — the exact code production serves under the strict CSP.
+function bundleScriptOf(html, rel) {
+  const m = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i)
+    || html.match(/<script[^>]*src="([^"]+)"[^>]*type="module"/i);
+  assert.ok(m, rel + ' must reference a built JS bundle (script type="module")');
+  const seen = new Set();
+  const read = (spec) => {
+    const file = join(root, 'build', 'app', spec.replace(/^\//, ''));
+    assert.ok(existsSync(file), rel + ': bundle ' + spec + ' missing from build/app');
+    if (seen.has(file)) return '';
+    seen.add(file);
+    let code = readFileSync(file, 'utf8');
+    const dir = dirname(file);
+    code = code.replace(/import\s*(?:[^'";]+?\s*from\s*)?["']([^"']+)["'];?/g, (_m, dep) => {
+      if (!dep.startsWith('.')) return '';
+      const depFile = join(dir, dep);
+      return readFile(depFile);
+    });
+    code = code.replace(/^\s*export\s+/gm, '');
+    return code;
+  };
+  const readFile = (file) => {
+    if (seen.has(file)) return '';
+    seen.add(file);
+    assert.ok(existsSync(file), rel + ': chunk ' + file + ' missing from build/app');
+    let code = readFileSync(file, 'utf8');
+    const dir = dirname(file);
+    code = code.replace(/import\s*(?:[^'";]+?\s*from\s*)?["']([^"']+)["'];?/g, (_m, dep) => {
+      if (!dep.startsWith('.')) return '';
+      return readFile(join(dir, dep));
+    });
+    code = code.replace(/^\s*export\s+/gm, '');
+    return code;
+  };
+  return read(m[1]);
+}
+
 test('storefront and menu footer note dialog opens, switches chips, validates, and submits', async () => {
   for (const [rel, expectedPage] of [
     ['build/app/index.html', '/'],
@@ -34,7 +75,7 @@ test('storefront and menu footer note dialog opens, switches chips, validates, a
       return { ok: true, json: async () => ({ result: { success: true, id: 'n1' } }) };
     };
 
-    window.eval(inlineScriptOf(html));
+    window.eval(bundleScriptOf(html, rel));
 
     const doc = window.document;
     const openBtn = doc.querySelector('[data-open-note]');
@@ -346,7 +387,7 @@ test('storefront note dialog keeps submit locked if reopened while a submission 
       });
     };
 
-    window.eval(inlineScriptOf(html));
+    window.eval(bundleScriptOf(html, rel));
 
     const openBtn = document.querySelector('[data-open-note]');
     const closeBtn = document.querySelector('[data-note-close]');
@@ -398,7 +439,7 @@ test('storefront and menu note dialogs pass an AbortSignal to fetch so stalled r
       return new Promise(() => {});
     };
 
-    window.eval(inlineScriptOf(html));
+    window.eval(bundleScriptOf(html, rel));
     document.querySelector('[data-open-note]').click();
     document.querySelector('[data-note-message]').value = 'Checking abort signal';
     document.querySelector('[data-note-form]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));

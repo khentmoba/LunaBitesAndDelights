@@ -130,6 +130,8 @@ test('app-site sets Content-Security-Policy and 30-day font cache headers', () =
   const globalHeaders = app.headers.find((h) => h.source === '**')?.headers ?? [];
   const csp = globalHeaders.find((h) => h.key === 'Content-Security-Policy');
   assert.ok(csp && csp.value.includes("default-src 'self'") && csp.value.includes("object-src 'none'"));
+  const globalScriptSrc = csp.value.split(';').map((s) => s.trim()).find((d) => d.startsWith('script-src ')) ?? '';
+  assert.ok(globalScriptSrc.includes("'self'") && !globalScriptSrc.includes("'unsafe-inline'"), 'global CSP must not allow unsafe-inline scripts (storefront JS ships as built bundles under /_astro/)');
   const frameSrc = csp.value.split(';').map((s) => s.trim()).find((d) => d.startsWith('frame-src ')) ?? '';
   assert.ok(frameSrc.includes('https://maps.google.com'), 'frame-src must allow the landing-page map iframe');
   assert.ok(frameSrc.includes('https://www.google.com'), 'frame-src must allow Street View and reCAPTCHA iframes');

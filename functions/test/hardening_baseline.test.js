@@ -10,7 +10,11 @@ const {
   hasOrderNotificationState,
   TELEGRAM_CLAIM_TTL_MS,
 } = require('../lib/orders/send_notification');
-const { canClaimDailyReport, scheduledReportDate } = require('../lib/reporting/daily_report');
+const {
+  canClaimDailyReport,
+  scheduledReportDate,
+  previousPhtDateLabel,
+} = require('../lib/reporting/daily_report');
 const { isStaleUnpaidOrder, expireUnpaidUpdate, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
 const { projectOrderSummary, getLegacyItemCounts } = require('../lib/orders/kds');
 const { clientIpFromRequest } = require('../lib/util/security');
@@ -122,6 +126,17 @@ test('scheduled daily reports use the scheduled PHT day rather than the late ret
   assert.equal(scheduledReportDate(scheduleTime, lateRetry), '2026-11-23');
   assert.equal(scheduledReportDate(undefined, lateRetry), '2026-11-24');
   assert.equal(scheduledReportDate(undefined, 'invalid', new Date('2026-11-23T16:10:00.000Z')), '2026-11-24');
+});
+
+test('the 00:05 PHT run reports the previous complete day, including month and year boundaries', () => {
+  // Fired 00:05 PHT on Nov 24 -> reports Nov 23 (complete), not Nov 24.
+  assert.equal(previousPhtDateLabel(scheduledReportDate('2026-11-23T16:05:00.000Z')), '2026-11-23');
+  // A delayed retry must stay anchored to the scheduled day it fired for.
+  assert.equal(previousPhtDateLabel(scheduledReportDate('2026-11-23T16:05:00.000Z', '2026-11-24T00:20:00.000Z')), '2026-11-23');
+  assert.equal(previousPhtDateLabel('2026-11-01'), '2026-10-31');
+  assert.equal(previousPhtDateLabel('2026-01-01'), '2025-12-31');
+  assert.equal(previousPhtDateLabel('2024-03-01'), '2024-02-29');
+  assert.equal(previousPhtDateLabel(''), '');
 });
 
 test('summary-only KDS queries use persisted counts and retain a legacy item-count path', async () => {
@@ -1099,7 +1114,7 @@ test('multi-chunk Telegram failure forces a full resend for every chat', async (
 test('report retries, photo idempotency, cache TTLs and reconciler headroom are guarded', () => {
   const reportSrc = fs.readFileSync(path.resolve(__dirname, '../src/reporting/daily_report.ts'), 'utf8');
   assert.match(reportSrc, /retryCount: 5/);
-  assert.match(reportSrc, /scheduledReportDate\(event\.scheduleTime\)/);
+  assert.match(reportSrc, /previousPhtDateLabel\(scheduledReportDate\(event\.scheduleTime\)\)/);
   assert.match(reportSrc, /function scheduledReportDate\([\s\S]*phtDateLabel\(parsed\)/);
 
   const notifSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
