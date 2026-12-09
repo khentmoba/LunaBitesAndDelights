@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { applyOrderFees, assertOrderTotalWithinCeiling, MAX_ORDER_TOTAL } = require('../lib/orders/fees');
-const { expectedPersistedOrderTotal, persistCheckoutSession, validateAndPriceItems } = require('../lib/payments/create_checkout');
+const { assertClientAmountMatchesServer, expectedPersistedOrderTotal, persistCheckoutSession, validateAndPriceItems } = require('../lib/payments/create_checkout');
 const {
   expectedPaidAmountPhp,
   markOrderPaidOnce,
@@ -488,6 +488,57 @@ test('runDailySalesReport aggregates before claiming, so an aggregate failure wr
   );
   assert.equal(transactions, 0);
   assert.equal(guardWrites, 0);
+});
+
+test('B-01: createCheckoutSession amount guard rejects a stale client amount before any session exists', () => {
+  const requestFor = (amount) => ({ data: { amount, orderId: 'LU-1', orderDocId: 'ord_1' } });
+  assert.doesNotThrow(() => assertClientAmountMatchesServer(requestFor(120), 120));
+  assert.throws(
+    () => assertClientAmountMatchesServer(requestFor(99), 120),
+    (err) => err && err.code === 'failed-precondition' && /Menu prices changed/.test(err.message),
+  );
+  assert.throws(
+    () => assertClientAmountMatchesServer(requestFor(150), 120),
+    (err) => err && err.code === 'failed-precondition',
+  );
+});
+
+test('R-06: window-scoped refunds never decrement a rolled-over window', async () => {
+  const { releaseWindowSlot, releaseWindowSlotIfCurrent } = require('../lib/util/security');
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const writes = [];
+  let stored = null;
+  try {
+    firestoreMod.getFirestore = () => ({
+      collection: () => ({
+        doc: () => ({
+          async get() { return stored ? { exists: true, data: () => ({ ...stored }) } : { exists: false, data: () => undefined }; },
+        }),
+      }),
+      async runTransaction(fn) {
+        return fn({
+          get: async (ref) => ({ exists: !!stored, data: () => stored ? { ...stored } : undefined }),
+          set: (_ref, patch) => { writes.push(patch); stored = { ...stored, ...patch }; },
+          delete: () => { writes.push({ __deleted: true }); stored = null; },
+        });
+      },
+    });
+    const staleWindow = Date.now() - 20 * 60 * 1000;
+    stored = { count: 3, windowStart: staleWindow };
+    await releaseWindowSlot('k', 5 * 60 * 1000);
+    assert.equal(writes.length, 0, 'placeOrder refund must skip a rolled-over window');
+    stored = { count: 3, windowStart: Date.now() };
+    await releaseWindowSlot('k', 5 * 60 * 1000);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].count, 2, 'live-window refund decrements by one');
+    writes.length = 0;
+    stored = { count: 8, windowStart: Date.now() };
+    await releaseWindowSlotIfCurrent('k', 15 * 60 * 1000);
+    assert.equal(writes.length, 0, 'lockout counts above the refund ceiling stay held');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
 });
 
 test('sendOrderNotification requires a staff session (no public doc-id + number proof)', async () => {

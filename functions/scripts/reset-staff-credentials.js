@@ -88,6 +88,11 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
   const staffRef = db.collection('staff_accounts').doc(username);
   if (newPinFp && typeof db.runTransaction === 'function') {
     const newIndexRef = db.collection(PIN_INDEX_COLLECTION).doc(newPinFp);
+    // findPinOwner already verified no other account holds this PIN, so the
+    // transaction only re-checks index ownership and the owner's stored
+    // pinFingerprint (no scrypt inside the transaction). A matching
+    // fingerprint means the owner still holds this PIN: refuse. A mismatched
+    // or missing fingerprint is a stale index entry to repair.
     await db.runTransaction(async (tx) => {
       const [existingSnap, existingIndexSnap] = await Promise.all([
         tx.get(staffRef),
@@ -99,11 +104,8 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
           const ownerSnap = await tx.get(db.collection('staff_accounts').doc(ownerId));
           if (ownerSnap.exists) {
             const ownerData = ownerSnap.data() || {};
-            if (
-              typeof ownerData.pinHash === 'string' &&
-              ownerData.pinHash.length > 0 &&
-              (await verifyPasswordAsync(pin, ownerData.pinHash)) !== 'bad'
-            ) {
+            const ownerFp = typeof ownerData.pinFingerprint === 'string' ? ownerData.pinFingerprint : '';
+            if (ownerFp === newPinFp) {
               throw new Error(`PIN is already used by staff account "${ownerId}"; choose a different PIN`);
             }
           }

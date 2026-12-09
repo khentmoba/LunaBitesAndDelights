@@ -262,10 +262,9 @@ export async function submitCheckoutOrder(
 
   if (order.paymentMethod === 'GCash' && !posSale) {
     // Online payment covers food only. The server re-prices the persisted
-    // items and creates the PayMongo session for that food total itself; the
-    // client amount sent alongside is advisory, so a stale cart snapshot can
-    // no longer dead-end checkout if a price moved after the order was
-    // placed. The receipt total stays fee-inclusive.
+    // items and rejects a checkout whose client amount differs, so the food
+    // total snapshotted here is exactly what the GCash screen shows and what
+    // PayMongo charges. The receipt total stays fee-inclusive.
     const foodTotal = receiptItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
     const pending: PendingPayment = {
       orderDocId: docId,

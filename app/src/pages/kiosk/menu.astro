@@ -63,9 +63,9 @@ function groups(items: MenuItem[]) {
 
     <p class="config-warn" data-config-warn hidden role="status">Live prices unavailable — prices below may be outdated. Please refresh before ordering.</p>
 
-    <div class="chips" role="tablist" aria-label="Menu sections">
+    <div class="chips" role="group" aria-label="Menu sections">
       {menuSections.map((s) => (
-        <button type="button" class="chip" role="tab" data-section={s.id} aria-selected={s.id === DEFAULT_CATEGORY ? 'true' : 'false'}>
+        <button type="button" class="chip" data-section={s.id} aria-pressed={s.id === DEFAULT_CATEGORY ? 'true' : 'false'}>
           <span class="icon chip__check" aria-hidden="true">{glyph('check')}</span>
           <span>{s.title}</span>
         </button>
@@ -184,8 +184,8 @@ function groups(items: MenuItem[]) {
 .chip { position: relative; }
 .chip::after { content: ""; position: absolute; inset: -7px 0; }
 .chip__check { display: none; font-size: 18px; }
-.chip[aria-selected="true"] { background: var(--plate); border-color: var(--plate); color: var(--on-plate); padding-left: 12px; }
-.chip[aria-selected="true"] .chip__check { display: inline-block; }
+.chip[aria-pressed="true"] { background: var(--plate); border-color: var(--plate); color: var(--on-plate); padding-left: 12px; }
+.chip[aria-pressed="true"] .chip__check { display: inline-block; }
 
 /* Product grid */
 .scroll { flex: 1; overflow-y: auto; container-type: inline-size; --gutter: 16px; --cols: 2; padding-bottom: env(safe-area-inset-bottom); }
@@ -311,6 +311,7 @@ import {
   customItemToMenuItem,
   effectiveMenuItem,
   fetchMenuConfig,
+  fetchPublicMenuConfig,
   type MenuConfigData,
 } from '../../kiosk/menu-overrides';
 
@@ -407,10 +408,28 @@ function applyOverridesToMenu(config: MenuConfigData) {
 // permanent: the next tap/pick retries the fetch (liveConfigOrRetry) so a
 // transient failure recovers in place instead of requiring a reload.
 function fetchLiveConfig(): Promise<MenuConfigData | null> {
-  return fetchMenuConfig(fetch, undefined, { throwOnError: true }).then((config) => {
+  // Slim public doc first (no base64 photos): prices and stock paint fast.
+  // Custom-item photos still come from the full doc, fetched lazily below.
+  // A missing slim doc during rollout resolves via the full-doc fallback in
+  // fetchPublicMenuConfig; only a genuine fetch failure paints the warn banner.
+  return fetchPublicMenuConfig(fetch, { throwOnError: true }).then(async (config) => {
     $<HTMLElement>('[data-config-warn]').hidden = true;
     if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
       applyOverridesToMenu(config);
+    }
+    if (Object.values(config.customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
+      try {
+        const full = await fetchMenuConfig(fetch, undefined, { throwOnError: true });
+        const withPhotos: MenuConfigData = { items: config.items, customItems: {} };
+        for (const [id, slim] of Object.entries(config.customItems)) {
+          const photo = full.customItems[id]?.imageDataUrl;
+          withPhotos.customItems[id] = photo ? { ...slim, imageDataUrl: photo } : slim;
+        }
+        applyOverridesToMenu(withPhotos);
+        return withPhotos;
+      } catch {
+        // Photo bytes are best-effort: prices/stock already painted from slim.
+      }
     }
     return config;
   }).catch(() => {
@@ -436,7 +455,7 @@ function showSection(id: string) {
   kioskSession.setCategory(id);
   for (const p of $$<HTMLElement>('[data-panel]')) p.hidden = p.dataset.panel !== id;
   for (const t of $$<HTMLElement>('.tile')) t.setAttribute('aria-current', String(t.dataset.section === id));
-  for (const c of $$<HTMLElement>('.chip')) c.setAttribute('aria-selected', String(c.dataset.section === id));
+  for (const c of $$<HTMLElement>('.chip')) c.setAttribute('aria-pressed', String(c.dataset.section === id));
   $<HTMLElement>('[data-scroll]').scrollTop = 0;
 }
 

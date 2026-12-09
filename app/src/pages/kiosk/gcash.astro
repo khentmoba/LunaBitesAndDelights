@@ -189,6 +189,15 @@ async function start(p: PendingPayment) {
     // Browsers block window.open() after an async gap (no user activation), so
     // the visible OPEN PAYMENT PAGE button is the only reliable way to open it.
   } catch (e) {
+    // A price moved between placement and checkout: the server refused the
+    // session. Send the shopper back to checkout to review the refreshed
+    // total instead of retrying the same stale snapshot forever.
+    const code = (e as { code?: unknown })?.code;
+    if (typeof code === 'string' && code.includes('failed-precondition')) {
+      save(PENDING, null);
+      location.replace('/kiosk/checkout/');
+      return;
+    }
     $('[data-error-text]').textContent = e instanceof Error ? e.message : String(e);
     show('error');
   } finally {

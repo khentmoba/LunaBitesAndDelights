@@ -123,9 +123,16 @@ export async function fetchMenuConfig(
     try {
       const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default', signal: controller.signal });
       if (res.status === 404) {
-        const empty: MenuConfigData = { items: {}, customItems: {} };
-        if (canCache()) menuConfigCache = { endpoint, data: empty, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
-        return empty;
+        // Missing doc is not verified-empty: do not cache it, so callers can
+        // tell "not written yet" (rollout window) from a real empty menu.
+        // Encode the status on the resolved value's shape via a sentinel
+        // property instead of throwing, so probe callers never raise.
+        if (opts.throwOnError) {
+          const missing = { items: {}, customItems: {} } as MenuConfigData & { __missingDoc?: boolean };
+          missing.__missingDoc = true;
+          return missing;
+        }
+        return { items: {}, customItems: {} };
       }
       if (!res.ok) {
         if (opts.throwOnError) {
@@ -149,6 +156,11 @@ export async function fetchMenuConfig(
   })();
   if (useCache) {
     menuConfigInFlight = { endpoint, promise };
+    // Attach a noop catch alongside the caller's await so a shared in-flight
+    // rejection that every caller handles never also surfaces as an unhandled
+    // rejection (CDP "exceptionThrown" in E2E). The promise itself still
+    // rejects for each awaiter.
+    void promise.catch(() => {});
     void promise.finally(() => {
       if (menuConfigInFlight?.promise === promise) menuConfigInFlight = null;
     });
@@ -161,23 +173,28 @@ export async function fetchMenuConfig(
  * (no base64 photos). Cart sync and checkout refresh never render photos,
  * so they should not download up to ~900 KB of custom-item images.
  *
- * An empty result may be a verified-empty public doc OR a missing one
- * (404 is cached as empty, e.g. before the first post-deploy menu mutation
- * writes the slim doc while the full doc already holds overrides). Only in
- * the empty case do we fall back to the full endpoint; once custom items
- * exist the slim doc is non-empty and the large payload is avoided. When
- * no custom items exist at all, the full doc carries no photos either, so
- * the fallback stays cheap.
+ * A missing slim doc (404, e.g. before the first post-deploy menu mutation
+ * writes it while the full doc already holds overrides) falls back to the
+ * full endpoint; `fetchMenuConfig` with `throwOnError` distinguishes it from
+ * a verified-empty doc. A verified-empty slim doc is trusted without the
+ * fallback so a genuinely empty menu does not double-read every load.
  */
 export async function fetchPublicMenuConfig(
   fetchImpl: typeof fetch = fetch,
   opts: FetchMenuConfigOptions = {},
 ): Promise<MenuConfigData> {
-  const config = await fetchMenuConfig(fetchImpl, menuPublicEndpoint(), opts);
-  if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
-    return config;
+  // Missing-doc 404 is the only fallback trigger; a verified-empty slim doc
+  // (200 with no entries) is trusted as-is on every load mode. The probe is a
+  // throwOnError fetch that resolves with a __missingDoc sentinel instead of
+  // throwing, so the rollout fallback never raises in the page.
+  const slimEndpoint = menuPublicEndpoint();
+  const probed = await fetchMenuConfig(fetchImpl, slimEndpoint, { ...opts, throwOnError: true }) as MenuConfigData & { __missingDoc?: boolean };
+  if (probed.__missingDoc) {
+    const full = await fetchMenuConfig(fetchImpl, menuOverridesEndpoint(), opts);
+    const { __missingDoc: _drop, ...rest } = full as MenuConfigData & { __missingDoc?: boolean };
+    return rest;
   }
-  return fetchMenuConfig(fetchImpl, menuOverridesEndpoint(), opts);
+  return probed;
 }
 
 /** Slim custom-item shape returned by staff menu mutations: no `imageDataUrl`, plus a `hasImage` flag. */

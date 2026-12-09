@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 import { MAX_FEES_TOTAL, normalizeFeeList } from '../../app/src/kiosk/fees.ts';
-import { fetchMenuConfig, menuOverridesEndpoint, menuPublicEndpoint, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
+import { fetchMenuConfig, fetchPublicMenuConfig, menuOverridesEndpoint, menuPublicEndpoint, syncCartWithOverrides } from '../../app/src/kiosk/menu-overrides.ts';
 import { createSerialQueue } from '../../app/src/staff/menu-manager.ts';
 import { DASHBOARD_SHEET_LIMIT, orderSheetCountLabel } from '../../app/src/staff/dashboard.ts';
 import { reportViewState } from '../../app/src/staff/reports.ts';
-import { kdsCardCacheKey, pruneKdsCardCache, renderKdsCardCached } from '../../app/src/staff/kds-view.ts';
+import { kdsCardCacheKey, pruneKdsCardCache, renderKdsCard, renderKdsCardCached } from '../../app/src/staff/kds-view.ts';
 
 test('A5: normalizeFeeList enforces the total fees cap even when individual lines are legal', () => {
   const raw = [
@@ -35,10 +35,15 @@ test('A3: fetchMenuConfig throws on server/network error when throwOnError is tr
   );
 
   const notFoundFetch = async () => new Response('Not found', { status: 404 });
-  const empty = await fetchMenuConfig(notFoundFetch, 'https://example.test/menuOverrides', {
+  // Missing doc (404) resolves with a __missingDoc sentinel under throwOnError
+  // (never throws), so fetchPublicMenuConfig can fall back to the full doc
+  // during rollout without raising in the page.
+  const missing = await fetchMenuConfig(notFoundFetch, 'https://example.test/menuOverrides', {
     throwOnError: true,
     bypassCache: true,
   });
+  assert.equal(missing.__missingDoc, true);
+  const empty = await fetchMenuConfig(notFoundFetch, 'https://example.test/menuOverrides', { bypassCache: true });
   assert.deepEqual(empty, { items: {}, customItems: {} });
 });
 
@@ -129,7 +134,8 @@ test('map re-confirm keeps pending idempotency state unless the pin actually mov
 
 test('kiosk menu and cart surface a failed live-menu refresh instead of silently trusting base prices', () => {
   const menuSrc = readSrc('../../app/src/pages/kiosk/menu.astro');
-  assert.match(menuSrc, /fetchMenuConfig\(fetch, undefined, \{ throwOnError: true \}\)/);
+  assert.match(menuSrc, /fetchPublicMenuConfig\(fetch, \{ throwOnError: true \}\)/, 'menu paints from the slim public doc first');
+  assert.match(menuSrc, /fetchMenuConfig\(fetch, undefined, \{ throwOnError: true \}\)/, 'custom-item photos still load lazily from the full doc');
   assert.match(menuSrc, /data-config-warn/);
   assert.match(menuSrc, /Live prices unavailable/);
   // Cart sync reads the slim public projection instead of the full doc.
@@ -137,6 +143,20 @@ test('kiosk menu and cart surface a failed live-menu refresh instead of silently
   assert.match(cartSrc, /fetchPublicMenuConfig\(fetch, \{ throwOnError: true \}\)/);
   assert.match(cartSrc, /data-config-warn/);
   assert.match(cartSrc, /Live prices unavailable/);
+});
+
+test('KDS card renders a POS placeholder phone (N/A) as plain text, not a tel: link', () => {
+  const ctx = { now: Date.parse('2026-12-08T10:05:00Z'), checked: new Set(), updating: new Set(), authHalted: false };
+  const base = {
+    id: 'ord_phone1', orderNumber: 'LU-9', customerName: 'Counter', type: 'Walk-In',
+    status: 'Pending', timestamp: '2026-12-08T10:00:00Z', total: 100,
+    items: [{ name: 'Wrap', quantity: 1, price: 100 }],
+  };
+  const placeholder = renderKdsCard({ ...base, customerPhone: 'N/A' }, ctx);
+  assert.doesNotMatch(placeholder, /href="tel:/, 'N/A has no digits to dial');
+  assert.match(placeholder, /N\/A/, 'the placeholder still shows as text');
+  const dialable = renderKdsCard({ ...base, customerPhone: '0917 123 4567' }, ctx);
+  assert.match(dialable, /href="tel:0917 123 4567"/, 'a real number still links');
 });
 
 test('GCash checkout sessions offer GCash only (no PayMaya recorded as GCash)', () => {
@@ -193,6 +213,27 @@ test('kds card cache key tracks signature, minute bucket, checked, and busy stat
   assert.equal(renderKdsCardCached(base, ctx, cache), html, 'unchanged order reuses its rendered card');
   pruneKdsCardCache(cache, []);
   assert.equal(cache.size, 0, 'entries for orders off the board are pruned');
+});
+
+test('fetchPublicMenuConfig falls back to the full doc only when the slim doc is missing (404)', async () => {
+  const calls = [];
+  const missingSlim = async (url) => {
+    calls.push(String(url));
+    return new Response('Not found', { status: 404 });
+  };
+  const empty = await fetchPublicMenuConfig(missingSlim);
+  assert.deepEqual(empty, { items: {}, customItems: {} });
+  assert.ok(calls.some((u) => u.includes('menuPublic')), 'slim endpoint is tried first');
+  assert.ok(calls.some((u) => u.includes('menuOverrides')), 'missing slim doc falls back to the full doc (rollout window)');
+
+  calls.length = 0;
+  const verifiedEmptySlim = async (url) => {
+    calls.push(String(url));
+    return new Response(JSON.stringify({ fields: { items: { mapValue: { fields: {} } }, customItems: { mapValue: { fields: {} } } } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const verified = await fetchPublicMenuConfig(verifiedEmptySlim);
+  assert.deepEqual(verified, { items: {}, customItems: {} });
+  assert.ok(!calls.some((u) => u.includes('menuOverrides')), 'verified-empty slim doc is trusted without a double read');
 });
 
 test('kiosk service worker does not count fonts/images against the navigation budget', async () => {

@@ -625,8 +625,8 @@ test('createKdsFeed keeps polling while truncated so preserved orders reconcile'
   await feed.sync();
   assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['old']);
 
-  // Truncated live snapshot (200-doc cap): the polled old ticket is preserved.
-  onEvent({ orders: [newer], fromCache: false, docCount: 200, hasDocChanges: true });
+  // Truncated live snapshot (201st sentinel doc): the polled old ticket is preserved.
+  onEvent({ orders: [newer], fromCache: false, docCount: 201, hasDocChanges: true });
   assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['new', 'old']);
   const callsBeforePoll = syncCalls;
 
@@ -642,6 +642,39 @@ test('createKdsFeed keeps polling while truncated so preserved orders reconcile'
   // The poll's own scan was complete (truncated: false), but the live window
   // is still truncated, so the snapshot must keep reporting truncated.
   assert.equal(feed.getSnapshot().truncated, true);
+  feed.dispose();
+});
+
+test('createKdsFeed does not flag exactly-limit live boards as truncated', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  const newer = { id: 'new', orderNumber: '200', status: 'Pending', timestamp: '2026-12-08T00:00:00Z' };
+  let syncCalls = 0;
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => {
+        syncCalls++;
+        return { success: true, orders: [newer], truncated: false, scanned: 1 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+  await feed.open();
+  // Exactly 200 docs fill the board without truncation (sentinel is the 201st).
+  onEvent({ orders: [newer], fromCache: false, docCount: 200, hasDocChanges: true });
+  assert.equal(feed.getSnapshot().truncated, false, 'a full-but-complete board must not show the partial banner');
+  const callsBefore = syncCalls;
+  clock.advance(20_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(syncCalls, callsBefore, 'a complete live window needs no fallback poll');
   feed.dispose();
 });
 

@@ -214,7 +214,8 @@ export const placeOrder = onCall(async (request) => {
   const refundRateSlot = async (): Promise<void> => {
     if (!rateCharged) return;
     rateCharged = false;
-    await releaseWindowSlot(rateLimitKey).catch(() => {});
+    // Window-scoped: a retry deduped in a later window refunds nothing.
+    await releaseWindowSlot(rateLimitKey, PLACE_ORDER_RATE_WINDOW_MS).catch(() => {});
   };
 
   const type = cleanStr(d.type, 16, 'type');

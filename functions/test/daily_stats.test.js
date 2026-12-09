@@ -279,6 +279,30 @@ test('salesAnalyticsFromDay matches scanning today orders', () => {
   assert.deepStrictEqual(fromDay.topItems.map((t) => t.count), expected.topItems.map((t) => t.count));
 });
 
+test('isDailyStatsBackfilled caches false briefly (30s) instead of re-reading every call', async () => {
+  const { isDailyStatsBackfilled, resetBackfillCache, BACKFILL_NEGATIVE_CACHE_TTL_MS } = require('../lib/reporting/daily_stats');
+  resetBackfillCache();
+  let reads = 0;
+  const fakeDb = {
+    doc() {
+      return {
+        async get() {
+          reads += 1;
+          return { exists: false, get: () => undefined };
+        },
+      };
+    },
+  };
+  const t0 = 50_000;
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, t0), false);
+  assert.strictEqual(reads, 1);
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, t0 + 10_000), false);
+  assert.strictEqual(reads, 1, 'false is served from the negative cache within its TTL');
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, t0 + BACKFILL_NEGATIVE_CACHE_TTL_MS + 1), false);
+  assert.strictEqual(reads, 2, 'false re-reads after the negative TTL expires');
+  resetBackfillCache();
+});
+
 test('isDailyStatsBackfilled caches true after first observation and does not cache false', async () => {
   const { isDailyStatsBackfilled, resetBackfillCache } = require('../lib/reporting/daily_stats');
   resetBackfillCache();
@@ -300,20 +324,23 @@ test('isDailyStatsBackfilled caches true after first observation and does not ca
     },
   };
 
-  assert.strictEqual(await isDailyStatsBackfilled(fakeDb), false);
+  const { BACKFILL_NEGATIVE_CACHE_TTL_MS } = require('../lib/reporting/daily_stats');
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, 0), false);
   assert.strictEqual(reads, 1);
-  assert.strictEqual(await isDailyStatsBackfilled(fakeDb), false);
+  // Second read happens at 30001, which re-arms the negative cache to 60001.
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, BACKFILL_NEGATIVE_CACHE_TTL_MS + 1), false);
   assert.strictEqual(reads, 2, 'false must not be permanently cached');
 
   backfilledAt = '2026-11-21T00:00:00.000Z';
-  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, 10_000), true);
+  const tTrue = BACKFILL_NEGATIVE_CACHE_TTL_MS + 1 + BACKFILL_NEGATIVE_CACHE_TTL_MS + 1;
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, tTrue), true);
   assert.strictEqual(reads, 3);
-  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, 10_000 + 60_000), true);
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, tTrue + 60_000), true);
   assert.strictEqual(reads, 3, 'true must be served from module cache within TTL');
 
   const { BACKFILL_CACHE_TTL_MS } = require('../lib/reporting/daily_stats');
   backfilledAt = null;
-  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, 10_000 + BACKFILL_CACHE_TTL_MS + 1), false);
+  assert.strictEqual(await isDailyStatsBackfilled(fakeDb, tTrue + BACKFILL_CACHE_TTL_MS + 1), false);
   assert.strictEqual(reads, 4, 'cache must expire after BACKFILL_CACHE_TTL_MS and observe reset');
 
   resetBackfillCache();

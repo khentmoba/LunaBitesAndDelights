@@ -180,6 +180,22 @@ export function assertImageFileWithinLimits(file: { type: string; size: number }
 /** Center-crops and compresses an uploaded image file to a square WebP/JPEG data URL under 42 KB. */
 async function compressItemImage(file: File): Promise<string> {
   assertImageFileWithinLimits(file);
+  // Reject oversized rasters from header metadata before any full decode on
+  // a low-end tablet: createImageBitmap reads dimensions without rasterizing.
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const probe = await createImageBitmap(file);
+      const pixels = probe.width * probe.height;
+      probe.close();
+      if (!probe.width || !probe.height) throw new Error('Image dimensions could not be read.');
+      if (pixels > MAX_IMAGE_PIXELS) {
+        throw new Error('That photo is too large. Please choose a smaller photo.');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'That photo is too large. Please choose a smaller photo.') throw err;
+      // fall through to the <img> decode path
+    }
+  }
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {

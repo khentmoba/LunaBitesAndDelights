@@ -183,19 +183,55 @@ export async function clearWindowBudget(key: string): Promise<void> {
   await getFirestore().collection('rate_limits').doc(hashToken(key)).delete().catch(() => {});
 }
 
+/** Fixed-window budget keys keyed above this count are lockouts, not refunds. */
+const WINDOW_REFUND_MAX_COUNT = 5;
+
 /**
  * Returns one reserved failure slot after the guarded action succeeded. A
  * successful login must not erase failures recorded for other attempts, or an
  * attacker holding one valid PIN could reset the shared brute-force budget.
+ * Only the live window is refundable: a slot charged in a window that has
+ * since rolled over must not decrement the fresh window's counter (R-06).
  */
-export async function releaseWindowSlot(key: string): Promise<void> {
+export async function releaseWindowSlot(key: string, windowMs?: number): Promise<void> {
   const db = getFirestore();
   const ref = db.collection('rate_limits').doc(hashToken(key));
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return;
     const d = snap.data()!;
+    if (windowMs !== undefined) {
+      const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
+      if (Date.now() - windowStart >= windowMs) return;
+    }
     const count = typeof d.count === 'number' ? d.count : 0;
+    if (count <= 1) {
+      tx.delete(ref);
+      return;
+    }
+    tx.set(ref, { count: count - 1 }, { merge: true });
+  });
+}
+
+/**
+ * Refunds a reserved failure slot only when the charged window is still the
+ * live one. Used on global failure budgets (PIN login, account lockout, PIN
+ * update): a success landing minutes later, after the fixed window rolled
+ * over, must not erode the fresh window's budget or delete its counter doc.
+ * Counts above {@link WINDOW_REFUND_MAX_COUNT} are lockouts whose slots stay
+ * held until the window expires, mirroring the per-IP lockout at 5 fails.
+ */
+export async function releaseWindowSlotIfCurrent(key: string, windowMs: number): Promise<void> {
+  const db = getFirestore();
+  const ref = db.collection('rate_limits').doc(hashToken(key));
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return;
+    const d = snap.data()!;
+    const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
+    if (Date.now() - windowStart >= windowMs) return;
+    const count = typeof d.count === 'number' ? d.count : 0;
+    if (count > WINDOW_REFUND_MAX_COUNT) return;
     if (count <= 1) {
       tx.delete(ref);
       return;

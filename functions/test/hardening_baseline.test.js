@@ -1049,11 +1049,13 @@ test('isDailyStatsBackfilled enforces bounded TTL on module-level cache', async 
     assert.equal(await isDailyStatsBackfilled(fakeDb, t0), false);
     assert.equal(reads, 1);
     hasBackfilledAt = true;
-    assert.equal(await isDailyStatsBackfilled(fakeDb, t0 + 10_000), true);
+    // Negative cache (30s) delays observing the first backfill, same bound as
+    // daily_stats.test.js; pass times after the negative TTL here.
+    assert.equal(await isDailyStatsBackfilled(fakeDb, t0 + 10_000 + 30_000 + 1), true);
     assert.equal(reads, 2);
-    assert.equal(await isDailyStatsBackfilled(fakeDb, t0 + 60_000), true);
+    assert.equal(await isDailyStatsBackfilled(fakeDb, t0 + 10_000 + 30_000 + 1 + 60_000), true);
     assert.equal(reads, 2);
-    assert.equal(await isDailyStatsBackfilled(fakeDb, t0 + 10_000 + 5 * 60 * 1000 + 1), true);
+    assert.equal(await isDailyStatsBackfilled(fakeDb, t0 + 10_000 + 30_000 + 1 + 5 * 60 * 1000 + 1), true);
     assert.equal(reads, 3);
   } finally {
     resetBackfillCache();

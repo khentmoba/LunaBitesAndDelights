@@ -7,6 +7,7 @@ export const BACKFILL_CACHE_TTL_MS = 5 * 60 * 1000;
 export const FALLBACK_PAGE_SIZE = 1000;
 export const MAX_FALLBACK_PAGES = 20;
 let backfilledCachedUntil = 0;
+let notBackfilledCachedUntil = 0;
 
 /**
  * Bounded cursor-paginated scan of one day's orders, used only by the legacy
@@ -35,27 +36,35 @@ export async function scanOrdersForDate(
   );
 }
 
+export const BACKFILL_NEGATIVE_CACHE_TTL_MS = 30_000;
+
 /**
- * Caches `stats_meta/dailyStats.backfilledAt` once true for a bounded TTL
- * to skip redundant reads on warm instances while still observing resets.
+ * Caches `stats_meta/dailyStats.backfilledAt` for a bounded TTL (5m once true,
+ * 30s once false) to skip redundant reads on warm instances while still
+ * observing resets and the first backfill. Caching the false result avoids a
+ * metadata read on every analytics/KDS call before backfill has run.
  */
 export async function isDailyStatsBackfilled(
   db: Pick<Firestore, 'doc'>,
   nowMs = Date.now(),
 ): Promise<boolean> {
   if (nowMs < backfilledCachedUntil) return true;
+  if (nowMs < notBackfilledCachedUntil) return false;
   const snap = await db.doc(STATS_META_DOC).get();
   if (snap.exists && snap.get('backfilledAt')) {
     backfilledCachedUntil = nowMs + BACKFILL_CACHE_TTL_MS;
+    notBackfilledCachedUntil = 0;
     return true;
   }
   backfilledCachedUntil = 0;
+  notBackfilledCachedUntil = nowMs + BACKFILL_NEGATIVE_CACHE_TTL_MS;
   return false;
 }
 
 /** Resets the in-memory backfill cache (used by tests). */
 export function resetBackfillCache(): void {
   backfilledCachedUntil = 0;
+  notBackfilledCachedUntil = 0;
 }
 
 /**

@@ -9,6 +9,7 @@ import { staffCall } from './call.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
 import {
   KDS_LIMIT,
+  KDS_QUERY_LIMIT,
   KDS_LOOKBACK_MS,
   dispatchNote,
   elapsedColor,
@@ -132,7 +133,7 @@ ${staffNav('kds', getStaff())}
         fs.collection(db, 'kds_orders'),
         fs.where('ts', '>=', fs.Timestamp.fromMillis(Date.now() - KDS_LOOKBACK_MS)),
         fs.orderBy('ts', 'desc'),
-        fs.limit(KDS_LIMIT),
+        fs.limit(KDS_QUERY_LIMIT),
       );
       const toDate = (ts: unknown) => (ts instanceof fs.Timestamp ? ts.toDate() : null);
       return fs.onSnapshot(
@@ -143,7 +144,8 @@ ${staffNav('kds', getStaff())}
             ? firestoreSnap.docChanges().length > 0
             : undefined;
           onEvent({
-            orders: firestoreSnap.docs.map((d) => kdsOrderFromDoc(d.id, d.data(), toDate)),
+            // The 201st doc is a truncation sentinel only: count it, never render it.
+            orders: firestoreSnap.docs.slice(0, KDS_LIMIT).map((d) => kdsOrderFromDoc(d.id, d.data(), toDate)),
             fromCache: firestoreSnap.metadata.fromCache,
             docCount: firestoreSnap.docs.length,
             ...(hasDocChanges !== undefined ? { hasDocChanges } : {}),

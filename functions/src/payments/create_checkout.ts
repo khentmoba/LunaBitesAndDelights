@@ -1,4 +1,4 @@
-import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
@@ -474,13 +474,30 @@ export async function persistCheckoutSession(
   });
 }
 
+/** The amount the GCash screen must show: the server-priced food total. */
+export function assertClientAmountMatchesServer(request: CallableRequest, itemsTotal: number): void {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  const amount = cleanInt(d.amount, 1000000, 'amount');
+  if (amount !== itemsTotal) {
+    logger.warn('createCheckoutSession: client amount differs from server-priced total; rejecting', {
+      orderId: typeof d.orderId === 'string' ? d.orderId : '',
+      orderDocId: typeof d.orderDocId === 'string' ? d.orderDocId : '',
+      clientAmount: amount,
+      serverItemsTotal: itemsTotal,
+    });
+    throw new HttpsError('failed-precondition', 'Menu prices changed. Please review your order total and try again.');
+  }
+}
+
 export const createCheckoutSession = onCall(
   { secrets: [paymongoSecret] }, // #1
   async (request) => {
     const d = request.data || {};
     const orderDocId = cleanStr(d.orderDocId, 64, 'orderDocId');
     const orderId = cleanStr(d.orderId, 64, 'orderId');
-    const amount = cleanInt(d.amount, 1000000, 'amount');
+    // The client amount is validated against the server total below by
+    // assertClientAmountMatchesServer; that re-check is authoritative.
+    cleanInt(d.amount, 1000000, 'amount');
     const customerName = optStr(d.customerName, 100);
     const customerPhone = optStr(d.customerPhone, 32);
 
@@ -530,19 +547,11 @@ export const createCheckoutSession = onCall(
     }));
 
     // The rider confirms delivery separately; online payment covers food only.
-    // The session is built from the server-priced line items above (and the
-    // persisted total is validated against them), so the client-supplied
-    // amount is advisory only: rejecting on a mismatch would dead-end a
-    // stale-cart handoff whose retry repeats the same snapshot forever,
-    // with no pricing benefit. Log the drift for observability instead.
-    if (amount !== itemsTotal) {
-      logger.warn('createCheckoutSession: client amount differs from server-priced total; proceeding with server total', {
-        orderId,
-        orderDocId,
-        clientAmount: amount,
-        serverItemsTotal: itemsTotal,
-      });
-    }
+    // The GCash screen shows the amount snapshotted at placement, so a
+    // mismatch here means the menu moved under the order: reject before any
+    // PayMongo session exists and let the client refresh the cart and review
+    // the new total instead of authorizing a different charge than displayed.
+    assertClientAmountMatchesServer(request, itemsTotal);
 
     const auth = paymongoAuthHeader(true);
     let supersededSessionId: string | undefined;

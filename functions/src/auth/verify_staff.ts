@@ -4,8 +4,8 @@ import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import {
-  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts, releaseWindowSlot,
-  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit,
+  cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts,
+  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlotIfCurrent,
   hashPasswordAsync, verifyPasswordAsync, requireStaff,
 } from '../util/security';
 
@@ -327,7 +327,7 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     clearLoginAttempts(pinRateKey),
     // Best-effort: credentials are already verified, so a transient counter
     // failure must not reject the login (the slot simply stays reserved).
-    releaseWindowSlot(GLOBAL_PIN_FAIL_KEY).catch(() => {}),
+    releaseWindowSlotIfCurrent(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch(() => {}),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
       : Promise.resolve(),
@@ -390,7 +390,7 @@ async function verifyPasswordLogin(
     logger.error('Staff account missing passwordHash');
     // The account cannot authenticate, so refund only this attempt's slot
     // rather than erasing failures recorded for earlier guesses.
-    await releaseWindowSlot(userFailKey).catch(() => {});
+    await releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {});
     throw new HttpsError('internal', 'Server misconfigured');
   }
 
@@ -407,7 +407,7 @@ async function verifyPasswordLogin(
 
   const [, , , { role, customToken }] = await Promise.all([
     clearLoginAttempts(rateKey),
-    releaseWindowSlot(userFailKey).catch(() => {}),
+    releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {}),
     staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
     createStaffToken(username, data.role),
   ]);
@@ -483,6 +483,12 @@ export const updateStaffPin = onCall(
   const newPinFp = pinIndexDocId(newPin, staffPinPepperFromEnv());
   const newIndexRef = db.collection(PIN_INDEX_COLLECTION).doc(newPinFp);
 
+  // The pre-transaction scan above already verified no other account holds
+  // this PIN, so the transaction only re-checks index ownership and the
+  // owner's stored pinFingerprint (no scrypt inside the transaction: it holds
+  // the read-set while CPU-heavy hashing runs, and contention retries re-run
+  // it). A matching fingerprint means the owner still holds this PIN: refuse.
+  // A mismatched or missing fingerprint is a stale index entry to repair.
   try {
     await db.runTransaction(async (tx) => {
       const [freshStaffSnap, existingIndexSnap] = await Promise.all([
@@ -496,15 +502,10 @@ export const updateStaffPin = onCall(
         const ownerId = existingIndexSnap.data()?.staffDocId;
         if (typeof ownerId === 'string' && ownerId) {
           const ownerSnap = await tx.get(db.collection('staff_accounts').doc(ownerId));
-          if (ownerSnap.exists) {
-            const ownerData = ownerSnap.data()!;
-            const ownerStillUsesPin =
-              typeof ownerData.pinHash === 'string' &&
-              ownerData.pinHash.length > 0 &&
-              (await verifyPasswordAsync(newPin, ownerData.pinHash)) !== 'bad';
-            if (ownerStillUsesPin) {
-              throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
-            }
+          const ownerData = ownerSnap.exists ? ownerSnap.data()! : undefined;
+          const ownerFp = ownerData && typeof ownerData.pinFingerprint === 'string' ? ownerData.pinFingerprint : '';
+          if (ownerData && ownerFp === newPinFp) {
+            throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
           }
         }
       }

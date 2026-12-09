@@ -211,9 +211,12 @@ export const onOrderWritten = onDocumentWritten(
                 if (res.inFlight) {
                   throw new Error(`Telegram notification for ${orderId} is still in-flight; retrying until settled`);
                 }
+                if ((res as { permanentFailure?: boolean }).permanentFailure) {
+                  logger.error(`Permanent Telegram order alert failure for ${orderId}; sentinel dropped_log_only (KDS retry surface remains)`);
+                }
               }).catch((err) => {
                 if (isPermanentTelegramError(err)) {
-                  logger.warn(`Dropping permanent Telegram error for ${orderId} to avoid retry loop`, err);
+                  logger.error(`Permanent Telegram order alert failure for ${orderId}; sentinel dropped_log_only (KDS retry surface remains)`, err);
                   return;
                 }
                 throw err;
@@ -231,7 +234,7 @@ export const onOrderWritten = onDocumentWritten(
               }
             }).catch((err) => {
               if (isPermanentTelegramError(err)) {
-                logger.warn(`Dropping permanent Telegram payment error for ${orderId} to avoid retry loop`, err);
+                logger.error(`Permanent Telegram payment alert failure for ${orderId}; sentinel dropped_log_only (reconciler/sentinel remains)`, err);
                 return;
               }
               throw err;

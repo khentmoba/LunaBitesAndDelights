@@ -412,7 +412,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
             fetchSeq++;
             fetchInFlight = false;
             error = null;
-            truncated = ev.docCount >= KDS_LIMIT;
+            truncated = ev.docCount > KDS_LIMIT;
             liveTruncated = truncated;
             scanned = ev.docCount;
             // A truncated live window can miss active orders the server poll can
@@ -465,7 +465,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
             return;
           }
           liveSignature = nextSignature;
-          const preserved = preservePolledOnTruncatedLive(ev.orders, polled, ev.docCount >= KDS_LIMIT, polledFresh);
+          const preserved = preservePolledOnTruncatedLive(ev.orders, polled, ev.docCount > KDS_LIMIT, polledFresh);
           polled = preserved.polled;
           polledFresh = preserved.polledFresh;
           live = ev.orders;

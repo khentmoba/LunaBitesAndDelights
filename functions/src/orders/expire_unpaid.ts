@@ -57,6 +57,9 @@ async function sweepExpiredOrders(
   let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
 
   for (let page = 0; page < maxPages; page++) {
+    // `in` + orderBy('timestamp') would need a (paymentStatus, timestamp)
+    // composite index, which is prod-gated (see DEPLOYMENT_STATE §8): keep the
+    // single-field query runnable today and drain the backlog across days.
     let q = db
       .collection('orders')
       .where('paymentStatus', 'in', [...EXPIRABLE_PAYMENT_STATUSES])
@@ -126,8 +129,9 @@ export async function sweepStaleUnpaidOrders(
 /**
  * Daily sweep that expires abandoned GCash `AWAITING_PAYMENT` orders older than
  * 24 hours so they stop consuming active-order scan pages. Uses a single-field
- * equality query (`paymentStatus == 'AWAITING_PAYMENT'`) with cursor pagination
- * to avoid requiring a composite Firestore index or starving behind newer docs.
+ * equality query (`paymentStatus in [...]`) with cursor pagination to stay
+ * runnable without a composite index; oldest-first draining needs the
+ * prod-gated (paymentStatus, timestamp) index (DEPLOYMENT_STATE §8).
  */
 export const expireStaleUnpaidOrders = onSchedule(
   {

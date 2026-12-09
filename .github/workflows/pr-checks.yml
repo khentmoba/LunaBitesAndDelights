@@ -85,6 +85,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Secret scan: .gitleaks.toml exists but nothing ran it, so an accidental
+      # token commit passed PR checks and merged. Fails the PR on findings in
+      # the PR diff only (full-history scan flags pre-existing test fixtures
+      # and the public Firebase browser key). Pinned version for
+      # reproducibility. The tarball names its binary `gitleaks` at the archive
+      # root, so extract into a temp dir by name.
+      - name: Secret scan (gitleaks)
+        env:
+          GITLEAKS_VERSION: '8.30.0'
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" detect --source . --config .gitleaks.toml --redact --no-git --log-opts="${BASE_SHA}..${HEAD_SHA}"
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
