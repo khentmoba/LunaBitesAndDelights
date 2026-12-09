@@ -508,14 +508,19 @@ function fetchLiveConfig(): Promise<MenuConfigData | null> {
   });
 }
 let overridesReady = fetchLiveConfig();
+let overridesRetry: Promise<MenuConfigData | null> | null = null;
 let overridesSettled = false;
 void overridesReady.then(() => { overridesSettled = true; });
 
 async function liveConfigOrRetry(): Promise<MenuConfigData | null> {
   let config = await overridesReady;
   if (!config) {
-    overridesReady = fetchLiveConfig();
-    config = await overridesReady;
+    // Assign the retry promise synchronously so concurrent callers share one
+    // fetch instead of each starting their own on a flaky connection.
+    if (!overridesRetry) overridesRetry = fetchLiveConfig();
+    overridesReady = overridesRetry;
+    config = await overridesRetry;
+    overridesRetry = null;
   }
   return config;
 }

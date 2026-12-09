@@ -1,5 +1,5 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { getFirestore, Firestore } from 'firebase-admin/firestore';
+import { getFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { toIsoTimestamp } from './kds';
 
@@ -37,7 +37,10 @@ export function isStaleUnpaidOrder(
 
 /** Builds the expiration patch without clobbering existing terminal statuses or cancellation reasons. */
 export function expireUnpaidUpdate(data: Record<string, any>): Record<string, any> {
-  const update: Record<string, any> = { paymentStatus: 'PAYMENT_EXPIRED' };
+  const update: Record<string, any> = {
+    paymentStatus: 'PAYMENT_EXPIRED',
+    statusUpdatedAt: FieldValue.serverTimestamp(),
+  };
   if (data.status !== 'Cancelled' && data.status !== 'Completed') {
     update.status = 'Cancelled';
     update.cancellationReason = 'Payment session expired';

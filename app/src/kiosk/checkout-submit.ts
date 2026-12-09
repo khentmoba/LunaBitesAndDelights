@@ -82,7 +82,7 @@ export async function submitCheckoutOrder(
   const nameError = input.isStaff ? null : validateName(name);
   const phoneValidationError = input.isStaff ? null : validatePhone(phone);
   let validationError = (nameError ?? phoneValidationError) ?? rejectionFor(name, input.items.length, phone);
-  if (!validationError && delivery && address.length === 0) {
+  if (!validationError && delivery && (address.length === 0 || input.lat == null || input.lng == null)) {
     validationError = 'Please pin your delivery address on the map.';
   }
   if (validationError) {

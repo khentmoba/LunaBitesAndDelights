@@ -3,23 +3,24 @@
     "run": "pickup-cash",
     "button": "CONFIRM PICKUP ORDER",
     "reachedReceipt": true,
-    "elapsedMs": 3746,
+    "elapsedMs": 1456,
     "receipt": {
       "headline": "PICKUP CONFIRMED!",
-      "number": "ORDER # LU-261115-230854",
+      "number": "ORDER # LU-261210-044908-C19DE8",
       "rows": [
         "FULL NAMEAna Reyes",
         "PHONE0917 123 4567",
-        "TIME2026-11-15 23:08"
+        "TIME2026-12-10 04:49"
       ],
       "total": "₱263",
-      "snack": "󰊠Order saved! Telegram notification could not be sent. Please inform a staff member.OK",
+      "snack": null,
       "cartLeft": "[]",
       "draftLeft": null
     },
     "saved": {
-      "id": "32MNDrlwnFRifnBKhSH6",
-      "orderId": "LU-261115-230854",
+      "id": "ord50e8c7eb601e55aeca008fc453ba",
+      "orderId": "LU-261210-044908-C19DE8",
+      "statusToken": "lSKqF-6EPYycEJB5ah08dIw4nwxF_HDN",
       "items": [
         {
           "name": "S3 – Shawarma Rice",
@@ -29,15 +30,19 @@
           "total": 198
         },
         {
-          "name": "Milo Craze",
-          "variant": "Oreo",
+          "name": "Milo Dinosaur",
+          "variant": "",
           "price": 65,
           "quantity": 1,
           "total": 65
         }
       ],
+      "itemsCount": 3,
       "totalAmount": 263,
-      "dateLabel": "2026-11-15",
+      "fees": [],
+      "feesTotal": 0,
+      "timestamp": "2026-12-09T20:49:08.187Z",
+      "dateLabel": "2026-12-10",
       "type": "Pickup",
       "entryType": "Kiosk",
       "customerName": "Ana Reyes",
@@ -52,36 +57,35 @@
       "status": "Pending",
       "checkoutSessionId": null,
       "paymongoPaymentId": null,
-      "timestamp": "2026-11-15T15:08:54.564Z",
-      "telegramSent": false
+      "priceVerified": true,
+      "idempotencyHash": "130a2f8fe1fa2bf1c6f058c5248f35502585a35da4acb3e83d4b06ffd2727b35"
     },
     "screenshot": "ts-kiosk-order-e2e-pickup-cash-390.png",
-    "errors": [
-      "console.error Telegram notification error for order LU-261115-230854 FirebaseError: Failed to send Telegram notification [500]"
-    ]
+    "errors": []
   },
   {
     "run": "delivery-cash",
     "button": "PLACE DELIVERY ORDER",
     "reachedReceipt": true,
-    "elapsedMs": 219,
+    "elapsedMs": 204,
     "receipt": {
       "headline": "ORDER PLACED!",
-      "number": "ORDER # LU-261115-230901",
+      "number": "ORDER # LU-261210-044911-85E3D3",
       "rows": [
         "FULL NAMEAna Reyes",
         "ADDRESSPurok 5, Poblacion, Magallanes, Agusan del Norte",
         "PHONE0917 123 4567",
-        "TIME2026-11-15 23:09"
+        "TIME2026-12-10 04:49"
       ],
       "total": "₱263",
-      "snack": "󰊠Order saved! Telegram notification could not be sent. Please inform a staff member.OK",
+      "snack": null,
       "cartLeft": "[]",
       "draftLeft": null
     },
     "saved": {
-      "id": "SF0pehve7oAKrMCXl2Nt",
-      "orderId": "LU-261115-230901",
+      "id": "ordea22ffd4f3d2ec9c60e91c4c4d08",
+      "orderId": "LU-261210-044911-85E3D3",
+      "statusToken": "R-LaLFlM09ju3Rvsdh13Kl66POGQYvCf",
       "items": [
         {
           "name": "S3 – Shawarma Rice",
@@ -91,15 +95,19 @@
           "total": 198
         },
         {
-          "name": "Milo Craze",
-          "variant": "Oreo",
+          "name": "Milo Dinosaur",
+          "variant": "",
           "price": 65,
           "quantity": 1,
           "total": 65
         }
       ],
+      "itemsCount": 3,
       "totalAmount": 263,
-      "dateLabel": "2026-11-15",
+      "fees": [],
+      "feesTotal": 0,
+      "timestamp": "2026-12-09T20:49:11.212Z",
+      "dateLabel": "2026-12-10",
       "type": "Delivery",
       "entryType": "Kiosk",
       "customerName": "Ana Reyes",
@@ -108,18 +116,16 @@
       "lat": 9.0212,
       "lng": 125.5181,
       "deliveryFee": 0,
-      "totalDistance": 0.13,
+      "totalDistance": 0.09501752666018018,
       "paymentMethod": "Cash",
       "paymentStatus": "NOT PAID",
       "status": "Pending",
       "checkoutSessionId": null,
       "paymongoPaymentId": null,
-      "timestamp": "2026-11-15T15:09:01.205Z",
-      "telegramSent": false
+      "priceVerified": true,
+      "idempotencyHash": "b1c6c08c748b568e772e179150b8a3efa62157380b493036d68c511d69d489f6"
     },
     "screenshot": "ts-kiosk-order-e2e-delivery-cash-390.png",
-    "errors": [
-      "console.error Telegram notification error for order LU-261115-230901 FirebaseError: Failed to send Telegram notification [500]"
-    ]
+    "errors": []
   }
 ]

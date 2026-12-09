@@ -690,6 +690,8 @@ test('safeDateLabel rejects slash/malformed dateLabels to avoid Firestore path e
   assert.strictEqual(safeDateLabel('2026/11/21'), 'unknown');
   assert.strictEqual(safeDateLabel('../bad'), 'unknown');
   assert.strictEqual(safeDateLabel(undefined), 'unknown');
+  assert.strictEqual(safeDateLabel('2026-02-31'), 'unknown');
+  assert.strictEqual(safeDateLabel('2026-13-45'), 'unknown');
 });
 
 test('extractPaymongoWebhookEvent parses real JSON:API envelope and legacy flat shape', () => {
