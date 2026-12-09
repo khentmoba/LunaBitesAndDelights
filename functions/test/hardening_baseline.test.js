@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { shouldNotifyPaymentConfirmed, isKdsMirrorUnchanged } = require('../lib/orders/derived');
-const { Timestamp } = require('firebase-admin/firestore');
+const { Timestamp, FieldValue } = require('firebase-admin/firestore');
 const {
   evaluatePaymentNotificationClaim,
   hasOrderNotificationState,
@@ -312,16 +312,17 @@ test('isStaleUnpaidOrder matches only AWAITING_PAYMENT orders at least 24h old',
 
   assert.deepEqual(expireUnpaidUpdate({ status: 'Pending', paymentStatus: 'AWAITING_PAYMENT' }), {
     paymentStatus: 'PAYMENT_EXPIRED',
+    statusUpdatedAt: FieldValue.serverTimestamp(),
     status: 'Cancelled',
     cancellationReason: 'Payment session expired',
   });
   assert.deepEqual(
     expireUnpaidUpdate({ status: 'Cancelled', cancellationReason: 'Item Out of Stock', paymentStatus: 'AWAITING_PAYMENT' }),
-    { paymentStatus: 'PAYMENT_EXPIRED' },
+    { paymentStatus: 'PAYMENT_EXPIRED', statusUpdatedAt: FieldValue.serverTimestamp() },
   );
   assert.deepEqual(
     expireUnpaidUpdate({ status: 'Completed', paymentStatus: 'AWAITING_PAYMENT' }),
-    { paymentStatus: 'PAYMENT_EXPIRED' },
+    { paymentStatus: 'PAYMENT_EXPIRED', statusUpdatedAt: FieldValue.serverTimestamp() },
   );
 });
 

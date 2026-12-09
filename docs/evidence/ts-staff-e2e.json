@@ -7,7 +7,7 @@
     },
     {
       "step": "right PIN",
-      "reachedKdsMs": 626,
+      "reachedKdsMs": 622,
       "snack": "Welcome, anna! (STAFF)",
       "authUser": {
         "uid": "staff_anna",

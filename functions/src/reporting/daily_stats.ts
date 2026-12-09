@@ -134,9 +134,16 @@ export function emptyDay(date: string): DayStats {
 
 const VALID_DATE_LABEL = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Normalizes a Firestore-safe YYYY-MM-DD date label; malformed values fall back to 'unknown'. */
+/** Returns true only for real calendar YYYY-MM-DD dates (rejects e.g. 2026-02-31). */
+function isValidCalendarDateLabel(raw: string): boolean {
+  const [y, m, d] = raw.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
+/** Normalizes a Firestore-safe YYYY-MM-DD date label; malformed or impossible values fall back to 'unknown'. */
 export function safeDateLabel(raw: unknown): string {
-  return typeof raw === 'string' && VALID_DATE_LABEL.test(raw) ? raw : 'unknown';
+  return typeof raw === 'string' && VALID_DATE_LABEL.test(raw) && isValidCalendarDateLabel(raw) ? raw : 'unknown';
 }
 
 /**

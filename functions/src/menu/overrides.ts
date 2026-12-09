@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { cleanStr, optStr, requireStaff } from '../util/security';
+import { cleanStr, optStr, requireStaff, enforceFixedWindowRateLimit } from '../util/security';
 import { GENERATED_MENU_CATALOG, GENERATED_SECTION_TITLES } from './generated_catalog';
 
 export const MENU_OVERRIDES_COLLECTION = 'config';
@@ -17,6 +17,10 @@ export const MENU_OVERRIDES_DOC = 'menuOverrides';
  * while the kiosk/staff keep reading the full doc (thumbnails need photos).
  */
 export const MENU_PUBLIC_DOC = 'menuPublic';
+/** Bounds staff menu-mutation churn from a buggy/compromised client retry loop. */
+export const MENU_MUTATION_RATE_MAX = 60;
+export const MENU_MUTATION_RATE_WINDOW_MS = 5 * 60_000;
+
 export const MAX_MENU_PRICE = 50_000;
 export const MAX_CUSTOM_ITEMS = 20;
 export const MAX_IMAGE_DATA_URL_CHARS = 45_000;
@@ -575,6 +579,12 @@ export function applyCustomMenuOverrideMutation(
 /** Staff/admin callable to toggle out-of-stock or update live item/variant prices. */
 export const updateMenuOverride = onCall(async (request) => {
   const updatedBy = requireStaff(request);
+  await enforceFixedWindowRateLimit(
+    `staff:menu:${updatedBy}`,
+    MENU_MUTATION_RATE_MAX,
+    MENU_MUTATION_RATE_WINDOW_MS,
+    'Too many menu changes. Please wait a few minutes before editing again.',
+  );
   const db = getFirestore();
   const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
   const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);
@@ -632,6 +642,12 @@ export const updateMenuOverride = onCall(async (request) => {
 /** Staff/admin callable to create or edit a live custom menu item. */
 export const saveCustomMenuItem = onCall(async (request) => {
   const updatedBy = requireStaff(request);
+  await enforceFixedWindowRateLimit(
+    `staff:menu:${updatedBy}`,
+    MENU_MUTATION_RATE_MAX,
+    MENU_MUTATION_RATE_WINDOW_MS,
+    'Too many menu changes. Please wait a few minutes before editing again.',
+  );
   const db = getFirestore();
   const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
   const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);
@@ -670,6 +686,12 @@ export const saveCustomMenuItem = onCall(async (request) => {
 /** Staff/admin callable to delete a live custom menu item. */
 export const deleteCustomMenuItem = onCall(async (request) => {
   const updatedBy = requireStaff(request);
+  await enforceFixedWindowRateLimit(
+    `staff:menu:${updatedBy}`,
+    MENU_MUTATION_RATE_MAX,
+    MENU_MUTATION_RATE_WINDOW_MS,
+    'Too many menu changes. Please wait a few minutes before editing again.',
+  );
   const db = getFirestore();
   const ref = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_OVERRIDES_DOC);
   const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);

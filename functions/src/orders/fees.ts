@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { requireStaff, validDocId } from '../util/security';
+import { requireStaff, validDocId, enforceFixedWindowRateLimit } from '../util/security';
 import { finiteNumber } from '../util';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 
@@ -187,6 +187,12 @@ export function normalizeStoredFees(raw: unknown): OrderFee[] {
  */
 export const updateOrderFees = onCall(async (request) => {
   const uid = requireStaff(request);
+  await enforceFixedWindowRateLimit(
+    `staff:fees:${uid}`,
+    60,
+    5 * 60_000,
+    'Too many fee changes. Please wait a few minutes before editing again.',
+  );
   const orderId = validDocId(request.data?.orderId, 'orderId');
   const fees = normalizeFees(request.data?.fees);
 

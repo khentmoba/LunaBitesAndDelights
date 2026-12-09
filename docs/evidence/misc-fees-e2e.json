@@ -86,14 +86,15 @@
     },
     {
       "step": "pos fees survive a reload",
-      "preStaffPersists": 8,
+      "preStaffPersists": 6,
       "feeRows": 1,
       "total": "₱168",
-      "feeButton": "EDIT FEES"
+      "feeButton": "EDIT FEES",
+      "idempotencyKeyKept": "fees-e2e-pending-key-0001"
     },
     {
       "step": "pos order placed",
-      "orderId": "LU-261205-143700-C6N",
+      "orderId": "LU-261210-045016-B5BF97",
       "type": "Pickup",
       "entryType": "Staff",
       "items": [
