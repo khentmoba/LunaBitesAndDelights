@@ -30,6 +30,7 @@ const {
   legacyOrderPayloadFingerprint,
   matchesIdempotencyHash,
   orderIdentityFingerprint,
+  orderCartFingerprint,
   matchesIdempotentOrder,
 } = require('../lib/orders/place_order');
 const { clientIpFromRequest } = require('../lib/util/security');
@@ -663,6 +664,147 @@ test('idempotent retry that only edits contact details still matches the same or
     ),
     false,
     'entryType is part of order identity',
+  );
+});
+
+test('idempotent retry with stale prices or fees still matches the same order', () => {
+  // Regression: a committed-but-unacknowledged submit retried after staff
+  // edited a live price (or a Cash fee) carried stale client prices. Every
+  // seeded fingerprint included prices/fees, so the retry missed dedupe,
+  // fell through to live re-pricing (Price mismatch), the client cleared
+  // the key, and the next tap placed a DUPLICATE order.
+  const submitted = {
+    entryType: 'Kiosk',
+    type: 'Pickup',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+    fees: [],
+  };
+  const existing = {
+    idempotencyHash: orderPayloadFingerprint(submitted),
+    entryType: 'Kiosk',
+    type: 'Pickup',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+    fees: [],
+  };
+  // Staff repriced Solo 60 -> 65 after the commit; the retry still carries
+  // the pre-edit client price and the same idempotency key.
+  const stalePrice = { ...submitted, items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 65, quantity: 1 }] };
+  assert.strictEqual(
+    orderIdentityFingerprint(stalePrice) === orderIdentityFingerprint(submitted),
+    false,
+    'identity fingerprint still includes prices, so the stale retry needs the cart fingerprint',
+  );
+  assert.strictEqual(
+    orderCartFingerprint(stalePrice),
+    orderCartFingerprint(submitted),
+    'cart fingerprint ignores item prices',
+  );
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(stalePrice),
+      legacyOrderPayloadFingerprint(stalePrice),
+      'Kiosk',
+      orderIdentityFingerprint(stalePrice),
+      orderCartFingerprint(stalePrice),
+    ),
+    true,
+    'stale-price retry dedupes to the stored order instead of duplicating',
+  );
+  // Fees: a staff Cash order whose fee was edited after commit. The stored
+  // fee wins; the retry still dedupes.
+  const feeSubmitted = { ...submitted, entryType: 'Staff', type: 'Walk-In', customerAddress: 'Walk-In', fees: [{ label: 'Delivery', amount: 50 }] };
+  const feeExisting = {
+    idempotencyHash: orderPayloadFingerprint(feeSubmitted),
+    entryType: 'Staff',
+    type: 'Walk-In',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Walk-In',
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+    fees: [{ label: 'Delivery', amount: 50 }],
+  };
+  const staleFee = { ...feeSubmitted, fees: [{ label: 'Delivery', amount: 80 }] };
+  assert.strictEqual(
+    orderCartFingerprint(staleFee),
+    orderCartFingerprint(feeSubmitted),
+    'cart fingerprint ignores fee amounts',
+  );
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      feeExisting,
+      orderPayloadFingerprint(staleFee),
+      legacyOrderPayloadFingerprint(staleFee),
+      'Staff',
+      orderIdentityFingerprint(staleFee),
+      orderCartFingerprint(staleFee),
+    ),
+    true,
+    'stale-fee retry dedupes to the stored order',
+  );
+  // Negative controls: a genuinely different cart, a different payment
+  // method, or a moved pin still must NOT dedupe even with stale prices.
+  const differentQty = { ...stalePrice, items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 65, quantity: 2 }] };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(differentQty),
+      legacyOrderPayloadFingerprint(differentQty),
+      'Kiosk',
+      orderIdentityFingerprint(differentQty),
+      orderCartFingerprint(differentQty),
+    ),
+    false,
+    'quantity is part of cart identity',
+  );
+  const differentMethod = { ...stalePrice, paymentMethod: 'GCash' };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(differentMethod),
+      legacyOrderPayloadFingerprint(differentMethod),
+      'Kiosk',
+      orderIdentityFingerprint(differentMethod),
+      orderCartFingerprint(differentMethod),
+    ),
+    false,
+    'payment method is part of cart identity',
+  );
+  const movedPin = { ...submitted, type: 'Delivery', customerAddress: '12 Mango St', lat: 9.03, lng: 125.52, items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 65, quantity: 1 }] };
+  const deliveryExisting = { ...existing, type: 'Delivery', customerAddress: '12 Mango St', lat: 9.02, lng: 125.51 };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      deliveryExisting,
+      orderPayloadFingerprint(movedPin),
+      legacyOrderPayloadFingerprint(movedPin),
+      'Kiosk',
+      orderIdentityFingerprint(movedPin),
+      orderCartFingerprint(movedPin),
+    ),
+    false,
+    'pin coordinates are part of cart identity',
+  );
+  // Without an incoming cart hash the matcher keeps the old strict
+  // behavior (price/fee edits do not dedupe).
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(stalePrice),
+      legacyOrderPayloadFingerprint(stalePrice),
+      'Kiosk',
+      orderIdentityFingerprint(stalePrice),
+    ),
+    false,
+    'cart hash is opt-in; omitting it preserves the strict identity check',
   );
 });
 

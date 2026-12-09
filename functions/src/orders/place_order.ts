@@ -103,6 +103,31 @@ export function orderIdentityFingerprint(
   return orderPayloadFingerprint({ ...input, customerName: '', customerPhone: '', customerAddress: '' });
 }
 
+/**
+ * Price-insensitive cart fingerprint: same canonical shape as
+ * {@link orderPayloadFingerprint} but with contact details blanked, item
+ * prices replaced by a constant, and fee lines dropped entirely. A retry
+ * whose items were committed before a live price/override edit (or, for
+ * Cash staff orders, a fee edit) carries stale client prices the server no
+ * longer accepts — without this fingerprint the retry misses dedupe, the
+ * client clears its idempotency key, and the next tap places a second live
+ * order next to the committed one. Item names, variants and quantities,
+ * type, payment method, entry type and pin coordinates still pin the cart,
+ * so a genuinely different cart under the same key never matches.
+ */
+export function orderCartFingerprint(
+  input: Parameters<typeof orderPayloadFingerprint>[0],
+): string {
+  return orderPayloadFingerprint({
+    ...input,
+    customerName: '',
+    customerPhone: '',
+    customerAddress: '',
+    items: input.items.map((i) => ({ name: i.name, variant: i.variant, price: 0, quantity: i.quantity })),
+    fees: [],
+  });
+}
+
 function storedFingerprintItems(
   existing: { items?: unknown },
 ): Array<{ name: string; variant: string; price: number; quantity: number }> {
@@ -120,10 +145,13 @@ function storedFingerprintItems(
 
 /**
  * True when `existing` is the same order as the incoming retry: either the
- * full payload hash matches, or the contact-blanked identity matches (the
- * retry only edited name/phone/address). A genuinely different cart under
- * the same key still does not match, because items, fees, type, payment
- * method, entry type and pin coordinates are all part of the identity.
+ * full payload hash matches, the contact-blanked identity matches (the
+ * retry only edited name/phone/address), or the price/fee-insensitive cart
+ * fingerprint matches (the retry's client prices/fees went stale after a
+ * live menu or fee edit; the stored prices win). A genuinely different cart
+ * under the same key still does not match, because items, fees, type,
+ * payment method, entry type and pin coordinates are all part of the
+ * identity.
  */
 export function matchesIdempotentOrder(
   existing: {
@@ -140,6 +168,7 @@ export function matchesIdempotentOrder(
   legacyHash: string,
   entryType: string,
   incomingIdentityHash: string,
+  incomingCartHash?: string,
 ): boolean {
   if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) return true;
   const storedIdentity = orderIdentityFingerprint({
@@ -154,7 +183,21 @@ export function matchesIdempotentOrder(
     items: storedFingerprintItems(existing),
     fees: normalizeStoredFees(existing.fees),
   });
-  return storedIdentity === incomingIdentityHash;
+  if (storedIdentity === incomingIdentityHash) return true;
+  if (incomingCartHash === undefined) return false;
+  const storedCart = orderCartFingerprint({
+    entryType: typeof existing.entryType === 'string' && existing.entryType ? existing.entryType : 'Kiosk',
+    type: typeof existing.type === 'string' ? existing.type : '',
+    paymentMethod: typeof existing.paymentMethod === 'string' ? existing.paymentMethod : '',
+    customerName: '',
+    customerPhone: '',
+    customerAddress: '',
+    lat: typeof existing.lat === 'number' && Number.isFinite(existing.lat) ? existing.lat : null,
+    lng: typeof existing.lng === 'number' && Number.isFinite(existing.lng) ? existing.lng : null,
+    items: storedFingerprintItems(existing),
+    fees: normalizeStoredFees(existing.fees),
+  });
+  return storedCart === incomingCartHash;
 }
 
 /** Canonical SHA-256 fingerprint of an order payload to prevent cross-user idempotency collisions. */
@@ -331,7 +374,8 @@ export const placeOrder = onCall(async (request) => {
     const currentHash = orderPayloadFingerprint(fpInput);
     const legacyHash = legacyOrderPayloadFingerprint(fpInput);
     const identityHash = orderIdentityFingerprint(fpInput);
-    if (matchesIdempotentOrder(existing, currentHash, legacyHash, entryType, identityHash)) {
+    const cartHash = orderCartFingerprint(fpInput);
+    if (matchesIdempotentOrder(existing, currentHash, legacyHash, entryType, identityHash, cartHash)) {
       // Matched order: dedupe HERE, never by falling through to live-menu
       // revalidation below — a price/stock edit mid-retry would throw there,
       // the client would clear the idempotency key, and the next tap would
@@ -347,7 +391,7 @@ export const placeOrder = onCall(async (request) => {
         // (e.g. a concurrent staff fee edit): reject like the main
         // transaction below instead of falling through to live-menu
         // revalidation, which could throw and orphan the committed order.
-        if (!matchesIdempotentOrder(fresh, currentHash, legacyHash, entryType, identityHash)) {
+        if (!matchesIdempotentOrder(fresh, currentHash, legacyHash, entryType, identityHash, cartHash)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
         }
         const freshContactChanged =
@@ -531,13 +575,14 @@ export const placeOrder = onCall(async (request) => {
     const idempotencyHash = orderPayloadFingerprint(fingerprintInput);
     const legacyHash = legacyOrderPayloadFingerprint(fingerprintInput);
     const identityHash = orderIdentityFingerprint(fingerprintInput);
+    const cartHash = orderCartFingerprint(fingerprintInput);
     const ref = db.collection('orders').doc(idempotentOrderDocId(rawIdempotencyKey));
     const mirrorRef = db.collection(KDS_COLLECTION).doc(ref.id);
     const outcome = await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (snap.exists) {
         const existing = snap.data()!;
-        if (!matchesIdempotentOrder(existing, idempotencyHash, legacyHash, entryType, identityHash)) {
+        if (!matchesIdempotentOrder(existing, idempotencyHash, legacyHash, entryType, identityHash, cartHash)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
         }
         // Same order, corrected contact details: persist the fix (and its

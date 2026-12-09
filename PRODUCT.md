@@ -38,7 +38,7 @@ A neighbourhood kiosk with the prices printed where you can see them: real per-i
 
 ## Capabilities and Constraints
 
-- Menu sections: Shawarma Favorites, French Fries, Combo Meals, Extras, Refreshments (coolers), Burgers (buy 1 take 1).
+- Menu sections: Sulit Meals (rice bowls with drink, all ₱99), Chicken Poppers (poppers rice bowls with egg & drink, ₱99 each), Shawarma Favorites, French Fries, Combo Meals, Extras, Refreshments (coolers), Burgers (buy 1 take 1).
 - Prices live in `app/src/data/menu.ts`. The checkout function keeps its own list (`functions/src/payments/create_checkout.ts`); `test/site/price-parity.test.mjs` fails when the two drift.
 - Fries & Nachos Overload has Buddy (1–2 pax, ₱99) and Barkada (3–5 pax, ₱150) sizes. Burger favorites retain buy 1 take 1 pricing.
 - The owner's dessert and combo uploads add Ube Halo, Mango Graham, Choco Oreo and Vanilla Cheese ice cream at ₱65 each, Luna Leche Flan at ₱20, and D1–D4 fries/drink bundles at ₱55/₱65/₱75/₱89. Combo 2 is wrap + fries (₱99), Super Combo 1 is burger + fries + drink (₱99), Super Combo 2 is wrap + fries + drink (₱128), Combo 3 is two burgers + regular fries + two drinks (₱169), Combo 4 is wrap + burger + fries (₱139), and Combo 6 is wrap + shawarma burger + drink (₱150). Original uploads and crop mappings are in `docs/reference/menu-update/` and `docs/owner-menu-crops.json`.
