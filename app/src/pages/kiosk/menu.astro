@@ -307,6 +307,7 @@ import { resolvePicks, promoOf, displayPrice } from '../../kiosk/preselect';
 import { glyph } from '../../kiosk/icons';
 import { resetKiosk, watchInactivity } from '../../kiosk/inactivity';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
+import { applyRadioTabindex, wireRadioGroup } from '../../kiosk/radio-group';
 import {
   customItemToMenuItem,
   effectiveMenuItem,
@@ -425,7 +426,23 @@ function fetchLiveConfig(): Promise<MenuConfigData | null> {
           const photo = full.customItems[id]?.imageDataUrl;
           withPhotos.customItems[id] = photo ? { ...slim, imageDataUrl: photo } : slim;
         }
-        applyOverridesToMenu(withPhotos);
+        // Patch only the photo nodes of the already-painted custom cards
+        // instead of a full applyOverridesToMenu rebuild (which removed and
+        // recreated every custom card, flickering the grid).
+        for (const [id, custom] of Object.entries(withPhotos.customItems)) {
+          if (!custom.imageDataUrl) continue;
+          const menuItem = items.get(id);
+          if (!menuItem) continue;
+          // Slim items carry no imageUrl, so patch from the fetched bytes
+          // and keep the in-memory entry in sync for the item sheet/cart.
+          const fresh = { ...menuItem, imageUrl: custom.imageDataUrl };
+          items.set(id, fresh);
+          const card = document.querySelector<HTMLElement>(`[data-item="${CSS.escape(id)}"]`);
+          const photoEl = card?.querySelector<HTMLElement>('.card__photo');
+          if (!photoEl) continue;
+          const avif = itemThumbAvif(fresh.imageUrl);
+          photoEl.innerHTML = `<picture>${avif ? `<source srcset="${esc(avif)}" type="image/avif">` : ''}<img src="${esc(itemThumb(fresh.imageUrl))}" alt="" width="320" height="320" loading="lazy" decoding="async"></picture>`;
+        }
         return withPhotos;
       } catch {
         // Photo bytes are best-effort: prices/stock already painted from slim.
@@ -587,14 +604,26 @@ function openSheet(item: MenuItem): Promise<void> {
     add.textContent = `Add to order · ${peso(price() * qty)}`;
   };
 
-  for (const o of $$<HTMLElement>('[data-opt]', sheet)) o.addEventListener('click', () => {
-    const i = Number(o.dataset.opt);
+  const pickOption = (i: number) => {
     if (!multi) picked = i;
     else if (chosen.has(i)) chosen.delete(i);
     else if (chosen.size < maxSelect) chosen.add(i);
     else toast(`Choose up to ${maxSelect} flavours.`, 2000);
     render();
-  });
+    if (!multi) applyRadioTabindex($$<HTMLElement>('[data-opt]', sheet), picked);
+  };
+  for (const o of $$<HTMLElement>('[data-opt]', sheet)) o.addEventListener('click', () => pickOption(Number(o.dataset.opt)));
+  if (!multi && variants.length) {
+    const optsEl = sheet.querySelector<HTMLElement>('.sheet__opts');
+    if (optsEl) {
+      const disposeRadio = wireRadioGroup(optsEl, {
+        itemSelector: '[data-opt]',
+        checkedIndex: () => Math.max(0, picked),
+        select: (idx) => pickOption(idx),
+      });
+      sheet.addEventListener('close', () => disposeRadio(), { once: true });
+    }
+  }
   $('[data-dec]', sheet).addEventListener('click', () => { if (qty > 1) qty--; render(); });
   $('[data-inc]', sheet).addEventListener('click', () => { if (qty < 99) qty++; render(); });
   $('[data-close]', sheet).addEventListener('click', () => sheet.close());

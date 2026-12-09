@@ -29,18 +29,27 @@ function fitBatch(nodes: HTMLElement[]): void {
   }
 }
 
-/** Fits every `[data-fit]` now, once fonts load, and on resize. */
-export function fitLabels(root: ParentNode = document): void {
+/** Fits every `[data-fit]` now, once fonts load, and on resize. Returns a disposer that removes the resize listener and cancels any pending fit. */
+export function fitLabels(root: ParentNode = document): () => void {
   const run = () => fitBatch(Array.from(root.querySelectorAll<HTMLElement>('[data-fit]')));
   let raf = 0;
+  let disposed = false;
   const onResize = () => {
     if (raf) return;
     raf = requestAnimationFrame(() => {
       raf = 0;
-      run();
+      if (!disposed) run();
     });
   };
   run();
-  void document.fonts?.ready.then(run);
+  void document.fonts?.ready.then(() => {
+    if (!disposed) run();
+  });
   window.addEventListener('resize', onResize);
+  return () => {
+    disposed = true;
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    window.removeEventListener('resize', onResize);
+  };
 }

@@ -85,24 +85,43 @@ export async function sendDeliveryNotification(
           return res.deliveredChatIds;
         }
         const summaryCaption = formatDeliverySummaryCaption(data);
-        await sendPhotoToAll(imageBuffer, summaryCaption, { reply_markup: replyMarkup, skipChatIds });
+        const photoRes = await sendPhotoToAll(imageBuffer, summaryCaption, { reply_markup: replyMarkup, skipChatIds });
         sentSplitPhoto = true;
+        photoDelivered = photoRes.deliveredChatIds;
         if (onPhotoSent) {
           await onPhotoSent().catch((e) => logger.warn(`Could not persist photoSent for ${data.orderNumber}`, e));
         }
       }
     } catch (photoError: any) {
-      if (!isSplitMode && Array.isArray(photoError?.deliveredChatIds)) {
+      // Partial photo delivery (summary caption or full message): those
+      // chats still need the text leg now, so they are NOT added to this
+      // call's skip set. They join the delivered set only if the text leg
+      // reaches them (or via the error merge below on text failure, so a
+      // retry does not resent the photo).
+      if (Array.isArray(photoError?.deliveredChatIds)) {
         photoDelivered = photoError.deliveredChatIds;
       }
       logger.warn(`Photo delivery failed for ${data.orderNumber}, falling back to text`, photoError);
     }
   }
   if (sentSplitPhoto) {
-    const res = await sendToAll(message, { skipChatIds });
-    return res.deliveredChatIds;
+    // Text leg still goes to every chat (the photo carried only the summary
+    // caption). On success the photo recipients are part of the delivered
+    // set; on failure they ride in `deliveredChatIds` so the retry records
+    // them and — with `photoSent` persisted — resends text only.
+    try {
+      const res = await sendToAll(message, { skipChatIds });
+      return Array.from(new Set([...photoDelivered, ...res.deliveredChatIds]));
+    } catch (textErr: any) {
+      if (photoDelivered.length > 0) {
+        const textDelivered = Array.isArray(textErr?.deliveredChatIds) ? textErr.deliveredChatIds : [];
+        textErr.deliveredChatIds = Array.from(new Set([...photoDelivered, ...textDelivered]));
+      }
+      throw textErr;
+    }
   }
-  const mergedSkip = Array.from(new Set([...skipChatIds, ...photoDelivered]));
+  // Photo-failed chats still get the text now; only pre-recorded skips apply.
+  const mergedSkip = [...skipChatIds];
   try {
     const res = await sendToAll(message, { reply_markup: replyMarkup, skipChatIds: mergedSkip });
     return Array.from(new Set([...photoDelivered, ...res.deliveredChatIds]));

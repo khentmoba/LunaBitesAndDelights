@@ -392,6 +392,7 @@ test('every process.env read in functions/src is declared via defineSecret or ex
     'FIRESTORE_EMULATOR_HOST',
     'GCLOUD_PROJECT',
     'NODE_ENV',
+    'LUNA_SEED_STAFF_ACCOUNTS', // Explicit opt-in gate for first-run staff seeding in verify_staff.ts (never a secret)
   ]);
 
   function walkTs(dir, out = []) {

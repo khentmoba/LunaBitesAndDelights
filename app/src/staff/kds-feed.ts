@@ -16,6 +16,8 @@ import {
 import { isAuthCode } from './session.ts';
 
 export const KDS_POLL_MS = 20_000;
+/** Cap for adaptive poll backoff while the live listener is down. */
+export const KDS_POLL_MAX_MS = 120_000;
 export const KDS_RECONNECT_MS = 60_000;
 export const KDS_INITIAL_FALLBACK_MS = 4_000;
 export const KDS_CACHE_FALLBACK_MS = 8_000;
@@ -37,6 +39,8 @@ export interface KdsFeedSnapshot {
   error: string | null;
   truncated: boolean;
   scanned: number;
+  /** Current adaptive poll interval (20s base, backs off to 120s on repeated failures). */
+  pollMs: number;
   /** Increments only when `orders` changes so the board avoids redundant DOM rebuilds. */
   ordersVersion: number;
 }
@@ -159,11 +163,15 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   let lastCacheWriteAt: number | null = null;
 
   let unsub: (() => void) | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTimer: ReturnType<typeof setInterval> | null = null;
   let initialFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let cacheFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let lookbackTimer: ReturnType<typeof setInterval> | null = null;
+  /** Consecutive failed polls; backs the poll interval off 20s → 40s → 80s → 120s (reset on success). */
+  let pollFailures = 0;
+  /** Current adaptive poll interval, surfaced via snapshot for the board label. */
+  let pollIntervalMs = KDS_POLL_MS;
 
   const listeners = new Set<(snap: KdsFeedSnapshot) => void>();
 
@@ -181,6 +189,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       error,
       truncated,
       scanned,
+      pollMs: pollIntervalMs,
       ordersVersion,
     };
   }
@@ -207,13 +216,46 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
 
   function clearPollAndReconnect() {
     if (pollTimer !== null) {
-      clock.clearInterval(pollTimer);
+      clock.clearTimeout(pollTimer);
       pollTimer = null;
     }
     if (reconnectTimer !== null) {
       clock.clearInterval(reconnectTimer);
       reconnectTimer = null;
     }
+  }
+
+  function clearPollTimer() {
+    if (pollTimer !== null) {
+      clock.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  /** Adaptive poll interval: 20s base, doubling per consecutive failure to a 120s cap. */
+  function nextPollDelay(): number {
+    if (pollFailures <= 0) return KDS_POLL_MS;
+    return Math.min(KDS_POLL_MAX_MS, KDS_POLL_MS * 2 ** pollFailures);
+  }
+
+  /**
+   * (Re)schedules the next poll at the adaptive interval. Polling is engaged
+   * when the live listener is down, serving cache, or truncated (a truncated
+   * live window must keep polling to reconcile orders it cannot see); a
+   * complete live window needs no poll at all.
+   */
+  function pollingEngaged(): boolean {
+    return !disposed && !authHalted && (!isLive || fromCache || truncated);
+  }
+
+  function scheduleNextPoll() {
+    clearPollTimer();
+    if (!pollingEngaged()) return;
+    pollIntervalMs = nextPollDelay();
+    pollTimer = clock.setTimeout(() => {
+      pollTimer = null;
+      if (!hidden && !isOffline && deps.isSignedIn()) void sync({ silent: true });
+    }, pollIntervalMs);
   }
 
   function stopTimersAndListener() {
@@ -263,11 +305,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   }
 
   function ensureFallbackTimers() {
-    if (pollTimer === null) {
-      pollTimer = clock.setInterval(() => {
-        if (!hidden && !isOffline && deps.isSignedIn()) void sync({ silent: true });
-      }, KDS_POLL_MS);
-    }
+    if (pollTimer === null) scheduleNextPoll();
     if (reconnectTimer === null) {
       reconnectTimer = clock.setInterval(() => {
         if (!disposed && !isOffline && (!isLive || fromCache) && !connecting && deps.isSignedIn()) {
@@ -340,19 +378,32 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
           offline: 'Connection error while loading live orders. Tap RETRY to sync.',
         },
       );
-      if (disposed || seq !== fetchSeq) return;
+      if (disposed) return;
+      if (seq !== fetchSeq) {
+        // Superseded by a newer fetch/live event: keep the poll chain alive
+        // when polling is engaged instead of silently dropping it.
+        scheduleNextPoll();
+        return;
+      }
       if (!res.ok) {
         if (res.kind === 'auth') {
           haltAuth(`Staff session expired or unauthorized (${res.code}). Please sign in again.`);
           return;
         }
+        // Consecutive failures back the poll interval off (20s → 120s cap)
+        // instead of re-scanning up to 2,000 docs every 20s per tablet
+        // during an outage. Schedule before emitting so the board label
+        // shows the new interval immediately.
+        pollFailures += 1;
         error = res.message;
         loading = false;
+        scheduleNextPoll();
         emit();
         return;
       }
       const data = res.data;
       if (data.success === true) {
+        pollFailures = 0;
         polled = data.orders ?? [];
         polledFresh = true;
         if (!isLive || fromCache) {
@@ -363,10 +414,13 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
         // scan was complete; a poll must not forget live truncation every 20s.
         truncated = liveTruncated || data.truncated === true;
         scanned = typeof data.scanned === 'number' && Number.isFinite(data.scanned) ? data.scanned : 0;
+        scheduleNextPoll();
         publish();
       } else {
+        pollFailures += 1;
         error = data.message ?? 'Failed to load active orders.';
         loading = false;
+        scheduleNextPoll();
         emit();
       }
     } finally {

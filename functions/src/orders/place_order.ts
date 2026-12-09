@@ -401,12 +401,86 @@ export const placeOrder = onCall(async (request) => {
   }
   const overridesByName = buildOverridesByName(menuConfig.items);
   const customItemsByName = buildCustomItemsByName(menuConfig.customItems);
-  const { items, total: itemsTotal } = validateAndPriceItems(d.items, {
-    overridesByName,
-    customItemsByName,
-    customItemsById: menuConfig.customItems,
-    rejectOutOfStock: true,
-  });
+  let items: ReturnType<typeof validateAndPriceItems>['items'];
+  let itemsTotal: number;
+  try {
+    const priced = validateAndPriceItems(d.items, {
+      overridesByName,
+      customItemsByName,
+      customItemsById: menuConfig.customItems,
+      rejectOutOfStock: true,
+    });
+    items = priced.items;
+    itemsTotal = priced.total;
+  } catch (validationErr: any) {
+    // A retry of an already-committed order must not be pre-empted by a
+    // live-menu edit (rename + out-of-stock): the early match above uses
+    // the client's stale item names, and strict validation now throws where
+    // the transactional dedupe below would have matched the stored order.
+    // Re-canonicalize with rejectOutOfStock:false (menuItemId still resolves
+    // the renamed custom item to its stored fingerprint name) and compare
+    // inside a fresh transaction so a vanished/stale doc cannot fake a
+    // success; only a genuine match returns the stored order.
+    const code = validationErr?.code;
+    if (
+      rawIdempotencyKey && idempotentRef && existingSnap?.exists && candidateItems
+      && (code === 'failed-precondition' || code === 'invalid-argument')
+    ) {
+      let canonical: Array<{ name: string; variant: string; price: number; quantity: number }> | null = null;
+      try {
+        const relaxed = validateAndPriceItems(d.items, {
+          overridesByName,
+          customItemsByName,
+          customItemsById: menuConfig.customItems,
+          rejectOutOfStock: false,
+        });
+        canonical = relaxed.items.map((i) => ({ name: i.name, variant: i.variant, price: i.price, quantity: i.quantity }));
+      } catch {
+        canonical = null;
+      }
+      if (canonical) {
+        const retryHash = orderPayloadFingerprint({
+          entryType, type, paymentMethod, customerName, customerPhone,
+          customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
+          items: canonical, fees,
+        });
+        const retryLegacy = legacyOrderPayloadFingerprint({
+          type, paymentMethod, customerName, customerPhone,
+          customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
+          items: canonical,
+        });
+        const retryIdentity = orderIdentityFingerprint({
+          entryType, type, paymentMethod, customerName, customerPhone,
+          customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
+          items: canonical, fees,
+        });
+        const deduped = await db.runTransaction(async (tx) => {
+          const freshSnap = await tx.get(idempotentRef);
+          if (!freshSnap.exists) return null;
+          const fresh = freshSnap.data()!;
+          if (!matchesIdempotentOrder(fresh, retryHash, retryLegacy, entryType, retryIdentity)) return null;
+          return fresh;
+        }).catch(() => null);
+        if (deduped) {
+          await refundRateSlot();
+          logger.info(`Order ${String(deduped.orderId || '')} (${idempotentRef.id}) deduplicated via idempotencyKey after live-menu validation throw`);
+          return {
+            success: true,
+            docId: idempotentRef.id,
+            orderId: String(deduped.orderId || ''),
+            totalAmount: Number(deduped.totalAmount ?? 0),
+            items: Array.isArray(deduped.items) ? deduped.items : candidateItems,
+            fees: normalizeStoredFees(deduped.fees),
+            customerName: String(deduped.customerName ?? ''),
+            customerPhone: String(deduped.customerPhone ?? ''),
+            customerAddress: String(deduped.customerAddress ?? ''),
+            ...(typeof deduped.statusToken === 'string' && deduped.statusToken ? { statusToken: deduped.statusToken } : {}),
+          };
+        }
+      }
+    }
+    throw validationErr;
+  }
   const feesTotal = feesTotalOf(fees);
   const totalAmount = itemsTotal + feesTotal;
   assertOrderTotalWithinCeiling(totalAmount);

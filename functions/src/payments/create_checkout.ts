@@ -492,15 +492,8 @@ export function assertClientAmountMatchesServer(request: CallableRequest, itemsT
 export const createCheckoutSession = onCall(
   { secrets: [paymongoSecret] }, // #1
   async (request) => {
-    const d = request.data || {};
-    const orderDocId = cleanStr(d.orderDocId, 64, 'orderDocId');
-    const orderId = cleanStr(d.orderId, 64, 'orderId');
-    // The client amount is validated against the server total below by
-    // assertClientAmountMatchesServer; that re-check is authoritative.
-    cleanInt(d.amount, 1000000, 'amount');
-    const customerName = optStr(d.customerName, 100);
-    const customerPhone = optStr(d.customerPhone, 32);
-
+    // Rate-limit before any validation: malformed payloads must consume
+    // budget too, or the validation CPU above is a free flood vector.
     const role = (request.auth?.token as any)?.role;
     const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
@@ -512,6 +505,15 @@ export const createCheckoutSession = onCall(
         'Too many checkout attempts. Please wait a few minutes and try again.',
       );
     }
+
+    const d = request.data || {};
+    const orderDocId = cleanStr(d.orderDocId, 64, 'orderDocId');
+    const orderId = cleanStr(d.orderId, 64, 'orderId');
+    // The client amount is validated against the server total below by
+    // assertClientAmountMatchesServer; that re-check is authoritative.
+    cleanInt(d.amount, 1000000, 'amount');
+    const customerName = optStr(d.customerName, 100);
+    const customerPhone = optStr(d.customerPhone, 32);
 
     // The payment result must land on the order document the kiosk wrote.
     const [{ orderRef, orderData }, menuConfig] = await Promise.all([

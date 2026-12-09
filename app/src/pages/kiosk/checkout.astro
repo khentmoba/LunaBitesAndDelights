@@ -269,6 +269,7 @@ import {
 } from '../../kiosk/order';
 import { snack } from '../../kiosk/snackbar';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
+import { applyRadioTabindex, isRadioEnabled, wireRadioGroup } from '../../kiosk/radio-group';
 
 const PINK = '#D91566';
 const ERROR = '#B3261E';
@@ -436,9 +437,19 @@ function renderForm() {
   nameInput.placeholder = isStaff
     ? (draft.orderType === 'Walk-In' ? 'e.g. Walk-in Customer (Default)' : 'e.g. Customer / Reference (Default)')
     : 'e.g. Juan Dela Cruz';
-  for (const tile of document.querySelectorAll<HTMLElement>('.co-tile')) {
+  const tiles = Array.from(document.querySelectorAll<HTMLElement>('.co-tile'));
+  for (const tile of tiles) {
     const on = tile.dataset.group === 'type' ? tile.dataset.value === draft.orderType : tile.dataset.value === draft.paymentMethod;
     tile.setAttribute('aria-checked', String(on));
+  }
+  // Roving tabindex: one tab stop per group, on the checked (visible) tile.
+  // The index is computed over the enabled (visible, non-disabled) subset,
+  // matching applyRadioTabindex's interpretation.
+  for (const group of ['type', 'pay'] as const) {
+    const groupTiles = tiles.filter((t) => t.dataset.group === group);
+    const enabledTiles = groupTiles.filter(isRadioEnabled);
+    const checkedIdx = enabledTiles.findIndex((t) => t.getAttribute('aria-checked') === 'true');
+    applyRadioTabindex(groupTiles, Math.max(0, checkedIdx));
   }
   $('[data-gcash]').hidden = draft.paymentMethod !== 'GCash';
   const fees = effectiveFees();
@@ -509,18 +520,38 @@ function restore() {
   }
 }
 
+function selectCheckoutTile(tile: HTMLElement): void {
+  if (loading || (tile as HTMLButtonElement).disabled || tile.dataset.value === 'GCash') return;
+  if (tile.dataset.group === 'type') {
+    draft.orderType = tile.dataset.value as OrderType;
+    clearPending();
+  } else {
+    draft.paymentMethod = tile.dataset.value as PaymentMethod;
+    if (draft.paymentMethod === 'Cash') clearPending();
+  }
+  persist();
+  renderForm();
+}
+
 for (const tile of document.querySelectorAll<HTMLElement>('.co-tile')) {
-  tile.addEventListener('click', () => {
-    if (loading || (tile as HTMLButtonElement).disabled || tile.dataset.value === 'GCash') return;
-    if (tile.dataset.group === 'type') {
-      draft.orderType = tile.dataset.value as OrderType;
-      clearPending();
-    } else {
-      draft.paymentMethod = tile.dataset.value as PaymentMethod;
-      if (draft.paymentMethod === 'Cash') clearPending();
-    }
-    persist();
-    renderForm();
+  tile.addEventListener('click', () => selectCheckoutTile(tile));
+}
+
+// APG keyboard pattern for both radiogroups: arrows move + select, Home/End jump.
+for (const groupEl of document.querySelectorAll<HTMLElement>('[role="radiogroup"]')) {
+  wireRadioGroup(groupEl, {
+    itemSelector: '.co-tile',
+    checkedIndex: () => {
+      // Index over the enabled (visible, non-disabled) subset only, matching
+      // wireRadioGroup's navigation domain.
+      const tiles = Array.from(groupEl.querySelectorAll<HTMLElement>('.co-tile')).filter(isRadioEnabled);
+      return Math.max(0, tiles.findIndex((t) => t.getAttribute('aria-checked') === 'true'));
+    },
+    select: (idx) => {
+      const tiles = Array.from(groupEl.querySelectorAll<HTMLElement>('.co-tile')).filter(isRadioEnabled);
+      const tile = tiles[idx];
+      if (tile) selectCheckoutTile(tile);
+    },
   });
 }
 
