@@ -86,6 +86,13 @@ export async function fetchAllStaffAccountDocs(
     cursor = snap.docs[snap.docs.length - 1];
     if (snap.docs.length < STAFF_SCAN_PAGE_SIZE) break;
   }
+  // Accounts past the bound are invisible to PIN login and to updateStaffPin's
+  // conflict check, so hitting it must be loud instead of silent.
+  if (docs.length >= STAFF_SCAN_MAX_ACCOUNTS) {
+    logger.error(
+      `staff_accounts scan stopped at the ${STAFF_SCAN_MAX_ACCOUNTS}-account bound; accounts beyond it cannot PIN-login`,
+    );
+  }
   return docs;
 }
 
@@ -592,7 +599,17 @@ export const updateStaffPin = onCall(
           const ownerSnap = await tx.get(db.collection('staff_accounts').doc(ownerId));
           const ownerData = ownerSnap.exists ? ownerSnap.data()! : undefined;
           const ownerFp = ownerData && typeof ownerData.pinFingerprint === 'string' ? ownerData.pinFingerprint : '';
-          if (ownerData && ownerFp === newPinFp) {
+          if (ownerFp === newPinFp) {
+            throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
+          }
+          // The owner has no stored fingerprint, so the index entry cannot be
+          // proven stale: someone may still log in with this PIN via the
+          // legacy scan. Refuse rather than let two accounts share one PIN
+          // and the index-steal silently pick a winner. (The pre-transaction
+          // pinHash scan already ran, so this only fires for fingerprint-less
+          // legacy accounts; their owner can clear it by logging in once with
+          // PIN, which backfills the fingerprint, or by changing PIN.)
+          if (!ownerFp && ownerData?.pinHash) {
             throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
           }
         }

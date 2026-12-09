@@ -12,6 +12,7 @@ import {
   requireStaff,
   clientIpFromRequest,
   enforceFixedWindowRateLimit,
+  releaseWindowSlot,
 } from '../util/security';
 
 export const FEEDBACK_COLLECTION = 'customer_feedback';
@@ -535,6 +536,28 @@ export const submitFeedback = onCall(
     const isStaff = Boolean(request.auth?.uid) && (role === 'staff' || role === 'admin');
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
 
+    // Charge before validating or reading Firestore (mirrors placeOrder /
+    // createCheckoutSession): malformed-payload floods and idempotency-key
+    // probing must cost budget, not run free. A retry that dedupes against an
+    // already-saved note refunds its slot below, so timed-out-but-saved
+    // submissions still cannot duplicate or crowd out a note.
+    const rateLimitKey = `feedback:${clientIp}`;
+    let rateCharged = false;
+    if (!isStaff) {
+      await enforceFixedWindowRateLimit(
+        rateLimitKey,
+        FEEDBACK_RATE_MAX,
+        FEEDBACK_RATE_WINDOW_MS,
+      );
+      rateCharged = true;
+    }
+    // Window-scoped: a retry deduped in a later window refunds nothing.
+    const refundRateSlot = async (): Promise<void> => {
+      if (!rateCharged) return;
+      rateCharged = false;
+      await releaseWindowSlot(rateLimitKey, FEEDBACK_RATE_WINDOW_MS).catch(() => {});
+    };
+
     const validated = validateFeedbackInput(request.data);
     if (validated.honeypot || !validated.payload) {
       return { success: true, id: 'accepted', telegramSent: false };
@@ -556,22 +579,15 @@ export const submitFeedback = onCall(
       if (data?.idempotencyFingerprint !== fingerprint) {
         throw new HttpsError('invalid-argument', 'Idempotency key was already used for a different note');
       }
+      await refundRateSlot();
       return { success: true, id: docRef.id, telegramSent: data?.telegramSent === true, duplicate: true };
     };
 
-    // A retry of an already-saved note returns it untouched and spends no
-    // rate-limit slot, so a client timeout cannot duplicate (or crowd out) a note.
+    // A retry of an already-saved note returns it untouched and refunds its
+    // rate-limit slot (above), so a client timeout cannot duplicate the note.
     if (idempotencyKey) {
       const existing = await docRef.get();
       if (existing.exists) return duplicateResult();
-    }
-
-    if (!isStaff) {
-      await enforceFixedWindowRateLimit(
-        `feedback:${clientIp}`,
-        FEEDBACK_RATE_MAX,
-        FEEDBACK_RATE_WINDOW_MS,
-      );
     }
 
     try {

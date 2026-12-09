@@ -60,33 +60,12 @@ export function parsePaymongoCheckoutResponse(
   return { sessionId, checkoutUrl };
 }
 
-// Retired/renamed items kept valid for carts from cached clients.
-const LEGACY_MENU_PRICES: Record<string, number[]> = {
-  'Shawarma Wrap + Fries + Drinks': [128],
-  'Shawarma Burger + Shawarma Wrap + Drinks': [149],
-  'Shawarma Rice Bowl': [50],
-  'Lemon Yakult': [49],
-  'Lemon Yogurt': [49],
-  'Hotdog Sandwich': [69],
-  'Green Apple': [49],
-  'Sweet Orange': [49],
-  'Mixed Berries': [49],
-  'Four Seasons': [49],
-  'Combo 2 – Hotdog + Fries': [60],
-  'Super Combo 1 – Hotdog + Fries + Drink': [99],
-  'Super Combo 2 – Burger + Fries + Drink': [99],
-  'Ice Cream Halo-Halo': [65],
-  'Mango-Graham Ice Cream Overload': [65],
-  'Egg & Cheese': [95],
-};
-
-// Server-side price list — generated from app/src/data/menu.ts (`npm run sync:menu`)
-// merged over retired legacy aliases for cached clients.
+// Server-side price list — generated from app/src/data/menu.ts (`npm run sync:menu`).
+// Retired/renamed items are deliberately NOT kept valid: a client holding a
+// stale cached menu hits the price-mismatch → cart-refresh path instead of
+// silently ordering discontinued food at frozen prices.
 // #8: never trust client-supplied prices; they only pick name+variant+qty.
-const MENU_PRICES: Record<string, number[]> = {
-  ...LEGACY_MENU_PRICES,
-  ...GENERATED_MENU_PRICES,
-};
+const MENU_PRICES: Record<string, number[]> = { ...GENERATED_MENU_PRICES };
 
 // Variant-specific price map for multi-price items so a client cannot pay
 // the lower variant price while labelling the order with the higher tier.
