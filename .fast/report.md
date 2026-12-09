@@ -4,7 +4,7 @@ Measured 2026-12-09 on AMD Ryzen 7 5700X 8-Core Processor (16 logical CPUs), Win
 
 `node .fast-probe.mjs` went from **1.96s** to **1.44s** (median of 5 rounds, each running the original twice and Rust once in rotated order; middle half of the rounds 1.3–1.4×).
 
-- CPU time 1.3×: **2.16s** → **1.59s** (user + system, the app and the processes it waits for)
+- CPU time 1.4×: **2.16s** → **1.59s** (user + system, the app and the processes it waits for)
 - A/A control, the original against itself in the same rounds: +1.2% (middle half -1.2% to +6.2%); the Rust ports' change is clearly beyond that
 
 ![fast-anything report](report.svg)

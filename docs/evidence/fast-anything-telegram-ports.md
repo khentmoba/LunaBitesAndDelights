@@ -1,6 +1,6 @@
 # fast-anything experiment: Telegram markdown helpers (local only)
 
-Branch `t3/fast-anything`, commit `0721876`. This records a fast-anything
+Branch `t3/fast-anything` (ports + bench at `997b165`). This records a fast-anything
 experiment. It does not change production behavior: the enable switch lives
 only in the gitignored `functions/lib/` build output, which the Firebase
 predeploy rebuilds from TypeScript on every deploy.
@@ -71,7 +71,7 @@ Bench (`fast-anything bench`, 5 rounds, original run twice + Rust once per
 round in rotated order, A/A control +1.2% median, i.e. noise band):
 
 - Wall: 1.96s → 1.44s median = **1.36×** (middle half 1.32–1.38×)
-- CPU time: 2.16s → 1.59s = **1.34×**
+- CPU time: 2.16s → 1.59s = **1.36×**
 - Verdict: faster. Full report: `.fast/report.md` + `.fast/report.svg`.
 
 Re-run spot check after committing (same sink value, so outputs identical
@@ -98,7 +98,7 @@ were removed; numbers kept here for the record:
 
 Blocked by fast-anything: `daysFromOrders` / `dayDeltas` return a `Map`;
 `applyToDay` mutates its arguments in place.
-`menu.overrides.normalizeCustomMenuItems` was callee-bound (10.3% total,
+`menu.overrides.normalizeCustomMenuItems` was callee-bound (11.0% total,
 1.0% self) and not worth porting.
 
 ## Why this does not ship
