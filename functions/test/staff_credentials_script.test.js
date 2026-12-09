@@ -69,37 +69,37 @@ describe('reset-staff-credentials script', () => {
 
   test('refuses a PIN that another account already uses', async () => {
     const db = fakeDb({
-      admin: { pinHash: await hashPasswordAsync('0524') },
-      staff1: { pinHash: await hashPasswordAsync('8888') },
+      admin: { pinHash: await hashPasswordAsync('052400') },
+      staff1: { pinHash: await hashPasswordAsync('888800') },
     });
-    assert.equal(await findPinOwner(db, '8888', 'staff1'), null, 'the account being updated does not count');
-    assert.equal(await findPinOwner(db, '8888', 'admin'), 'staff1');
+    assert.equal(await findPinOwner(db, '888800', 'staff1'), null, 'the account being updated does not count');
+    assert.equal(await findPinOwner(db, '888800', 'admin'), 'staff1');
     await assert.rejects(
-      resetStaffCredentials(db, { username: 'admin', pin: '8888' }),
+      resetStaffCredentials(db, { username: 'admin', pin: '888800' }),
       /already used by staff account "staff1"/,
     );
     assert.equal(db.writes.length, 0, 'nothing may be written when the PIN is rejected');
   });
 
   test('finds a PIN owner beyond the first 50 accounts', async () => {
-    const otherHash = await hashPasswordAsync('0000');
+    const otherHash = await hashPasswordAsync('000000');
     const accounts = {};
     for (let i = 0; i < 60; i++) {
       accounts[`acct${String(i).padStart(2, '0')}`] = { pinHash: otherHash };
     }
-    accounts.acct59 = { pinHash: await hashPasswordAsync('7777') };
+    accounts.acct59 = { pinHash: await hashPasswordAsync('777700') };
     const db = fakeDb(accounts);
-    assert.equal(await findPinOwner(db, '7777', 'admin'), 'acct59', 'the duplicate scan must page past 50 accounts');
+    assert.equal(await findPinOwner(db, '777700', 'admin'), 'acct59', 'the duplicate scan must page past 50 accounts');
     await assert.rejects(
-      resetStaffCredentials(db, { username: 'admin', pin: '7777' }),
+      resetStaffCredentials(db, { username: 'admin', pin: '777700' }),
       /already used by staff account "acct59"/,
     );
     assert.equal(db.writes.length, 0, 'nothing may be written when the PIN is rejected');
   });
 
   test('allows the account to keep its own PIN while rotating the password', async () => {
-    const db = fakeDb({ admin: { pinHash: await hashPasswordAsync('0524'), role: 'admin' } });
-    const result = await resetStaffCredentials(db, { username: 'admin', password: 'aFreshPassword1', pin: '0524' });
+    const db = fakeDb({ admin: { pinHash: await hashPasswordAsync('052400'), role: 'admin' } });
+    const result = await resetStaffCredentials(db, { username: 'admin', password: 'aFreshPassword1', pin: '052400' });
     assert.equal(result.username, 'admin');
     assert.equal(result.passwordUpdated, true);
     assert.equal(result.pinUpdated, true);
@@ -113,9 +113,10 @@ describe('reset-staff-credentials script', () => {
 
   test('rejects malformed usernames, roles and PINs before any write', async () => {
     const db = fakeDb();
-    await assert.rejects(resetStaffCredentials(db, { username: 'a', pin: '1234' }), /Invalid --username/);
-    await assert.rejects(resetStaffCredentials(db, { username: 'admin', role: 'owner', pin: '1234' }), /Invalid --role/);
+    await assert.rejects(resetStaffCredentials(db, { username: 'a', pin: '123456' }), /Invalid --username/);
+    await assert.rejects(resetStaffCredentials(db, { username: 'admin', role: 'owner', pin: '123456' }), /Invalid --role/);
     await assert.rejects(resetStaffCredentials(db, { username: 'admin', pin: '12' }), /Invalid PIN/);
+    await assert.rejects(resetStaffCredentials(db, { username: 'admin', pin: '12345' }), /Invalid PIN/, '5-digit PINs are below the 6-digit floor');
     await assert.rejects(resetStaffCredentials(db, { username: 'admin' }), /Provide at least one/);
     assert.equal(db.writes.length, 0);
   });

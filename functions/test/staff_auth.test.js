@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, verifyStaff } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, verifyStaff, NEW_PIN_RE } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -494,6 +494,15 @@ describe('staff auth: scrypt PIN and password verification', () => {
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
     }
+  });
+
+  test('NEW_PIN_RE requires 6-8 digits for new PINs (reset script shares this)', () => {
+    assert.equal(NEW_PIN_RE.test('1234'), false);
+    assert.equal(NEW_PIN_RE.test('12345'), false);
+    assert.equal(NEW_PIN_RE.test('123456'), true);
+    assert.equal(NEW_PIN_RE.test('12345678'), true);
+    assert.equal(NEW_PIN_RE.test('123456789'), false);
+    assert.equal(NEW_PIN_RE.test('12a456'), false);
   });
 
   test('verifyStaff PIN login still accepts a legacy 4-digit PIN (login unchanged)', async () => {

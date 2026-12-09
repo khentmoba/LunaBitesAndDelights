@@ -121,7 +121,7 @@ export function mountLogin(root: HTMLElement): () => void {
         return;
       }
       const name = data.username ?? fallbackUser;
-      const role = data.role ?? (name.toLowerCase() === 'admin' ? 'admin' : 'staff');
+      const role = data.role ?? 'staff';
       if (!data.customToken) {
         error = 'Staff authentication token missing. Please try again.';
         return;

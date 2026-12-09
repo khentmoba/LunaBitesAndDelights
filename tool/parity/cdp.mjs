@@ -94,6 +94,22 @@ export async function connectCdp(wsUrl, { sendTimeoutMs = CDP_SEND_TIMEOUT_MS } 
  * production bundle has no emulator branch and would hit live Firebase.
  */
 export function assertEmulatorBuild(siteDir) {
+  const manifestPath = join(siteDir, 'build-manifest.json');
+  if (existsSync(manifestPath)) {
+    let flavor = null;
+    try {
+      flavor = JSON.parse(readFileSync(manifestPath, 'utf8'))?.flavor;
+    } catch {
+      flavor = null;
+    }
+    if (flavor === 'emulator') return;
+    if (flavor === 'production') {
+      throw new Error(
+        `${siteDir} is not an emulator build; run PUBLIC_FIREBASE_EMULATORS=1 npm --prefix app run build (or npm run e2e) first`,
+      );
+    }
+    // Unreadable/unknown marker: fall through to the regex guard below.
+  }
   const astroDir = join(siteDir, '_astro');
   // Require the split-form SDK-connect literal (`127.0.0.1`,<port>): the
   // \`if (emulators)\` connect blocks survive only in emulator builds, while

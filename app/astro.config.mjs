@@ -21,6 +21,15 @@ function modulepreloadStaticImports() {
     hooks: {
       'astro:build:done'({ dir }) {
         const outDir = fileURLToPath(dir);
+        // Build-flavor marker for the emulator E2E guard (tool/parity/cdp.mjs).
+        // The regex fallback there stays for builds predating this file; the
+        // marker is authoritative when present so bundler reshapes of the
+        // connect*Emulator calls cannot silently break every emulator suite.
+        writeFileSync(
+          join(outDir, 'build-manifest.json'),
+          JSON.stringify({ flavor: process.env.PUBLIC_FIREBASE_EMULATORS === '1' ? 'emulator' : 'production' }),
+          'utf8',
+        );
         const astroDir = join(outDir, '_astro');
         if (!existsSync(astroDir)) return;
 

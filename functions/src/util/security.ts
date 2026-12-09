@@ -337,6 +337,10 @@ export async function checkAndRecordWindowFailure(
 
 // ─── Password hashing: scrypt with per-user salt (#10) ───
 
+/**
+ * @deprecated Blocks the event loop for the full scrypt cost. Kept for tests
+ * and tooling seeding; production paths must use `hashPasswordAsync`.
+ */
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 32).toString('hex');

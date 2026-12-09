@@ -243,6 +243,70 @@ test('fetchFeedbackNotesList falls back to paged createdAt scan when composite i
   assert.deepEqual(openNotes.map((n) => n.id), ['n2', 'n3']);
 });
 
+test('getCustomerFeedback aggregates only the other status when a filtered page is complete', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const { getCustomerFeedback } = require('../lib/feedback/notes');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mkDoc = (id, status) => ({
+    id,
+    data: () => ({
+      category: 'idea', message: `msg ${id}`, contact: '', page: '/', orderNumber: '', viewport: '',
+      status, telegramSent: true, createdAtIso: '2026-12-03T05:00:00Z',
+    }),
+  });
+  const allDocs = [mkDoc('o1', 'open'), mkDoc('o2', 'open'), mkDoc('d1', 'done'), mkDoc('d2', 'done'), mkDoc('d3', 'done')];
+  const aggregated = [];
+  const col = {
+    where(field, op, value) {
+      return {
+        orderBy() {
+          return {
+            limit(n) {
+              return { async get() { return { docs: allDocs.filter((d) => d.data().status === value).slice(0, n) }; } };
+            },
+          };
+        },
+        count() {
+          return {
+            async get() {
+              aggregated.push(value);
+              return { data: () => ({ count: allDocs.filter((d) => d.data().status === value).length }) };
+            },
+          };
+        },
+      };
+    },
+    orderBy() {
+      return { limit(n) { return { async get() { return { docs: allDocs.slice(0, n) }; } }; } };
+    },
+  };
+  firestoreMod.getFirestore = () => ({ collection: () => col });
+  const asStaff = (data) => getCustomerFeedback.run({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  try {
+    aggregated.length = 0;
+    const openRes = await asStaff({ status: 'open', limit: 10 });
+    assert.deepEqual(openRes.counts, { open: 2, done: 3, total: 5 });
+    assert.deepEqual(aggregated, ['done'], 'a complete open page aggregates only done');
+
+    aggregated.length = 0;
+    const doneRes = await asStaff({ status: 'done', limit: 10 });
+    assert.deepEqual(doneRes.counts, { open: 2, done: 3, total: 5 });
+    assert.deepEqual(aggregated, ['open'], 'a complete done page aggregates only open');
+
+    aggregated.length = 0;
+    const allRes = await asStaff({ status: 'all', limit: 10 });
+    assert.deepEqual(allRes.counts, { open: 2, done: 3, total: 5 });
+    assert.deepEqual(aggregated, [], 'a complete all page derives both counts from the page');
+
+    aggregated.length = 0;
+    const truncated = await asStaff({ status: 'open', limit: 1 });
+    assert.equal(truncated.notes.length, 1);
+    assert.deepEqual([...aggregated].sort(), ['done', 'open'], 'a truncated page aggregates both statuses');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('deliverFeedbackTelegram routes through sendToAll in plain text and handles partial delivery', async () => {
   const note = {
     category: 'bug',
