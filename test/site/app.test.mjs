@@ -13,7 +13,7 @@ import { pagePairs, kernPairsFile } from '../../tool/kern_pairs.mjs';
 /// <head>) flags weak devices before the stylesheet loads; jsdom does not run
 /// page scripts, so these tests eval the built bundles themselves and supply
 /// that flag when a test needs it. A selector that stopped matching the
-/// markup would fail silently in production otherwise., JSDOM imports migrated to direct eval of the built module
+/// markup would fail silently in production otherwise.
 ///
 /// These tests run the built `build/app/index.html` and `build/app/menu/index.html`
 /// (run `npm run build --prefix app` first) through their real scripts, so they
