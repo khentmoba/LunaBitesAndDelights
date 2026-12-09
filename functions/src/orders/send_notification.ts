@@ -931,8 +931,12 @@ export const sendOrderNotification = onCall(
       throw new HttpsError('not-found', 'Order not found');
     }
     const orderData = orderSnap.data()!;
+    // A reference mismatch is not an auth failure: throwing permission-denied
+    // here made the KDS classify it as an expired staff session and halt the
+    // whole board over one legacy/migrated doc. failed-precondition keeps it
+    // a per-order rejection (callers surface the message, staff can retry).
     if (orderData.orderId !== orderNumber && !matchesIdempotentOrderDocId(orderDocId, idempotencyKey)) {
-      throw new HttpsError('permission-denied', 'Order reference mismatch');
+      throw new HttpsError('failed-precondition', 'Order reference mismatch');
     }
     if (!isOrderVisibleInKds(orderData) || orderData.status === 'Cancelled') {
       throw new HttpsError('failed-precondition', 'Order is not eligible for kitchen notification');

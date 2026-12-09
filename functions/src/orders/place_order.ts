@@ -90,38 +90,58 @@ export function matchesIdempotencyHash(
 }
 
 /**
+ * Contact + fulfilment details blanked out of a dedupe fingerprint: who the
+ * kitchen calls and where the order goes are correctable after a lost
+ * response (while still Pending), so they must not defeat identity matching.
+ * Payment method stays — a Cash↔GCash switch is a different order.
+ */
+export function fulfilmentCorrectionInput<T extends Parameters<typeof orderPayloadFingerprint>[0]>(input: T): T {
+  return { ...input, customerName: '', customerPhone: '', customerAddress: '', type: '', lat: null, lng: null };
+}
+
+/**
  * Order-identity fingerprint: the same canonical payload as
  * {@link orderPayloadFingerprint} with contact details blanked. A retry that
  * only fixes a name/phone/address typo is still the same order — contact
  * fields are who the kitchen calls, not what was ordered — so they must not
  * turn a dedupe into a duplicate order when the client reuses its key.
+ *
+ * Fulfilment fields are blanked too ({@link fulfilmentCorrectionInput}):
+ * type, customerAddress, lat/lng are where the order goes, not what was
+ * ordered. A customer whose first submit timed out but committed may then
+ * fix the order type (Pickup ↔ Delivery) or nudge the map pin and retry with
+ * the same idempotency key; including those fields here would miss dedupe,
+ * throw already-exists, and the client would clear its key and place a second
+ * live order next to the committed one. The correction is persisted by the
+ * Pending-only branches in `placeOrder` (see `fulfilmentChanged`), and only
+ * while the kitchen has not started. Entry type, payment method, items and
+ * fees (in the identity fingerprint) still pin the order, so a genuinely
+ * different cart under the same key never matches.
  */
 export function orderIdentityFingerprint(
   input: Parameters<typeof orderPayloadFingerprint>[0],
 ): string {
-  return orderPayloadFingerprint({ ...input, customerName: '', customerPhone: '', customerAddress: '' });
+  return orderPayloadFingerprint(fulfilmentCorrectionInput(input));
 }
 
 /**
  * Price-insensitive cart fingerprint: same canonical shape as
  * {@link orderPayloadFingerprint} but with contact details blanked, item
- * prices replaced by a constant, and fee lines dropped entirely. A retry
- * whose items were committed before a live price/override edit (or, for
- * Cash staff orders, a fee edit) carries stale client prices the server no
- * longer accepts — without this fingerprint the retry misses dedupe, the
- * client clears its idempotency key, and the next tap places a second live
- * order next to the committed one. Item names, variants and quantities,
- * type, payment method, entry type and pin coordinates still pin the cart,
- * so a genuinely different cart under the same key never matches.
+ * prices replaced by a constant, fee lines dropped entirely, and fulfilment
+ * fields blanked (see {@link fulfilmentCorrectionInput}). A retry whose
+ * items were committed before a live price/override edit (or, for Cash staff
+ * orders, a fee edit) carries stale client prices the server no longer
+ * accepts — without this fingerprint the retry misses dedupe, the client
+ * clears its idempotency key, and the next tap places a second live order
+ * next to the committed one. Item names, variants, quantities, payment
+ * method and entry type still pin the cart, so a genuinely different cart
+ * under the same key never matches.
  */
 export function orderCartFingerprint(
   input: Parameters<typeof orderPayloadFingerprint>[0],
 ): string {
   return orderPayloadFingerprint({
-    ...input,
-    customerName: '',
-    customerPhone: '',
-    customerAddress: '',
+    ...fulfilmentCorrectionInput(input),
     items: input.items.map((i) => ({ name: i.name, variant: i.variant, price: 0, quantity: i.quantity })),
     fees: [],
   });
@@ -147,9 +167,12 @@ function storedFingerprintItems(
  * full payload hash matches, the contact-blanked identity matches (the
  * retry only edited name/phone/address), or the price/fee-insensitive cart
  * fingerprint matches (the retry's client prices/fees went stale after a
- * live menu or fee edit; the stored prices win). A genuinely different cart
- * under the same key still does not match, because items, fees, type,
- * payment method, entry type and pin coordinates are all part of the
+ * live menu or fee edit; the stored prices win). Fulfilment details (type,
+ * address, pin coordinates) are blanked out of the identity/cart
+ * fingerprints, so a retry that corrects them still matches and the
+ * correction is persisted while Pending (see `buildPendingCorrectionWrite`).
+ * A genuinely different cart under the same key still does not match,
+ * because items, fees, payment method and entry type are all part of the
  * identity.
  */
 export function matchesIdempotentOrder(
@@ -197,6 +220,86 @@ export function matchesIdempotentOrder(
     fees: normalizeStoredFees(existing.fees),
   });
   return storedCart === incomingCartHash;
+}
+
+/**
+ * True when a deduped retry corrects fulfilment details (order type,
+ * address, or pin coordinates) relative to the committed order. Such a
+ * correction is only persisted while the order is still Pending — past
+ * Pending the kitchen may already be working from the original details.
+ */
+export function fulfilmentChanged(
+  existing: { type?: unknown; customerAddress?: unknown; lat?: unknown; lng?: unknown },
+  next: { type: string; customerAddress: string; lat: number | null; lng: number | null },
+): boolean {
+  if (typeof existing.type === 'string' && existing.type !== next.type) return true;
+  if (String(existing.customerAddress ?? '') !== next.customerAddress) return true;
+  const storedLat = typeof existing.lat === 'number' && Number.isFinite(existing.lat) ? existing.lat : null;
+  const storedLng = typeof existing.lng === 'number' && Number.isFinite(existing.lng) ? existing.lng : null;
+  return storedLat !== next.lat || storedLng !== next.lng;
+}
+
+/**
+ * Builds the Pending-only correction write for a deduped retry: persisted
+ * contact + fulfilment details, applied to both the order doc and its KDS
+ * mirror. Returns null when nothing changed or the order is past Pending
+ * (the stored details stay authoritative).
+ */
+export function buildPendingCorrectionWrite(args: {
+  existing: Record<string, unknown>;
+  status: unknown;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  type: string;
+  lat: number | null;
+  lng: number | null;
+  totalDistance: number;
+}): { orderPatch: Record<string, unknown>; merged: Record<string, unknown> } | null {
+  const { existing, status, customerName, customerPhone, customerAddress, type, lat, lng, totalDistance } = args;
+  const contactChanged =
+    String(existing.customerName ?? '') !== customerName ||
+    String(existing.customerPhone ?? '') !== customerPhone ||
+    String(existing.customerAddress ?? '') !== customerAddress;
+  if (status !== 'Pending' || (!contactChanged && !fulfilmentChanged(existing, { type, customerAddress, lat, lng }))) {
+    return null;
+  }
+  // paymentStatus is derived from the order type for staff POS sales: a
+  // Walk-In/Others order is rung up PAID at the counter, while Pickup /
+  // Delivery follow the payment method (Cash NOT PAID, GCash AWAITING). A
+  // correction that crosses that boundary must recompute it, or a POS sale
+  // corrected to Pickup would stay PAID (claiming money never collected)
+  // and a Pickup corrected to Walk-In would stay NOT PAID (losing the sale).
+  // The derivation mirrors `placeOrder`'s own (posSale + paymentMethod);
+  // the stored entryType says whether this is a staff order at all.
+  //
+  // The recompute is gated on the boundary actually being crossed (stored
+  // type vs corrected type): within a side, the stored paymentStatus is
+  // settlement truth — a staff GCash order already PAID via PayMongo must
+  // never be demoted to AWAITING_PAYMENT by a contact/pin edit under the
+  // same key, and a POS PAID stays PAID on a Walk-In <-> Others correction.
+  const isStaffOrder = existing.entryType === 'Staff';
+  const storedType = typeof existing.type === 'string' ? existing.type : '';
+  const storedPosSale = isStaffOrder && (storedType === 'Walk-In' || storedType === 'Others');
+  const posSale = isStaffOrder && (type === 'Walk-In' || type === 'Others');
+  const paymentMethod = typeof existing.paymentMethod === 'string' ? existing.paymentMethod : '';
+  const derivedPaymentStatus = posSale
+    ? 'PAID'
+    : paymentMethod === 'GCash'
+      ? 'AWAITING_PAYMENT'
+      : 'NOT PAID';
+  const crossesPosBoundary = isStaffOrder && posSale !== storedPosSale;
+  const orderPatch = {
+    customerName,
+    customerPhone,
+    customerAddress,
+    type,
+    lat,
+    lng,
+    totalDistance,
+    ...(crossesPosBoundary && derivedPaymentStatus !== existing.paymentStatus ? { paymentStatus: derivedPaymentStatus } : {}),
+  };
+  return { orderPatch, merged: { ...existing, ...orderPatch } };
 }
 
 /** Canonical SHA-256 fingerprint of an order payload to prevent cross-user idempotency collisions. */
@@ -406,20 +509,26 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
         if (!matchesIdempotentOrder(fresh, currentHash, legacyHash, entryType, identityHash, cartHash)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
         }
-        const freshContactChanged =
-          String(fresh.customerName ?? '') !== customerName ||
-          String(fresh.customerPhone ?? '') !== customerPhone ||
-          String(fresh.customerAddress ?? '') !== customerAddressForHash;
-        const persistContact = freshContactChanged && fresh.status === 'Pending';
-        if (persistContact) {
-          tx.update(idempotentRef, {
-            customerName,
-            customerPhone,
-            customerAddress: customerAddressForHash,
-          });
-          const merged = { ...fresh, customerName, customerPhone, customerAddress: customerAddressForHash };
-          if (isOrderVisibleInKds(merged)) {
-            tx.set(mirrorRef, buildKdsMirrorWrite(idempotentRef.id, merged, Date.now()));
+        // Same order, corrected contact/fulfilment details (name, phone,
+        // address, order type, delivery pin): persist while still Pending
+        // so the corrected details reach the kitchen/rider. Past Pending
+        // the stored details stay authoritative.
+        const correction = buildPendingCorrectionWrite({
+          existing: fresh,
+          status: fresh.status,
+          customerName,
+          customerPhone,
+          customerAddress: type === 'Delivery' ? customerAddress : type,
+          type,
+          lat: latForHash,
+          lng: lngForHash,
+          totalDistance: serverTotalDistanceKm(latForHash, lngForHash),
+        });
+        const persistContact = correction !== null;
+        if (correction) {
+          tx.update(idempotentRef, correction.orderPatch);
+          if (isOrderVisibleInKds(correction.merged)) {
+            tx.set(mirrorRef, buildKdsMirrorWrite(idempotentRef.id, correction.merged, Date.now()));
           }
         }
         return {
@@ -520,6 +629,29 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           if (!freshSnap.exists) return null;
           const fresh = freshSnap.data()!;
           if (!matchesIdempotentOrder(fresh, retryHash, retryLegacy, entryType, retryIdentity, retryCart)) return null;
+          // Same order: persist a Pending contact/fulfilment correction
+          // exactly like the two early-return paths above. This branch is
+          // reached only when live-menu revalidation threw, so without the
+          // correction a type/pin fix in this retry would be silently
+          // dropped even though the blanked fingerprints matched.
+          const correction = buildPendingCorrectionWrite({
+            existing: fresh,
+            status: fresh.status,
+            customerName,
+            customerPhone,
+            customerAddress: type === 'Delivery' ? customerAddress : type,
+            type,
+            lat: latForHash,
+            lng: lngForHash,
+            totalDistance: serverTotalDistanceKm(latForHash, lngForHash),
+          });
+          if (correction) {
+            tx.update(idempotentRef, correction.orderPatch);
+            if (isOrderVisibleInKds(correction.merged)) {
+              tx.set(db.collection(KDS_COLLECTION).doc(idempotentRef.id), buildKdsMirrorWrite(idempotentRef.id, correction.merged, Date.now()));
+            }
+            return correction.merged;
+          }
           return fresh;
         }).catch(() => null);
         if (deduped) {
@@ -602,24 +734,28 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
         if (!matchesIdempotentOrder(existing, idempotencyHash, legacyHash, entryType, identityHash, cartHash)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
         }
-        // Same order, corrected contact details: persist the fix (and its
-        // KDS mirror) while the order is still Pending. Past Pending the
+        // Same order, corrected contact/fulfilment details (name, phone,
+        // address, order type, delivery pin): persist the fix (and its KDS
+        // mirror) while the order is still Pending. Past Pending the
         // kitchen may already be working from the original details, so the
-        // stored ones stay authoritative.
-        const contactChanged =
-          String(existing.customerName ?? '') !== customerName ||
-          String(existing.customerPhone ?? '') !== customerPhone ||
-          String(existing.customerAddress ?? '') !== payload.customerAddress;
-        const persistContact = contactChanged && existing.status === 'Pending';
-        if (persistContact) {
-          tx.update(ref, {
-            customerName,
-            customerPhone,
-            customerAddress: payload.customerAddress,
-          });
-          const merged = { ...existing, customerName, customerPhone, customerAddress: payload.customerAddress };
-          if (isOrderVisibleInKds(merged)) {
-            tx.set(mirrorRef, buildKdsMirrorWrite(ref.id, merged, Date.now()));
+        // stored ones stay authoritative. Delivery requirements for the
+        // corrected payload were re-validated before this transaction.
+        const correction = buildPendingCorrectionWrite({
+          existing,
+          status: existing.status,
+          customerName,
+          customerPhone,
+          customerAddress: payload.customerAddress,
+          type: payload.type,
+          lat: payload.lat,
+          lng: payload.lng,
+          totalDistance: payload.totalDistance,
+        });
+        const persistContact = correction !== null;
+        if (correction) {
+          tx.update(ref, correction.orderPatch);
+          if (isOrderVisibleInKds(correction.merged)) {
+            tx.set(mirrorRef, buildKdsMirrorWrite(ref.id, correction.merged, Date.now()));
           }
         }
         return {

@@ -145,11 +145,10 @@ export function resolveStaffCheckoutSync(
 
 /**
  * True when `lat`/`lng` are the draft's already-pinned location (within
- * float noise). The map page uses this to decide whether re-confirming the
- * pin may keep the draft's pending idempotency state: re-confirming the same
- * spot must not mint a fresh key (which would duplicate an order the server
- * may already have committed), while a genuinely moved pin is a new delivery
- * destination whose old pending state would conflict server-side anyway.
+ * float noise). Retained for callers/tests that need to tell a re-confirmed
+ * pin from a moved one; the map page no longer branches on it — both keep the
+ * pending idempotency state because the server fingerprints fulfilment
+ * corrections (including pin moves) out of the dedupe identity.
  */
 export function isSamePinnedLocation(
   draft: Pick<CheckoutDraft, 'pinned' | 'lat' | 'lng'> | null | undefined,

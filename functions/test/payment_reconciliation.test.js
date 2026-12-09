@@ -38,6 +38,8 @@ const {
   orderIdentityFingerprint,
   orderCartFingerprint,
   matchesIdempotentOrder,
+  buildPendingCorrectionWrite,
+  fulfilmentChanged,
 } = require('../lib/orders/place_order');
 const { clientIpFromRequest } = require('../lib/util/security');
 const { isCountableOrder } = require('../lib/util');
@@ -931,8 +933,9 @@ test('idempotent retry with stale prices or fees still matches the same order', 
     true,
     'stale-fee retry dedupes to the stored order',
   );
-  // Negative controls: a genuinely different cart, a different payment
-  // method, or a moved pin still must NOT dedupe even with stale prices.
+  // Negative controls: a genuinely different cart or a different payment
+  // method still must NOT dedupe even with stale prices. (Moved-pin retries
+  // now dedupe — see the fulfilment-correction test above.)
   const differentQty = { ...stalePrice, items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 65, quantity: 2 }] };
   assert.strictEqual(
     matchesIdempotentOrder(
@@ -970,8 +973,8 @@ test('idempotent retry with stale prices or fees still matches the same order', 
       orderIdentityFingerprint(movedPin),
       orderCartFingerprint(movedPin),
     ),
-    false,
-    'pin coordinates are part of cart identity',
+    true,
+    'moved pin is a fulfilment correction and dedupes (audit F1)',
   );
   // Without an incoming cart hash the matcher keeps the old strict
   // behavior (price/fee edits do not dedupe).
@@ -986,6 +989,215 @@ test('idempotent retry with stale prices or fees still matches the same order', 
     false,
     'cart hash is opt-in; omitting it preserves the strict identity check',
   );
+});
+
+test('idempotent retry that corrects fulfilment (type change or moved pin) still matches the same order', () => {
+  // Audit F1: a committed-but-unacknowledged submit retried after the
+  // customer fixes the order type (Pickup <-> Delivery) or nudges the map
+  // pin reused the idempotency key, but both dedupe fingerprints included
+  // type/lat/lng, so the server threw already-exists, the client cleared
+  // its key, and the next tap placed a SECOND live order. Fulfilment
+  // fields are now blanked out of both fingerprints; the Pending-only
+  // correction write persists the fix instead.
+  const submitted = {
+    entryType: 'Kiosk',
+    type: 'Delivery',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: '12 Mango St',
+    lat: 9.02,
+    lng: 125.51,
+    items: [{ name: 'Classic Lemonade', variant: '', price: 49, quantity: 2 }],
+    fees: [],
+  };
+  const existing = {
+    idempotencyHash: orderPayloadFingerprint(submitted),
+    entryType: 'Kiosk',
+    type: 'Delivery',
+    paymentMethod: 'Cash',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: '12 Mango St',
+    lat: 9.02,
+    lng: 125.51,
+    items: [{ name: 'Classic Lemonade', variant: '', price: 49, quantity: 2 }],
+    fees: [],
+  };
+  // Type correction: Delivery -> Pickup (address/lat/lng become nulls).
+  const typeRetry = { ...submitted, type: 'Pickup', customerAddress: 'Pickup', lat: null, lng: null };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(typeRetry),
+      legacyOrderPayloadFingerprint(typeRetry),
+      'Kiosk',
+      orderIdentityFingerprint(typeRetry),
+      orderCartFingerprint(typeRetry),
+    ),
+    true,
+    'order-type correction dedupes to the committed order instead of duplicating it',
+  );
+  // Pin correction: same type, moved pin + edited address text.
+  const pinRetry = { ...submitted, customerAddress: '55 New Rd', lat: 9.05, lng: 125.55 };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(pinRetry),
+      legacyOrderPayloadFingerprint(pinRetry),
+      'Kiosk',
+      orderIdentityFingerprint(pinRetry),
+      orderCartFingerprint(pinRetry),
+    ),
+    true,
+    'moved-pin correction dedupes to the committed order instead of duplicating it',
+  );
+  // Payment method is still part of identity: a Cash -> GCash switch under
+  // the same key must not collapse into the Cash order.
+  const methodRetry = { ...submitted, paymentMethod: 'GCash' };
+  assert.strictEqual(
+    matchesIdempotentOrder(
+      existing,
+      orderPayloadFingerprint(methodRetry),
+      legacyOrderPayloadFingerprint(methodRetry),
+      'Kiosk',
+      orderIdentityFingerprint(methodRetry),
+      orderCartFingerprint(methodRetry),
+    ),
+    false,
+    'payment method is not a fulfilment correction and still rejects',
+  );
+
+  // The Pending-only correction write persists type/address/pin/distance...
+  assert.strictEqual(
+    fulfilmentChanged(existing, { type: 'Pickup', customerAddress: 'Pickup', lat: null, lng: null }),
+    true,
+  );
+  const correction = buildPendingCorrectionWrite({
+    existing: { ...existing, status: 'Pending' },
+    status: 'Pending',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    type: 'Pickup',
+    lat: null,
+    lng: null,
+    totalDistance: 0,
+  });
+  assert.ok(correction, 'Pending fulfilment correction produces a write');
+  assert.strictEqual(correction.orderPatch.type, 'Pickup');
+  assert.strictEqual(correction.orderPatch.customerAddress, 'Pickup');
+  assert.strictEqual(correction.orderPatch.lat, null);
+  assert.strictEqual(correction.merged.type, 'Pickup');
+  // ...but never once the kitchen has started.
+  assert.strictEqual(
+    buildPendingCorrectionWrite({
+      existing: { ...existing, status: 'Preparing' },
+      status: 'Preparing',
+      customerName: 'Ana Reyes',
+      customerPhone: '09171234567',
+      customerAddress: 'Pickup',
+      type: 'Pickup',
+      lat: null,
+      lng: null,
+      totalDistance: 0,
+    }),
+    null,
+    'no correction write past Pending',
+  );
+  // And an unchanged retry produces no write at all.
+  assert.strictEqual(
+    buildPendingCorrectionWrite({
+      existing: { ...existing, status: 'Pending' },
+      status: 'Pending',
+      customerName: 'Ana Reyes',
+      customerPhone: '09171234567',
+      customerAddress: '12 Mango St',
+      type: 'Delivery',
+      lat: 9.02,
+      lng: 125.51,
+      totalDistance: 3.5,
+    }),
+    null,
+    'unchanged retry produces no correction write',
+  );
+
+  // Staff POS paymentStatus is type-derived (Walk-In/Others ring up PAID):
+  // a correction crossing that boundary recomputes it instead of leaving a
+  // stale PAID/NOT PAID behind (D3). Kiosk corrections never touch it.
+  const staffPos = buildPendingCorrectionWrite({
+    existing: { ...existing, entryType: 'Staff', type: 'Walk-In', paymentStatus: 'PAID', paymentMethod: 'Cash', customerAddress: 'Walk-In', lat: null, lng: null, status: 'Pending' },
+    status: 'Pending',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    type: 'Pickup',
+    lat: null,
+    lng: null,
+    totalDistance: 0,
+  });
+  assert.ok(staffPos, 'staff Walk-In -> Pickup correction produces a write');
+  assert.strictEqual(staffPos.orderPatch.paymentStatus, 'NOT PAID', 'leaving POS un-pays the corrected order');
+  const staffPickup = buildPendingCorrectionWrite({
+    existing: { ...existing, entryType: 'Staff', type: 'Pickup', paymentStatus: 'NOT PAID', paymentMethod: 'Cash', customerAddress: 'Pickup', lat: null, lng: null, status: 'Pending' },
+    status: 'Pending',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Walk-In',
+    type: 'Walk-In',
+    lat: null,
+    lng: null,
+    totalDistance: 0,
+  });
+  assert.ok(staffPickup, 'staff Pickup -> Walk-In correction produces a write');
+  assert.strictEqual(staffPickup.orderPatch.paymentStatus, 'PAID', 'entering POS marks the corrected order PAID');
+  const kioskCorrection = buildPendingCorrectionWrite({
+    existing: { ...existing, status: 'Pending' },
+    status: 'Pending',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    type: 'Pickup',
+    lat: null,
+    lng: null,
+    totalDistance: 0,
+  });
+  assert.ok(kioskCorrection, 'kiosk correction produces a write');
+  assert.strictEqual('paymentStatus' in kioskCorrection.orderPatch, false, 'kiosk corrections never rewrite paymentStatus');
+
+  // D7: within one side of the POS boundary the stored paymentStatus is
+  // settlement truth. A staff GCash order already PAID via PayMongo must
+  // keep PAID through a Pickup -> Delivery pin correction (no demotion to
+  // AWAITING_PAYMENT, which would also drop it from KDS visibility), and a
+  // POS PAID stays PAID on Walk-In -> Others.
+  const settledGcash = buildPendingCorrectionWrite({
+    existing: { ...existing, entryType: 'Staff', type: 'Pickup', paymentStatus: 'PAID', paymentMethod: 'GCash', customerAddress: 'Pickup', lat: null, lng: null, status: 'Pending' },
+    status: 'Pending',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: '12 Mango St',
+    type: 'Delivery',
+    lat: 9.02,
+    lng: 125.51,
+    totalDistance: 3.5,
+  });
+  assert.ok(settledGcash, 'settled GCash pin correction produces a write');
+  assert.strictEqual('paymentStatus' in settledGcash.orderPatch, false, 'no boundary crossed: settled PAID is never demoted');
+  assert.strictEqual(settledGcash.merged.paymentStatus, 'PAID');
+  const posStay = buildPendingCorrectionWrite({
+    existing: { ...existing, entryType: 'Staff', type: 'Walk-In', paymentStatus: 'PAID', paymentMethod: 'Cash', customerAddress: 'Walk-In', lat: null, lng: null, status: 'Pending' },
+    status: 'Pending',
+    customerName: 'Ana Reyes',
+    customerPhone: '09171234567',
+    customerAddress: 'Others',
+    type: 'Others',
+    lat: null,
+    lng: null,
+    totalDistance: 0,
+  });
+  assert.ok(posStay, 'Walk-In -> Others correction produces a write');
+  assert.strictEqual('paymentStatus' in posStay.orderPatch, false, 'both sides are POS: PAID is preserved untouched');
+  assert.strictEqual(posStay.merged.paymentStatus, 'PAID');
 });
 
 test('clientIpFromRequest uses rightmost x-forwarded-for hop and falls back to rawRequest.ip', () => {
@@ -1236,6 +1448,41 @@ test('assertOrderCheckoutEligible and persistCheckoutSession reject Completed an
     );
     assert.strictEqual(wrote, false, `persistCheckoutSession should not write for ${label}`);
   }
+});
+
+test('isOrderAlreadyPaid detects a paid GCash order outside the session-reuse window (audit F2)', () => {
+  // Audit F2: after the 45-minute reuse window, createCheckoutSession threw
+  // failed-precondition for a PAID order and the GCash page bounced the
+  // paying customer back to checkout with their cart still live. The handler
+  // now returns alreadyPaid for exactly the orders this predicate accepts.
+  const { isOrderAlreadyPaid } = require('../lib/payments/create_checkout');
+  assert.strictEqual(
+    isOrderAlreadyPaid({ paymentMethod: 'GCash', status: 'Pending', paymentStatus: 'PAID' }),
+    true,
+  );
+  assert.strictEqual(
+    isOrderAlreadyPaid({ paymentMethod: 'gcash', status: 'Preparing', paymentStatus: 'PAID' }),
+    true,
+    'method casing is normalised, and Preparing is still payable-visible',
+  );
+  assert.strictEqual(
+    isOrderAlreadyPaid({ paymentMethod: 'Cash', status: 'Pending', paymentStatus: 'PAID' }),
+    false,
+    'Cash orders are never alreadyPaid via the GCash checkout path',
+  );
+  assert.strictEqual(
+    isOrderAlreadyPaid({ paymentMethod: 'GCash', status: 'Pending', paymentStatus: 'AWAITING_PAYMENT' }),
+    false,
+  );
+  assert.strictEqual(
+    isOrderAlreadyPaid({ paymentMethod: 'GCash', status: 'Completed', paymentStatus: 'PAID' }),
+    true,
+    'PAID+Completed is still a paid order: show the receipt, never bounce to checkout (D2)',
+  );
+  assert.strictEqual(
+    isOrderAlreadyPaid({ paymentMethod: 'GCash', status: 'Cancelled', paymentStatus: 'PAID' }),
+    false,
+  );
 });
 
 test('paymongoWebhook rejects invalid signatures before touching Firestore rate limits', async () => {
