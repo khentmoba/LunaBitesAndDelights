@@ -202,6 +202,13 @@ export async function runDailySalesReport(
       `Daily sales report sent for ${dateLabel} but failed to persist sent state after ${persistBackoffMs.length} attempts`,
       { error: lastPersistErr },
     );
+    // The guard is still 'sending' with the delivered chats from claim time.
+    // Remember who got this report so a retry after the lease expires (on a
+    // cold instance, where the in-memory shortcut above cannot help) skips
+    // them instead of sending it a second time — mirrors manual_report.ts.
+    await guardRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
+      logger.warn(`Could not record delivered chats for daily report ${dateLabel}`, e);
+    });
   }
   return { sent: true };
 }

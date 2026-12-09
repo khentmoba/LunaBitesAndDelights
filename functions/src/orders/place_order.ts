@@ -315,6 +315,12 @@ export const placeOrder = onCall(async (request) => {
   const hasValidCoords = rawLat !== null && rawLng !== null;
   const lat = hasValidCoords ? rawLat : null;
   const lng = hasValidCoords ? rawLng : null;
+  // The kiosk always pins coordinates before confirming a delivery (the map
+  // pick is not optional there); a direct callable request without them
+  // would leave the rider flow with typed text and no map/photo leg.
+  if (!isStaff && type === 'Delivery' && !hasValidCoords) {
+    throw new HttpsError('invalid-argument', 'Delivery map pin is required');
+  }
   // Audit distance is server-computed from the validated coordinates; the
   // client-supplied `totalDistance` is ignored (server-authoritative rule).
   const totalDistance = serverTotalDistanceKm(lat, lng);

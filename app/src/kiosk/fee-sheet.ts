@@ -204,7 +204,15 @@ export function openFeeSheet(opts: FeeSheetOptions): Promise<OrderFee[] | null> 
   });
 
   paint();
-  dialog.showModal();
+  try {
+    dialog.showModal();
+  } catch {
+    // Already modal elsewhere (or a nested frame): unwind the singleton so
+    // the next openFeeSheet() call starts fresh instead of returning a
+    // promise that never settles.
+    finish(null);
+    return answered;
+  }
   labelInput.focus();
   return answered;
 }
