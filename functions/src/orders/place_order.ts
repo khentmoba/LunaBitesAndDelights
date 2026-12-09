@@ -498,11 +498,16 @@ export const placeOrder = onCall(async (request) => {
           customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
           items: canonical, fees,
         });
+        const retryCart = orderCartFingerprint({
+          entryType, type, paymentMethod, customerName, customerPhone,
+          customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
+          items: canonical, fees,
+        });
         const deduped = await db.runTransaction(async (tx) => {
           const freshSnap = await tx.get(idempotentRef);
           if (!freshSnap.exists) return null;
           const fresh = freshSnap.data()!;
-          if (!matchesIdempotentOrder(fresh, retryHash, retryLegacy, entryType, retryIdentity)) return null;
+          if (!matchesIdempotentOrder(fresh, retryHash, retryLegacy, entryType, retryIdentity, retryCart)) return null;
           return fresh;
         }).catch(() => null);
         if (deduped) {

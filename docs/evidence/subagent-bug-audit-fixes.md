@@ -65,3 +65,10 @@ window is unchanged.
   docId/total (₱60); a fresh key at ₱65 places a new order at ₱65
   (proving the edit took effect). Result: 8/8 pass.
 - **Local CI:** `npm run ci` (see PR Evidence for the recorded run).
+- **Rebase note:** while this PR waited, `main` gained `d91bcef`, which added
+  its own "dedupe after live-menu edits" catch-recovery (rename +
+  out-of-stock via relaxed re-canonicalization) inside `placeOrder`. The
+  branch was rebased onto it cleanly and the recovery call now also passes
+  the cart fingerprint, so a renamed item whose price also moved mid-retry
+  dedupes on the third path too. Re-verified after the rebase: unit 54/54,
+  emulator derived-views 8/8, full `npm run ci` 14/14 steps pass.
