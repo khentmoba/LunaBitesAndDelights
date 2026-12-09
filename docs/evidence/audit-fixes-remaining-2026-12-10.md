@@ -54,14 +54,25 @@ assertions.
 
 ## Verification (this change)
 
-- `npm --prefix functions test` — 270 pass (includes the two new cases).
+- `npm --prefix functions test` — 274 pass (PIN-length, legacy-PIN-login,
+  menu-doc `updatedBy`, and F4 timeout pinning cases included).
 - `npm --prefix app run build` + `node --test "test/site/*.test.mjs"` —
-  all site suites pass (99 in staff+ci-local run shown; full suite green in CI run below).
+  all site suites pass, including the F11 gate-expiry case, the F12
+  ci-local timeout case, and two new F10 menu-manager cases (slim-first
+  photo merge; slim-404/full-doc-failure surfaces an error and does not
+  cache an empty catalog).
 - `npm --prefix functions run lint`, `npm --prefix app run lint`,
   `npm --prefix app run check` — 0 errors.
 - `npm run ci` — all 14 executed steps pass: TypeScript builds, lint,
   function unit tests, storefront tests, Firestore rules emulator suite,
   derived-views emulator suite, emulator-backed real-Chrome order/staff/
   fees/nav E2E suites. Gitleaks and PR-proof steps are CI-only.
+
+Review round (fresh max-thinking reader) requested changes on the first
+pass: pass `throwOnError` through the slim-first load so a failing full-doc
+fallback throws instead of silently caching an empty catalog, add the F10
+tests and a real legacy-PIN-login assertion, clear `RECEIPT` on expiry too,
+and pin the F4 timeouts. All addressed above; re-verified with a second
+max-thinking review before merge.
 
 No `firebase deploy`, no `firestore.rules` edit in this change.

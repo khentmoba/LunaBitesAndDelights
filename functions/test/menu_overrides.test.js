@@ -17,6 +17,18 @@ const {
 } = require('../lib/menu/overrides');
 const { validateAndPriceItems } = require('../lib/payments/create_checkout');
 const { normalizeRequestItemsForFingerprint } = require('../lib/orders/place_order');
+const { getActiveOrders } = require('../lib/orders/kds');
+const { getSalesAnalytics } = require('../lib/reporting/analytics');
+const { getLifetimeSalesReport } = require('../lib/reporting/lifetime_report');
+
+// firebase-functions v2 exports keep the resolved options on the callable
+// (`__endpoint.timeoutSeconds`); pin the F4 headroom so a refactor that
+// drops it fails loudly instead of reintroducing the client/server race.
+for (const [name, fn] of Object.entries({ getActiveOrders, getSalesAnalytics, getLifetimeSalesReport })) {
+  test(`${name} keeps a 120s server timeout above the 60s client deadline (F4)`, () => {
+    assert.equal(fn.__endpoint.timeoutSeconds, 120, `${name} timeoutSeconds`);
+  });
+}
 
 test('applyMenuOverrideMutation toggles outOfStock, updates prices, and prunes defaults', () => {
   const step1 = applyMenuOverrideMutation({}, { itemId: 'e6', outOfStock: true });

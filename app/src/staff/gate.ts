@@ -1,6 +1,6 @@
 // Every staff screen sits behind the sign-in gate until the session is staff.
 import { cart } from '../kiosk/cart.ts';
-import { DRAFT, PENDING, save } from '../kiosk/handoff.ts';
+import { DRAFT, PENDING, RECEIPT, save } from '../kiosk/handoff.ts';
 import { hasStoredStaffUser } from '../kiosk/staff-hint.ts';
 import { clearStaffCaches } from './cache.ts';
 import { mountLogin } from './login.ts';
@@ -65,6 +65,7 @@ export function gate(root: HTMLElement): void {
     }
     save(DRAFT, null);
     save(PENDING, null);
+    save(RECEIPT, null);
   };
 
   const show = (want: 'login' | 'screen') => {

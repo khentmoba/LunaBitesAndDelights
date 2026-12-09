@@ -3228,6 +3228,212 @@ test('mountMenuManager: a load gone stale via mutation clears refreshing and doe
   }
 });
 
+test('mountMenuManager slim-first load: photo-bearing custom item triggers a second full-doc fetch and merges bytes (F10)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener, fetch: globalThis.fetch,
+    AbortController: globalThis.AbortController, sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.AbortController = dom.window.AbortController;
+
+  const str = (value) => ({ stringValue: value });
+  const num = (value) => ({ integerValue: String(value) });
+  const bool = (value) => ({ booleanValue: value });
+  const mapVal = (fields) => ({ mapValue: { fields } });
+  const doc = (fields) => ({ fields });
+  const slimDoc = doc({
+    items: mapVal({}),
+    customItems: mapVal({
+      custom_test: mapVal({
+        id: str('custom_test'), name: str('Test Special'), description: str(''),
+        price: num(120), sectionId: str('drinks'), hasImage: bool(true),
+      }),
+    }),
+  });
+  const fullDoc = doc({
+    items: mapVal({}),
+    customItems: mapVal({
+      custom_test: mapVal({
+        id: str('custom_test'), name: str('Test Special'), description: str(''),
+        price: num(120), sectionId: str('drinks'),
+        imageDataUrl: str('data:image/png;base64,iVBORw0KGgo='),
+      }),
+    }),
+  });
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    const isPublic = String(url).includes('menuPublic');
+    return { status: 200, ok: true, json: async () => (isPublic ? slimDoc : fullDoc) };
+  };
+  globalThis.__mmStubs = {
+    callFn: async () => ({ success: true }),
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inGraph =
+        parent.includes('app/src/staff/menu-manager.ts') ||
+        parent.includes('app/src/staff/nav.ts') ||
+        parent.includes('app/src/staff/call.ts');
+      if (inGraph && specifier === '../kiosk/firebase.ts') return { url: 'stub://mm10-firebase', shortCircuit: true };
+      if (inGraph && specifier === '../kiosk/snackbar.ts') return { url: 'stub://mm10-snack', shortCircuit: true };
+      if (
+        (parent.includes('app/src/staff/call.ts') ||
+          parent.includes('app/src/staff/nav.ts') ||
+          parent.includes('app/src/staff/menu-manager.ts')) &&
+        specifier === './session.ts'
+      ) {
+        return { url: 'stub://mm10-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://mm10-firebase') return stub(url, 'export const callFn = (...a) => globalThis.__mmStubs.callFn(...a);');
+      if (url === 'stub://mm10-snack') return stub(url, 'export const snack = () => {};');
+      if (url === 'stub://mm10-session') {
+        return stub(url, 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {}; export const cachedStaff = () => null;');
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 40));
+  try {
+    clearStaffCaches();
+    const { mountMenuManager } = await import(`../../app/src/staff/menu-manager.ts?mm10=${Date.now()}-${Math.random()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountMenuManager(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+    assert.equal(fetchedUrls.length, 2, 'slim doc then full doc for the photo');
+    assert.ok(fetchedUrls[0].includes('menuPublic'), 'slim public doc is fetched first');
+    assert.ok(fetchedUrls[1].includes('menuOverrides'), 'full doc is fetched second for photo bytes');
+    assert.match(root.textContent || '', /Test Special/, 'custom item renders');
+    const editBtn = root.querySelector('[data-edit-custom="custom_test"]');
+    assert.ok(editBtn, 'custom item has an edit control');
+    dispose();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__mmStubs;
+    clearStaffCaches();
+    globalThis.fetch = prev.fetch;
+    globalThis.AbortController = prev.AbortController;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.HTMLElement = prev.HTMLElement;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+    globalThis.addEventListener = prev.addEventListener;
+    globalThis.removeEventListener = prev.removeEventListener;
+    dom.window.close();
+  }
+});
+
+test('mountMenuManager slim-first load: slim 404 with failing full doc surfaces an error instead of an empty catalog (F10 blocker)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener, fetch: globalThis.fetch,
+    AbortController: globalThis.AbortController, sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.AbortController = dom.window.AbortController;
+
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    if (String(url).includes('menuPublic')) {
+      return { status: 404, ok: false, json: async () => ({}) };
+    }
+    return { status: 503, ok: false, json: async () => ({}) };
+  };
+  globalThis.__mmStubs = {
+    callFn: async () => ({ success: true }),
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inGraph =
+        parent.includes('app/src/staff/menu-manager.ts') ||
+        parent.includes('app/src/staff/nav.ts') ||
+        parent.includes('app/src/staff/call.ts');
+      if (inGraph && specifier === '../kiosk/firebase.ts') return { url: 'stub://mm10b-firebase', shortCircuit: true };
+      if (inGraph && specifier === '../kiosk/snackbar.ts') return { url: 'stub://mm10b-snack', shortCircuit: true };
+      if (
+        (parent.includes('app/src/staff/call.ts') ||
+          parent.includes('app/src/staff/nav.ts') ||
+          parent.includes('app/src/staff/menu-manager.ts')) &&
+        specifier === './session.ts'
+      ) {
+        return { url: 'stub://mm10b-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://mm10b-firebase') return stub(url, 'export const callFn = (...a) => globalThis.__mmStubs.callFn(...a);');
+      if (url === 'stub://mm10b-snack') return stub(url, 'export const snack = () => {};');
+      if (url === 'stub://mm10b-session') {
+        return stub(url, 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {}; export const cachedStaff = () => null;');
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 40));
+  try {
+    clearStaffCaches();
+    const { mountMenuManager } = await import(`../../app/src/staff/menu-manager.ts?mm10b=${Date.now()}-${Math.random()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountMenuManager(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+    assert.equal(fetchedUrls.length, 2, 'slim probe then full-doc fallback');
+    assert.match(root.textContent || '', /Could not load/, 'load failure is surfaced, not cached as an empty catalog');
+    const { peekCache } = await import(`../../app/src/staff/cache.ts?mm10b-cache=${Date.now()}`);
+    assert.equal(peekCache('menu-config'), null, 'failed load must not cache an empty catalog');
+    dispose();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__mmStubs;
+    clearStaffCaches();
+    globalThis.fetch = prev.fetch;
+    globalThis.AbortController = prev.AbortController;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.HTMLElement = prev.HTMLElement;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+    globalThis.addEventListener = prev.addEventListener;
+    globalThis.removeEventListener = prev.removeEventListener;
+    dom.window.close();
+  }
+});
+
 test('mountMenuManager: an unsaved typed price survives a re-render from another item mutation', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
   const prev = {

@@ -650,7 +650,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       // Slim-first (mirrors menu.astro fetchLiveConfig): prices/stock come
       // from the small public doc; the full ~900 KB doc with base64 photos
       // is fetched only when a custom item has a photo this device lacks.
-      const slim = await fetchPublicMenuConfig(fetch, { bypassCache: true });
+      const slim = await fetchPublicMenuConfig(fetch, { throwOnError: true, bypassCache: true });
       if (disposed || seq !== fetchSeq) return finishStaleLoad();
       overrides = slim.items;
       customItems = slim.customItems;

@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, verifyStaff } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -493,6 +493,98 @@ describe('staff auth: scrypt PIN and password verification', () => {
       }
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
+    }
+  });
+
+  test('verifyStaff PIN login still accepts a legacy 4-digit PIN (login unchanged)', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: await hashPasswordAsync('1234'),
+    });
+
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() {
+          store.delete(key);
+        },
+      };
+      return ref;
+    };
+    const queryFor = (name) => {
+      const q = {
+        select: () => q,
+        orderBy: () => q,
+        limit: () => q,
+        startAfter: () => q,
+        where: () => q,
+        async get() {
+          const docs = [...store.entries()]
+            .filter(([k]) => k.startsWith(`${name}/`))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => {
+              const id = k.slice(name.length + 1);
+              const ref = docRef(name, id);
+              return { id, ref, exists: true, data: () => ({ ...v }) };
+            });
+          return { docs, empty: docs.length === 0, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return {
+          doc: (id) => docRef(name, id),
+          ...queryFor(name),
+          limit: () => queryFor(name),
+        };
+      },
+      batch() {
+        return { create() {}, set() {}, delete() {}, async commit() {} };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: async (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    const asPinLogin = (pin) => verifyStaff.run({
+      rawRequest: { headers: {} },
+      data: { pin },
+    });
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    try {
+      const res = await asPinLogin('1234');
+      assert.equal(res.success, true);
+      assert.equal(res.username, 'admin');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
     }
   });
 
