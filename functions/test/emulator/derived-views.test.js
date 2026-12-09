@@ -466,6 +466,47 @@ test('placeOrder contact-edit retry dedupes without re-pricing and persists the 
   }
 });
 
+test('placeOrder stale-price retry after a live price edit dedupes to the committed order', async () => {
+  const { MENU_CONFIG_CACHE_TTL_MS } = require('../../lib/menu/overrides');
+  const configRef = db.doc('config/menuOverrides');
+  const priorConfig = await configRef.get();
+  const payload = (price) => ({
+    type: 'Pickup',
+    paymentMethod: 'Cash',
+    customerName: 'Stale Price Retry',
+    customerPhone: '09171234569',
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price, quantity: 1 }],
+    idempotencyKey: 'stale_price_retry_0001',
+  });
+  try {
+    const placed = await call('placeOrder', payload(60));
+    assert.strictEqual(placed.success, true);
+
+    // Staff edits the live Solo price 60 -> 65 after the commit. The retry
+    // reuses the same idempotency key and carries the stale client price.
+    // It must dedupe to the original order (stored prices win) instead of
+    // throwing Price mismatch, clearing the key client-side, and placing a
+    // second live order.
+    await configRef.set({ items: { s1: { variantPrices: { Solo: 65 } } } });
+    await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
+    const retry = await call('placeOrder', payload(60));
+    assert.strictEqual(retry.success, true);
+    assert.strictEqual(retry.docId, placed.docId, 'stale-price retry must return the original doc');
+    assert.strictEqual(retry.totalAmount, 60, 'stored prices win on a deduped retry');
+
+    // A genuinely different cart under a fresh key still prices live and
+    // lands at the new price (the edit itself took effect).
+    const fresh = await call('placeOrder', { ...payload(65), idempotencyKey: 'stale_price_retry_fresh_0001' });
+    assert.strictEqual(fresh.success, true);
+    assert.notStrictEqual(fresh.docId, placed.docId);
+    assert.strictEqual(fresh.totalAmount, 65);
+  } finally {
+    if (priorConfig.exists) await configRef.set(priorConfig.data());
+    else await configRef.delete();
+    await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
+  }
+});
+
 test('placeOrder requires staff auth for Others and records channel.others in order, kds_orders, and dailyStats', async () => {
   const unauthRes = await fetch(`${FUNCTIONS}/placeOrder`, {
     method: 'POST',
