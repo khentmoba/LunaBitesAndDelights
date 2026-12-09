@@ -13,13 +13,25 @@ predeploy rebuilds from TypeScript on every deploy.
 - `functions.lib.telegram_api.stripMarkdownV2` — inverse unescape. Rust port:
   `.fast/ports/functions.lib.telegram_api.stripMarkdownV2/src/lib.rs`.
 
-Both are napi-rs crates (`serde_json` in/out). Verified by fast-anything
-`verify` replaying recorded calls plus derived/edge cases:
+Both are napi-rs crates taking the raw JS value (`Unknown`) so the
+non-finite/undefined inputs survive the boundary. Verified by fast-anything
+`verify` replaying recorded calls plus derived/edge cases (strings and
+ordinary finite numbers; the probe's workload domain):
 
 | Function | Cases | Result | Per-call (original → Rust) |
 |---|---|---|---|
-| `escapeMd` | 759 (500 recorded, 259 derived/edge) | 759/759 pass | 22.7µs → 10.1µs (2.3×) |
-| `stripMarkdownV2` | 708 (500 recorded, 208 derived/edge) | 708/708 pass | 17.2µs → 11.1µs (1.5×) |
+| `escapeMd` | 759 (500 recorded, 259 derived/edge) | 759/759 pass | 21.3µs → 9.3µs (2.3×) |
+| `stripMarkdownV2` | 708 (500 recorded, 208 derived/edge) | 708/708 pass | 17.1µs → 11.4µs (1.5×) |
+
+Beyond the replay domain, both ports match the JS originals on:
+`NaN`/`±Infinity`/`undefined`/`null` (escapeMd coerces like
+`String(text ?? '')`; stripMarkdownV2 throws like `text.replace`),
+JS `Number#toString` exponent thresholds (`1e21` → `1e+21`,
+`9.99e-7` stays exponent form, `1e20`/`1e-6` stay plain), and
+array/object coercion for escapeMd (`[1,2]` → `1,2`,
+`{}` → `[object Object]`). Known divergence: lone-surrogate strings
+are lossy through the UTF-16 → UTF-8 napi conversion (unreachable for
+well-formed Firestore strings).
 
 ## Workload
 
@@ -27,21 +39,43 @@ Both are napi-rs crates (`serde_json` in/out). Verified by fast-anything
 `functions/lib/` with synthetic data: daily aggregation over 2000 orders,
 Telegram escaping/stripping/splitting on ~400-line texts, order
 fingerprints, fee validation, notification formatting, menu normalization,
-and PayMongo helpers. Run: `node .fast-probe.mjs` (requires
-`npm --prefix functions run build` first).
+and PayMongo helpers.
 
-Profiled run under the profiler: ~2.15s. `escapeMd` was 46.5% total /
-37.2% self; `stripMarkdownV2` 2.9% / 2.2%.
+Reproducing the enabled run from a fresh clone requires the local
+fast-anything enablement (the `.node` builds and the `functions/lib`
+switch hooks are gitignored and not reproducible from this branch alone):
+
+```text
+npm --prefix functions run build            # produces functions/lib
+fast-anything scan -- node .fast-probe.mjs  # profile
+fast-anything port functions.lib.telegram_api.escapeMd
+fast-anything port functions.lib.telegram_api.stripMarkdownV2
+# write src/lib.rs in each .fast/ports/<id>/ crate as committed here
+fast-anything verify functions.lib.telegram_api.escapeMd
+fast-anything verify functions.lib.telegram_api.stripMarkdownV2
+fast-anything enable functions.lib.telegram_api.escapeMd
+fast-anything enable functions.lib.telegram_api.stripMarkdownV2
+node .fast-probe.mjs                        # ports on (hooks in functions/lib)
+FAST_ANYTHING_DISABLE=1 node .fast-probe.mjs  # originals
+```
+
+Note: `npm run ci` rebuilds `functions/lib` clean and removes the enable
+hooks, so re-run `enable` afterwards. A probe run without the hooks
+silently measures the JS originals; the identical-sink check below only
+proves on/off equivalence when both runs had the hooks in place.
+
+Profiled run under the profiler: ~2.7s. `escapeMd` was 47% total /
+37% self; `stripMarkdownV2` 3.3% / 2.4%.
 
 Bench (`fast-anything bench`, 5 rounds, original run twice + Rust once per
-round in rotated order, A/A control −1.4% median, i.e. noise band):
+round in rotated order, A/A control +1.2% median, i.e. noise band):
 
-- Wall: 1.96s → 1.43s median = **1.39×** (middle half 1.33–1.45×)
-- CPU time: 2.17s → 1.53s = **1.42×**
+- Wall: 1.96s → 1.44s median = **1.36×** (middle half 1.32–1.38×)
+- CPU time: 2.16s → 1.59s = **1.34×**
 - Verdict: faster. Full report: `.fast/report.md` + `.fast/report.svg`.
 
 Re-run spot check after committing (same sink value, so outputs identical
-with ports on vs off):
+with ports on vs off; timings vary by machine load):
 
 ```text
 $ node .fast-probe.mjs
@@ -74,8 +108,8 @@ requests wait on Firestore, PayMongo, and Telegram `fetch`. The measured
 win comes from long synthetic strings. Productionizing would require Linux
 `.node` binaries in the functions deploy bundle plus a TypeScript fallback
 loader — effort and deploy risk for ~zero production gain. The value here
-is the record: ports, probe, and numbers, reproducible locally with
-`FAST_ANYTHING_DISABLE=1` to compare against the original.
+is the record: ports, probe, and numbers, reproducible locally after the
+enable steps above (compare with `FAST_ANYTHING_DISABLE=1`).
 
 Undo locally: `fast-anything disable functions.lib.telegram_api.escapeMd`
 (and `stripMarkdownV2`), or set `FAST_ANYTHING_DISABLE=1` for one run.

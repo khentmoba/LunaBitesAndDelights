@@ -8,7 +8,7 @@
   <text x="720" y="92" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#e6edf3" text-anchor="end">1.96s</text>
   <rect x="420" y="100" width="300" height="16" rx="4" fill="#30363d"/>
   <text x="420" y="146" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8b949e">Rust</text>
-  <text x="720" y="146" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#e6edf3" text-anchor="end">1.43s</text>
-  <rect x="420" y="154" width="218.0" height="16" rx="4" fill="#f74c00"/>
+  <text x="720" y="146" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#e6edf3" text-anchor="end">1.44s</text>
+  <rect x="420" y="154" width="220.5" height="16" rx="4" fill="#f74c00"/>
   <text x="32" y="196" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#8b949e">functions.lib.telegram_api.escapeMd → Rust · 2.3× per call · 759/759 calls verified   functions.lib.telegram_api.stripMarkdownV2 → Rust · 1.5× per call · 708/708 calls verified</text>
 </svg>

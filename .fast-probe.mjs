@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 const require = createRequire(import.meta.url);
-const root = join(dirname(fileURLToPath(import.meta.url)), '') + '\\';
+const root = dirname(fileURLToPath(import.meta.url));
 const F = (p) => require(join(root, 'functions', 'lib', p));
 
 const daily = F('reporting/daily_stats.js');

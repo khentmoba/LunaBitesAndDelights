@@ -2,6 +2,7 @@
 //! Check it with:  fast-anything verify functions.lib.telegram_api.escapeMd
 
 use napi::bindgen_prelude::*;
+use napi::{JsNumber, JsString};
 use napi_derive::napi;
 
 /// Telegram MarkdownV2 reserved characters that get a preceding backslash:
@@ -37,24 +38,16 @@ fn escape_str(s: &str) -> String {
     out
 }
 
-/// Mirrors JS `String(text ?? '')` for the JSON values napi hands us:
-/// string as-is, number via JS Number#toString, boolean as "true"/"false",
-/// null/undefined as "", arrays/objects via implicit Object#toString is not
-/// reproduced exactly (recorded calls only pass strings/numbers).
-fn js_string(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::Null => String::new(),
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        serde_json::Value::Number(n) => js_number_to_string(n.as_f64().unwrap_or(f64::NAN)),
-        other => other.to_string(),
-    }
-}
-
-/// JS `Number.prototype.toString()` (radix 10) for ordinary magnitudes.
-/// Integers print without a decimal point; other values use Rust's shortest
-/// round-trip formatting, which agrees with V8 for the magnitudes seen here.
-fn js_number_to_string(mut x: f64) -> String {
+/// JS `Number.prototype.toString()` (radix 10), including the exponent-form
+/// thresholds: plain notation only for `1e-6 <= |x| < 1e21`. Outside that
+/// range JS uses exponent form (`1e+21`, `9.99e-7`, `5e-324`).
+///
+/// Rust's `Display` for f64 never emits exponent notation (it prints the
+/// full decimal expansion), so decide the form from the magnitude here:
+/// inside the range, format plain and strip a trailing `.0`; outside it,
+/// take Rust's `{:e}` shortest form and normalize the exponent to the JS
+/// shape (`e+21`, `e-7`).
+fn js_number_to_string(x: f64) -> String {
     if x.is_nan() {
         return "NaN".to_owned();
     }
@@ -64,64 +57,81 @@ fn js_number_to_string(mut x: f64) -> String {
     if x == 0.0 {
         return "0".to_owned(); // JS: String(-0) === "0"
     }
-    // Keep integers exact up to 2^53 and print them without ".0".
-    if x.fract() == 0.0 && x.abs() < 9_007_199_254_740_992.0 {
-        let n = x as i64;
-        if (n as f64) == x {
-            return n.to_string();
-        }
+    let abs = x.abs();
+    if !(1e-6..1e21).contains(&abs) {
+        // JS exponent form. Rust `{:e}` gives the same shortest digits
+        // (e.g. "1e21", "9.99e-7", "5e-324"); normalize the sign.
+        return normalize_rust_exponent(&format!("{:e}", x));
     }
     let s = format!("{}", x);
-    // Rust may use exponent form where JS still uses plain notation for
-    // 1e-6 <= |x| < 1e21; expand those back to plain decimal.
-    if s.contains(['e', 'E']) {
-        // Parse mantissa/exponent and rebuild plain digits.
-        if let Some(expanded) = expand_exponent(&s) {
-            return expanded;
+    // Rust may print integral values without a fraction already; strip a
+    // trailing ".0"-style fraction defensively.
+    if x.fract() == 0.0 {
+        if let Some(dot) = s.find('.') {
+            if s[dot + 1..].chars().all(|c| c == '0') {
+                return s[..dot].to_owned();
+            }
         }
     }
-    // Rust prints "-0" never here (handled above); guard anyway.
-    let _ = &mut x;
     s
 }
 
-fn expand_exponent(s: &str) -> Option<String> {
-    let (mantissa, exp_str) = s.split_once(['e', 'E'])?;
-    let exp: i32 = exp_str.parse().ok()?;
-    let negative = mantissa.starts_with('-');
-    let mantissa = mantissa.trim_start_matches('-');
-    let (int_part, frac_part) = match mantissa.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (mantissa, ""),
+/// Rust emits e.g. `1e21`, `9.99e-7`, `5e-324`; JS emits `1e+21`, `9.99e-7`.
+/// Ensure the exponent carries an explicit `+` for positive exponents and
+/// has no leading zeros.
+fn normalize_rust_exponent(s: &str) -> String {
+    let Some((mantissa, exp_str)) = s.split_once(['e', 'E']) else {
+        return s.to_owned();
     };
-    let digits: String = format!("{}{}", int_part, frac_part);
-    let point = int_part.len() as i32 + exp;
-    let mut out = String::new();
-    if negative {
-        out.push('-');
-    }
-    if point <= 0 {
-        out.push_str("0.");
-        for _ in 0..(-point) {
-            out.push('0');
-        }
-        out.push_str(&digits);
-    } else if (point as usize) >= digits.len() {
-        out.push_str(&digits);
-        for _ in 0..(point as usize - digits.len()) {
-            out.push('0');
-        }
+    let exp: i32 = match exp_str.parse() {
+        Ok(v) => v,
+        Err(_) => return s.to_owned(),
+    };
+    if exp >= 0 {
+        format!("{}e+{}", mantissa, exp)
     } else {
-        let p = point as usize;
-        out.push_str(&digits[..p]);
-        out.push('.');
-        out.push_str(&digits[p..]);
+        format!("{}e{}", mantissa, exp)
     }
-    Some(out)
+}
+
+/// Mirrors JS `String(text ?? '')` for escapeMd's declared input type
+/// (`string | number | null | undefined`), using the typed napi value so
+/// `undefined` and non-finite numbers survive the boundary instead of
+/// throwing inside serde_json conversion.
+///
+/// - String: the string itself. Number: JS `Number#toString`.
+/// - Boolean: "true"/"false" (matches `String(bool)`).
+/// - Null/Undefined: "" (the `?? ''`).
+/// - Object/Array: `String(value)` via `napi_coerce_to_string` (matches JS
+///   `String([1,2]) === "1,2"`, `String({}) === "[object Object]"`).
+/// - Symbol/BigInt/Function/External: also coerced; `String(symbol)` throws
+///   in JS, but callers never pass those (documented divergence).
+fn js_string_input(text: Unknown<'_>) -> Result<String> {
+    match text.get_type()? {
+        ValueType::Undefined | ValueType::Null => Ok(String::new()),
+        ValueType::String => {
+            // Safety: checked the type above, so the cast cannot fail.
+            let js_str: JsString<'_> = unsafe { text.cast()? };
+            Ok(js_str.into_utf8()?.into_owned()?)
+        }
+        ValueType::Number => {
+            let js_num: JsNumber<'_> = unsafe { text.cast()? };
+            Ok(js_number_to_string(js_num.get_double()?))
+        }
+        ValueType::Boolean => {
+            let b: bool = unsafe { text.cast()? };
+            Ok(b.to_string())
+        }
+        _ => {
+            // Arrays, objects, etc.: let the engine do `String(value)`.
+            let coerced = text.coerce_to_string()?;
+            Ok(coerced.into_utf8()?.into_owned()?)
+        }
+    }
 }
 
 #[napi(js_name = "escapeMd", catch_unwind)]
-pub fn escape_md(text: serde_json::Value) -> Result<serde_json::Value> {
-    let input = js_string(&text);
-    Ok(serde_json::Value::String(escape_str(&input)))
+pub fn escape_md(text: Unknown<'_>) -> Result<String> {
+    let input = js_string_input(text)?;
+    Ok(escape_str(&input))
 }

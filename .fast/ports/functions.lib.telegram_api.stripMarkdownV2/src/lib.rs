@@ -2,6 +2,7 @@
 //! Check it with:  fast-anything verify functions.lib.telegram_api.stripMarkdownV2
 
 use napi::bindgen_prelude::*;
+use napi::JsString;
 use napi_derive::napi;
 
 /// Telegram MarkdownV2 reserved characters (same set escapeMd escapes).
@@ -15,17 +16,21 @@ fn is_reserved(b: u8) -> bool {
 }
 
 #[napi(js_name = "stripMarkdownV2", catch_unwind)]
-pub fn strip_markdown_v2(text: serde_json::Value) -> Result<serde_json::Value> {
-    let s = match &text {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Null => "null".to_owned(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        serde_json::Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    };
+pub fn strip_markdown_v2(text: Unknown<'_>) -> Result<String> {
+    // JS original: `text.replace(...)` — throws TypeError for non-strings
+    // (and for undefined/null, which have no `replace`). Mirror that: only
+    // accept actual strings; anything else is an error, never a coercion.
+    if text.get_type()? != ValueType::String {
+        return Err(Error::from_reason(
+            "text.replace is not a function",
+        ));
+    }
+    // Safety: checked the type above, so the cast cannot fail.
+    let js_str: JsString<'_> = unsafe { text.cast()? };
+    let s = js_str.into_utf8()?.into_owned()?;
     let bytes = s.as_bytes();
     if !bytes.contains(&b'\\') {
-        return Ok(serde_json::Value::String(s));
+        return Ok(s);
     }
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -44,5 +49,5 @@ pub fn strip_markdown_v2(text: serde_json::Value) -> Result<serde_json::Value> {
             i = j;
         }
     }
-    Ok(serde_json::Value::String(out))
+    Ok(out)
 }
