@@ -12,6 +12,11 @@ import {
 const GENERIC_FAIL = 'Invalid username or password';
 const GENERIC_PIN_FAIL = 'Invalid PIN. Please try again.';
 const PIN_RE = /^[0-9]{4,8}$/;
+// New PINs must be 6-8 digits: a 4-digit PIN has only 10,000 possibilities,
+// and the binding global failure budget still allows ~1,920 guesses/day
+// across rotating IPs. Login keeps accepting legacy 4-digit PINs so existing
+// staff are not locked out; they upgrade on their next PIN change.
+const NEW_PIN_RE = /^[0-9]{6,8}$/;
 export const MAX_PASSWORD_LENGTH = 200;
 
 export function isValidPasswordInput(password: unknown): password is string {
@@ -539,8 +544,8 @@ export const updateStaffPin = onCall(
 
   const currentPassword = parseCurrentPassword(request.data?.currentPassword);
   const newPin = cleanStr(request.data?.newPin, 16, 'newPin');
-  if (!PIN_RE.test(newPin)) {
-    throw new HttpsError('invalid-argument', 'PIN must be between 4 and 8 digits');
+  if (!NEW_PIN_RE.test(newPin)) {
+    throw new HttpsError('invalid-argument', 'PIN must be between 6 and 8 digits');
   }
 
   const username = staffDocIdFromUid(uid);

@@ -573,12 +573,10 @@ export const updateMenuOverride = onCall(async (request) => {
         items: currentItems,
         customItems: nextCustom,
         updatedAt,
-        updatedBy,
       });
       tx.set(publicRef, {
         ...buildMenuPublicState(currentItems, nextCustom),
         updatedAt,
-        updatedBy,
       });
       return { itemId, items: currentItems, customItems: nextCustom };
     }
@@ -588,12 +586,10 @@ export const updateMenuOverride = onCall(async (request) => {
       items: nextItems,
       customItems: currentCustom,
       updatedAt,
-      updatedBy,
     });
     tx.set(publicRef, {
       ...buildMenuPublicState(nextItems, currentCustom),
       updatedAt,
-      updatedBy,
     });
     return { itemId, items: nextItems, customItems: currentCustom };
   });
@@ -628,12 +624,10 @@ export const saveCustomMenuItem = onCall(async (request) => {
       items: currentItems,
       customItems: nextCustomItems,
       updatedAt,
-      updatedBy,
     });
     tx.set(publicRef, {
       ...buildMenuPublicState(currentItems, nextCustomItems),
       updatedAt,
-      updatedBy,
     });
     return { item, items: currentItems, customItems: nextCustomItems };
   });
@@ -668,12 +662,10 @@ export const deleteCustomMenuItem = onCall(async (request) => {
       items: currentItems,
       customItems: nextCustomItems,
       updatedAt,
-      updatedBy,
     });
     tx.set(publicRef, {
       ...buildMenuPublicState(currentItems, nextCustomItems),
       updatedAt,
-      updatedBy,
     });
     return { itemId, items: currentItems, customItems: nextCustomItems };
   });

@@ -1493,6 +1493,87 @@ test('registerStaffServiceWorker registers immediately when document is already 
   }
 });
 
+test('gate leaveScreen clears the POS cart and checkout draft on forced expiry (F11)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/',
+  });
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    sessionStorage: globalThis.sessionStorage,
+    CustomEvent: globalThis.CustomEvent,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  const log = [];
+  let emit = () => {};
+  globalThis.__gateStubs = {
+    log,
+    cached: () => ({ username: 'admin', role: 'admin' }),
+    watch(fn) { emit = fn; return () => {}; },
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (!context.parentURL?.includes('app/src/staff/gate.ts')) return nextResolve(specifier, context);
+      const map = {
+        '../kiosk/staff-hint.ts': 'stub://f11-hint',
+        './cache.ts': 'stub://f11-cache',
+        './login.ts': 'stub://f11-login',
+        './nav.ts': 'stub://f11-nav',
+        './router.ts': 'stub://f11-router',
+        './session.ts': 'stub://f11-session',
+        './ui.ts': 'stub://f11-ui',
+      };
+      return map[specifier] ? { url: map[specifier], shortCircuit: true } : nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://f11-hint') return stub(url, 'export const hasStoredStaffUser = () => Promise.resolve(true);');
+      if (url === 'stub://f11-cache') return stub(url, 'export const clearStaffCaches = () => globalThis.__gateStubs.log.push("clear");');
+      if (url === 'stub://f11-login') return stub(url, 'export const mountLogin = () => { globalThis.__gateStubs.log.push("login"); return () => {}; };');
+      if (url === 'stub://f11-nav') return stub(url, 'export const syncStaffRole = () => {};');
+      if (url === 'stub://f11-router') {
+        return stub(url, 'export const startRouter = () => globalThis.__gateStubs.log.push("start"); export const stopRouter = () => globalThis.__gateStubs.log.push("stop");');
+      }
+      if (url === 'stub://f11-session') {
+        return stub(url, 'export const cachedStaff = () => globalThis.__gateStubs.cached(); export const currentStaff = () => globalThis.__gateStubs.cached(); export const watchStaff = (fn) => { globalThis.__gateStubs.watch(fn); return () => {}; };');
+      }
+      if (url === 'stub://f11-ui') return stub(url, 'export const closeAllDialogs = () => {};');
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    const { cart } = await import('../../app/src/kiosk/cart.ts');
+    const { DRAFT, PENDING, save } = await import('../../app/src/kiosk/handoff.ts');
+    cart.add({ id: 'x1', name: 'Test Item', emoji: '', imageUrl: '', variant: '', price: 50, quantity: 1 });
+    save(DRAFT, { name: 'Left Behind', phone: '09170000000' });
+    save(PENDING, { orderId: 'leftover' });
+    assert.equal(cart.totalCount(), 1);
+    assert.ok(dom.window.sessionStorage.getItem(DRAFT));
+
+    const { gate } = await import(`../../app/src/staff/gate.ts?f11=${Date.now()}`);
+    const root = dom.window.document.getElementById('root');
+    gate(root);
+    assert.equal(cart.totalCount(), 1, 'mounting the gate must not clear an in-progress cart');
+
+    emit(null);
+    assert.equal(cart.totalCount(), 0, 'forced expiry must clear the cart');
+    assert.equal(dom.window.sessionStorage.getItem(DRAFT), null, 'forced expiry must clear the checkout draft');
+    assert.equal(dom.window.sessionStorage.getItem(PENDING), null, 'forced expiry must clear the pending handoff');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__gateStubs;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.CustomEvent = prev.CustomEvent;
+    dom.window.close();
+  }
+});
+
 test('mountLogin clears submitted password from DOM even on successful verification', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/',
@@ -3143,6 +3224,212 @@ test('mountMenuManager: a load gone stale via mutation clears refreshing and doe
     globalThis.cancelAnimationFrame = prevCAF;
     globalThis.addEventListener = prevAdd;
     globalThis.removeEventListener = prevRem;
+    dom.window.close();
+  }
+});
+
+test('mountMenuManager slim-first load: photo-bearing custom item triggers a second full-doc fetch and merges bytes (F10)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener, fetch: globalThis.fetch,
+    AbortController: globalThis.AbortController, sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.AbortController = dom.window.AbortController;
+
+  const str = (value) => ({ stringValue: value });
+  const num = (value) => ({ integerValue: String(value) });
+  const bool = (value) => ({ booleanValue: value });
+  const mapVal = (fields) => ({ mapValue: { fields } });
+  const doc = (fields) => ({ fields });
+  const slimDoc = doc({
+    items: mapVal({}),
+    customItems: mapVal({
+      custom_test: mapVal({
+        id: str('custom_test'), name: str('Test Special'), description: str(''),
+        price: num(120), sectionId: str('drinks'), hasImage: bool(true),
+      }),
+    }),
+  });
+  const fullDoc = doc({
+    items: mapVal({}),
+    customItems: mapVal({
+      custom_test: mapVal({
+        id: str('custom_test'), name: str('Test Special'), description: str(''),
+        price: num(120), sectionId: str('drinks'),
+        imageDataUrl: str('data:image/png;base64,iVBORw0KGgo='),
+      }),
+    }),
+  });
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    const isPublic = String(url).includes('menuPublic');
+    return { status: 200, ok: true, json: async () => (isPublic ? slimDoc : fullDoc) };
+  };
+  globalThis.__mmStubs = {
+    callFn: async () => ({ success: true }),
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inGraph =
+        parent.includes('app/src/staff/menu-manager.ts') ||
+        parent.includes('app/src/staff/nav.ts') ||
+        parent.includes('app/src/staff/call.ts');
+      if (inGraph && specifier === '../kiosk/firebase.ts') return { url: 'stub://mm10-firebase', shortCircuit: true };
+      if (inGraph && specifier === '../kiosk/snackbar.ts') return { url: 'stub://mm10-snack', shortCircuit: true };
+      if (
+        (parent.includes('app/src/staff/call.ts') ||
+          parent.includes('app/src/staff/nav.ts') ||
+          parent.includes('app/src/staff/menu-manager.ts')) &&
+        specifier === './session.ts'
+      ) {
+        return { url: 'stub://mm10-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://mm10-firebase') return stub(url, 'export const callFn = (...a) => globalThis.__mmStubs.callFn(...a);');
+      if (url === 'stub://mm10-snack') return stub(url, 'export const snack = () => {};');
+      if (url === 'stub://mm10-session') {
+        return stub(url, 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {}; export const cachedStaff = () => null;');
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 40));
+  try {
+    clearStaffCaches();
+    const { mountMenuManager } = await import(`../../app/src/staff/menu-manager.ts?mm10=${Date.now()}-${Math.random()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountMenuManager(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+    assert.equal(fetchedUrls.length, 2, 'slim doc then full doc for the photo');
+    assert.ok(fetchedUrls[0].includes('menuPublic'), 'slim public doc is fetched first');
+    assert.ok(fetchedUrls[1].includes('menuOverrides'), 'full doc is fetched second for photo bytes');
+    assert.match(root.textContent || '', /Test Special/, 'custom item renders');
+    const editBtn = root.querySelector('[data-edit-custom="custom_test"]');
+    assert.ok(editBtn, 'custom item has an edit control');
+    dispose();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__mmStubs;
+    clearStaffCaches();
+    globalThis.fetch = prev.fetch;
+    globalThis.AbortController = prev.AbortController;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.HTMLElement = prev.HTMLElement;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+    globalThis.addEventListener = prev.addEventListener;
+    globalThis.removeEventListener = prev.removeEventListener;
+    dom.window.close();
+  }
+});
+
+test('mountMenuManager slim-first load: slim 404 with failing full doc surfaces an error instead of an empty catalog (F10 blocker)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener, fetch: globalThis.fetch,
+    AbortController: globalThis.AbortController, sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.AbortController = dom.window.AbortController;
+
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    if (String(url).includes('menuPublic')) {
+      return { status: 404, ok: false, json: async () => ({}) };
+    }
+    return { status: 503, ok: false, json: async () => ({}) };
+  };
+  globalThis.__mmStubs = {
+    callFn: async () => ({ success: true }),
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inGraph =
+        parent.includes('app/src/staff/menu-manager.ts') ||
+        parent.includes('app/src/staff/nav.ts') ||
+        parent.includes('app/src/staff/call.ts');
+      if (inGraph && specifier === '../kiosk/firebase.ts') return { url: 'stub://mm10b-firebase', shortCircuit: true };
+      if (inGraph && specifier === '../kiosk/snackbar.ts') return { url: 'stub://mm10b-snack', shortCircuit: true };
+      if (
+        (parent.includes('app/src/staff/call.ts') ||
+          parent.includes('app/src/staff/nav.ts') ||
+          parent.includes('app/src/staff/menu-manager.ts')) &&
+        specifier === './session.ts'
+      ) {
+        return { url: 'stub://mm10b-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://mm10b-firebase') return stub(url, 'export const callFn = (...a) => globalThis.__mmStubs.callFn(...a);');
+      if (url === 'stub://mm10b-snack') return stub(url, 'export const snack = () => {};');
+      if (url === 'stub://mm10b-session') {
+        return stub(url, 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {}; export const cachedStaff = () => null;');
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 40));
+  try {
+    clearStaffCaches();
+    const { mountMenuManager } = await import(`../../app/src/staff/menu-manager.ts?mm10b=${Date.now()}-${Math.random()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountMenuManager(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+    assert.equal(fetchedUrls.length, 2, 'slim probe then full-doc fallback');
+    assert.match(root.textContent || '', /Could not load/, 'load failure is surfaced, not cached as an empty catalog');
+    const { peekCache } = await import(`../../app/src/staff/cache.ts?mm10b-cache=${Date.now()}`);
+    assert.equal(peekCache('menu-config'), null, 'failed load must not cache an empty catalog');
+    dispose();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__mmStubs;
+    clearStaffCaches();
+    globalThis.fetch = prev.fetch;
+    globalThis.AbortController = prev.AbortController;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.HTMLElement = prev.HTMLElement;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+    globalThis.addEventListener = prev.addEventListener;
+    globalThis.removeEventListener = prev.removeEventListener;
     dom.window.close();
   }
 });

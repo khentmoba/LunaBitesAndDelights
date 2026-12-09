@@ -483,7 +483,10 @@ export async function fetchActiveOrders(
   return { orders, scanned, truncated };
 }
 
-export const getActiveOrders = onCall(async (request) => {
+// 120s: the client allows 60s (kds-feed/dashboard), so the server must
+// outlive it — a slow-but-finite scan that completes and caches beats a
+// client timeout at the exact moment the platform kills the invocation.
+export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) => {
   requireStaff(request); // #6 + #7
   const db = getFirestore();
   const includeCompleted = request.data?.includeCompleted === true;
