@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { menuSections } from '../../app/src/data/menu.ts';
 import {
   GENERATED_MENU_CATALOG,
@@ -91,7 +92,6 @@ test('GENERATED_MENU_CATALOG matches app/src/data/menu.ts', () => {
 });
 
 test('menu-config-contract stays in parity with functions/src/menu/overrides.ts', async () => {
-  const { readFileSync } = await import('node:fs');
   const clientContract = await import('../../app/src/kiosk/menu-config-contract.ts');
   const serverSrc = readFileSync(new URL('../../functions/src/menu/overrides.ts', import.meta.url), 'utf8');
   const parseNum = (name) => {
@@ -112,4 +112,51 @@ test('menu-config-contract stays in parity with functions/src/menu/overrides.ts'
   );
   assert.deepEqual([...clientContract.MENU_SECTION_IDS], parseList('MENU_SECTION_IDS'));
   assert.deepEqual([...clientContract.DRINK_SUBGROUP_IDS], parseList('DRINK_SUBGROUP_IDS'));
+});
+
+function ldJsonBlocks(file) {
+  const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+  return [...src.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+}
+
+// Note: set-membership pins the price range and rejects impossible prices,
+// but a stale interior price that still equals another item's price passes.
+// Name-mapping would close that gap; it is blocked today by synthetic combo
+// items with no menu.ts counterpart, so the gap is accepted deliberately.
+function offerPrices(node, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) offerPrices(child, out);
+    return out;
+  }
+  if (node['@type'] === 'Offer' && (typeof node.price === 'string' || typeof node.price === 'number')) out.push(Number(node.price));
+  for (const value of Object.values(node)) {
+    if (value && typeof value === 'object') offerPrices(value, out);
+  }
+  return out;
+}
+
+test('storefront JSON-LD prices stay in parity with menu.ts', () => {
+  const allPrices = new Set(menuItems.flatMap((item) => linePrices(item)));
+  const minPrice = Math.min(...allPrices);
+  const maxPrice = Math.max(...allPrices);
+
+  const homeBlocks = ldJsonBlocks('../../app/src/pages/index.astro');
+  assert.ok(homeBlocks.length > 0, 'index.astro has no JSON-LD block to check');
+  const priceRange = homeBlocks.flatMap((b) => (typeof b.priceRange === 'string' ? [b.priceRange] : []));
+  assert.ok(priceRange.length > 0, 'index.astro JSON-LD has no priceRange to check');
+  for (const range of priceRange) {
+    const bounds = range.replace(/[₱\s]/g, '').split('–').map(Number);
+    assert.equal(bounds.length, 2, `priceRange "${range}" is not a min–max pair`);
+    assert.equal(bounds[0], minPrice, `priceRange min ${bounds[0]} != cheapest menu price ${minPrice}`);
+    assert.equal(bounds[1], maxPrice, `priceRange max ${bounds[1]} != priciest menu price ${maxPrice}`);
+  }
+
+  const menuBlocks = ldJsonBlocks('../../app/src/pages/menu/index.astro');
+  assert.ok(menuBlocks.length > 0, 'menu/index.astro has no JSON-LD block to check');
+  const prices = menuBlocks.flatMap((b) => offerPrices(b));
+  assert.ok(prices.length > 0, 'menu/index.astro JSON-LD has no Offer prices to check');
+  for (const price of prices) {
+    assert.ok(allPrices.has(price), `JSON-LD Offer price ₱${price} is not a price menu.ts can charge`);
+  }
 });

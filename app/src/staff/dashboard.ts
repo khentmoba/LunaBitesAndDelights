@@ -9,7 +9,7 @@ import { peekCache, writeCache } from './cache.ts';
 import { staffCall } from './call.ts';
 import { bindStaffNav, isTelegramSummaryInFlight, staffNav, triggerTelegramSummary } from './nav.ts';
 import { logout, type Staff } from './session.ts';
-import { diagonals, esc, go, icon, int, showDialog } from './ui.ts';
+import { diagonals, esc, ERROR, go, icon, int, showDialog, SUCCESS } from './ui.ts';
 
 interface Tile {
   orderNumber: string;
@@ -58,6 +58,7 @@ const ACTIONS: { icon: IconName; title: string; sub: string; color: string; act:
   { icon: 'telegram_rounded', title: 'Daily Summary', sub: 'Send to Telegram', color: 'var(--info)', act: 'telegram' },
   { icon: 'menu_book_rounded', title: 'Menu Manager', sub: 'Stock & live prices', color: 'var(--success)', act: 'menu' },
   { icon: 'leaderboard_rounded', title: 'Lifetime Sales', sub: 'History & best sellers', color: 'var(--pink-ink)', act: 'lifetime' },
+  { icon: 'pin_rounded', title: 'Change PIN', sub: 'Set a new quick sign-in PIN', color: 'var(--warning)', act: 'pin' },
 ];
 
 export function orderTile(o: Tile): string {
@@ -83,6 +84,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   let orders: Tile[] = [];
   let hasCachedData = false;
   let allOrders: Tile[] | null = null;
+  let lastRenderSig = '';
   let disposed = false;
   let fetchSeq = 0;
 
@@ -181,6 +183,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const auth = error !== null && errorIsAuth;
     const recent = orders.slice(0, 10);
     const sendingReport = isTelegramSummaryInFlight();
+    const sig = JSON.stringify({ stats, recent, error, auth, loading: loading && !hasCachedData, sendingReport, admin: staff?.isAdmin === true, user: staff?.username ?? '' });
+    if (sig === lastRenderSig) return;
+    lastRenderSig = sig;
     const activeAct = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('button[data-act]')?.dataset.act ?? null;
     el.innerHTML = `
 <header class="dhead" data-ga>
@@ -239,6 +244,84 @@ ${
     if (activeAct) {
       el.querySelector<HTMLElement>(`button[data-act="${activeAct}"]`)?.focus();
     }
+  }
+
+  function openPinDialog() {
+    const d = showDialog(`
+<h2 class="sdialog__title">${icon('pin_rounded')}<span>CHANGE PIN</span></h2>
+<form data-pin-form novalidate>
+  <div class="sdialog__content">
+    <div class="pinchange">
+      <label class="login__field"><span class="login__label">CURRENT PASSWORD</span>
+        <span class="login__input">${icon('lock_outline_rounded')}<input name="currentPassword" type="password" autocomplete="current-password" enterkeyhint="next" placeholder="Confirm your password"></span>
+      </label>
+      <label class="login__field"><span class="login__label">NEW PIN (6–8 DIGITS)</span>
+        <span class="login__input">${icon('pin_rounded')}<input name="newPin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" enterkeyhint="next" placeholder="New PIN"></span>
+      </label>
+      <label class="login__field"><span class="login__label">CONFIRM NEW PIN</span>
+        <span class="login__input">${icon('pin_rounded')}<input name="confirmPin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" enterkeyhint="go" placeholder="Repeat new PIN"></span>
+      </label>
+      <p class="pinchange__err" role="alert" data-pin-error hidden></p>
+    </div>
+  </div>
+  <div class="sdialog__actions">
+    <button type="button" class="sdialog__text" data-pin-cancel>CANCEL</button>
+    <button type="submit" class="sdialog__go" data-pin-save>CHANGE PIN</button>
+  </div>
+</form>`);
+    const form = d.querySelector<HTMLFormElement>('[data-pin-form]')!;
+    const errEl = d.querySelector<HTMLElement>('[data-pin-error]')!;
+    const saveBtn = d.querySelector<HTMLButtonElement>('[data-pin-save]')!;
+    const cancelBtn = d.querySelector<HTMLButtonElement>('[data-pin-cancel]')!;
+    const currentEl = d.querySelector<HTMLInputElement>('[name="currentPassword"]')!;
+    const newEl = d.querySelector<HTMLInputElement>('[name="newPin"]')!;
+    const confirmEl = d.querySelector<HTMLInputElement>('[name="confirmPin"]')!;
+    const showError = (msg: string) => {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    };
+    cancelBtn.addEventListener('click', () => d.close());
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (disposed || saveBtn.disabled) return;
+      const currentPassword = currentEl.value;
+      const newPin = newEl.value.trim();
+      const confirmPin = confirmEl.value.trim();
+      if (!currentPassword) return showError('Enter your current password.');
+      if (!/^[0-9]{6,8}$/.test(newPin)) return showError('New PIN must be 6–8 digits.');
+      if (newPin !== confirmPin) return showError('New PINs do not match.');
+      void (async () => {
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      errEl.hidden = true;
+      try {
+        // `logoutOnAuth: false`: updateStaffPin throws permission-denied for a
+        // wrong current password, which staffCall would otherwise classify as
+        // session expiry and log the staffer out mid-dialog.
+        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 30, logoutOnAuth: false });
+        if (disposed || !d.isConnected) return;
+        if (res.ok && res.data.success === true) {
+          d.close();
+          snack('PIN changed. Use it next time you sign in.', { color: SUCCESS, square: true });
+          return;
+        }
+        if (!res.ok && res.kind === 'auth') {
+          d.close();
+          snack(res.message, { color: ERROR, square: true });
+          return;
+        }
+        showError(res.ok ? (res.data.message ?? 'PIN change failed.') : res.message);
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+      } catch {
+        if (disposed || !d.isConnected) return;
+        showError('Could not reach the server. Try again.');
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+      }
+      })();
+    });
+    currentEl.focus();
   }
 
   async function showSheet() {
@@ -309,6 +392,7 @@ ${
       if (isTelegramSummaryInFlight() || !getStaff()) return;
       void triggerTelegramSummary(() => !disposed);
     }
+    else if (act === 'pin') { if (getStaff()) openPinDialog(); }
   });
 
   let resizeRaf = 0;

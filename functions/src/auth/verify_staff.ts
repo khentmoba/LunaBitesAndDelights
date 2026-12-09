@@ -16,7 +16,7 @@ const PIN_RE = /^[0-9]{4,8}$/;
 // and the binding global failure budget still allows ~1,920 guesses/day
 // across rotating IPs. Login keeps accepting legacy 4-digit PINs so existing
 // staff are not locked out; they upgrade on their next PIN change.
-const NEW_PIN_RE = /^[0-9]{6,8}$/;
+export const NEW_PIN_RE = /^[0-9]{6,8}$/;
 export const MAX_PASSWORD_LENGTH = 200;
 
 export function isValidPasswordInput(password: unknown): password is string {

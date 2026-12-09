@@ -9,12 +9,14 @@
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { pinIndexDocId, staffPinPepperFromEnv, fetchAllStaffAccountDocs } = require('../lib/auth/verify_staff');
+const { pinIndexDocId, staffPinPepperFromEnv, fetchAllStaffAccountDocs, NEW_PIN_RE } = require('../lib/auth/verify_staff');
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
 const USERNAME_RE = /^[a-z0-9._-]{2,64}$/;
-const PIN_RE = /^[0-9]{4,8}$/;
+// Mirrors updateStaffPin's NEW_PIN_RE: new PINs are 6-8 digits so a 4-digit
+// PIN set here cannot silently persist below the policy floor.
+const PIN_RE = NEW_PIN_RE;
 
 /**
  * The staff account already using `pin`, or null. PIN sign-in scans accounts
@@ -60,7 +62,7 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
     throw new Error('Invalid password (must be at least 8 characters)');
   }
   if (pin !== undefined && (typeof pin !== 'string' || !PIN_RE.test(pin))) {
-    throw new Error('Invalid PIN (must be 4-8 digits)');
+    throw new Error('Invalid PIN (must be 6-8 digits)');
   }
   if (password === undefined && pin === undefined) {
     throw new Error('Provide at least one of --password / STAFF_PASSWORD or --pin / STAFF_PIN');

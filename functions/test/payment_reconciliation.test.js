@@ -22,6 +22,12 @@ const { settleVerifiedPaidSession } = require('../lib/payments/settlement');
 const { hasMatchingCheckoutSession } = require('../lib/payments/verify_payment');
 const { requireOrderAccess } = require('../lib/payments/verify_payment');
 const { isLiveCheckoutSession, shouldMarkPaymentFailed } = require('../lib/payments/paymongo');
+const {
+  getPaymentExceptions,
+  normalizePaymentExceptionDoc,
+  paymentExceptionListQuery,
+  PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT,
+} = require('../lib/payments/payment_exceptions');
 const { isOrderVisibleInKds, toIsoTimestamp, clampOrdersLimit, isAllowedStatusTransition } = require('../lib/orders/kds');
 const { kdsMirrorDoc, shouldNotifyKitchen } = require('../lib/orders/derived');
 const {
@@ -114,6 +120,178 @@ test('verifyPaymongoSignature validates HMAC-SHA256 and timestamp replay window 
   assert.strictEqual(verifyPaymongoSignature(`t=${t},te=${'z'.repeat(64)}`, rawBody, secret, nowSec), false);
   assert.strictEqual(verifyPaymongoSignature(`t=${t},te=short`, rawBody, secret, nowSec), false);
   assert.strictEqual(verifyPaymongoSignature(undefined, rawBody, secret, nowSec), false);
+});
+
+test('getPaymentExceptions is staff-only and lists OPEN newest-first with bounds', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mkException = (id, patch = {}) => ({
+    id,
+    data: () => ({
+      sessionId: `cs_${id}`,
+      paymentId: `pay_${id}`,
+      orderDocId: `ord_${id}`,
+      referenceNumber: `LU-${id}`,
+      paidCentavos: 6000,
+      expectedCentavos: 6000,
+      reason: 'amount_mismatch',
+      source: 'webhook',
+      status: 'OPEN',
+      lastSeenAt: '2026-12-03T05:00:00.000Z',
+      ...patch,
+    }),
+  });
+  const allDocs = [
+    mkException('old-open', { lastSeenAt: '2026-12-01T05:00:00.000Z' }),
+    mkException('new-open', { lastSeenAt: '2026-12-03T05:00:00.000Z' }),
+    mkException('resolved1', { status: 'RESOLVED', lastSeenAt: '2026-12-02T05:00:00.000Z' }),
+  ];
+  const statusOf = (doc) => {
+    const s = doc.data().status;
+    return typeof s === 'string' && s.length > 0 ? s : 'OPEN';
+  };
+  const byNewest = (docs) => [...docs].sort((a, b) => (a.data().lastSeenAt < b.data().lastSeenAt ? 1 : -1));
+  const col = {
+    where(field, op, value) {
+      assert.strictEqual(field, 'status');
+      return {
+        orderBy() {
+          return {
+            limit(n) {
+              return { async get() { return { docs: byNewest(allDocs.filter((d) => statusOf(d) === value)).slice(0, n) }; } };
+            },
+          };
+        },
+      };
+    },
+    orderBy() {
+      return { limit(n) { return { async get() { return { docs: byNewest(allDocs).slice(0, n) }; } }; } };
+    },
+  };
+  firestoreMod.getFirestore = () => ({ collection: () => col });
+  const asStaff = (data) => ({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  try {
+    await assert.rejects(
+      getPaymentExceptions.run({ data: {} }),
+      (err) => err.code === 'unauthenticated',
+    );
+    await assert.rejects(
+      getPaymentExceptions.run({ auth: { uid: 'cust_1', token: { role: 'customer' } }, data: {} }),
+      (err) => err.code === 'permission-denied',
+    );
+
+    const openRes = await getPaymentExceptions.run(asStaff({}));
+    assert.strictEqual(openRes.success, true);
+    assert.deepStrictEqual(openRes.exceptions.map((e) => e.id), ['new-open', 'old-open']);
+    assert.strictEqual(openRes.exceptions[0].sessionId, 'cs_new-open');
+    assert.strictEqual(openRes.exceptions[0].paidCentavos, 6000);
+
+    const resolvedRes = await getPaymentExceptions.run(asStaff({ status: 'RESOLVED' }));
+    assert.deepStrictEqual(resolvedRes.exceptions.map((e) => e.id), ['resolved1']);
+
+    const allRes = await getPaymentExceptions.run(asStaff({ status: 'ALL', limit: 10 }));
+    assert.deepStrictEqual(allRes.exceptions.map((e) => e.id), ['new-open', 'resolved1', 'old-open']);
+
+    const clamped = await getPaymentExceptions.run(asStaff({ status: 'ALL', limit: 9999 }));
+    assert.strictEqual(clamped.exceptions.length, 3);
+    assert.ok(PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT >= 3);
+
+    const bogus = await getPaymentExceptions.run(asStaff({ status: 'GARBAGE' }));
+    assert.deepStrictEqual(bogus.exceptions.map((e) => e.id), ['new-open', 'old-open'], 'unknown status falls back to OPEN');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('getPaymentExceptions falls back to a bounded scan when the composite index is missing', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mkException = (id, patch = {}) => ({
+    id,
+    data: () => ({
+      sessionId: `cs_${id}`,
+      paymentId: `pay_${id}`,
+      orderDocId: '',
+      referenceNumber: '',
+      paidCentavos: null,
+      expectedCentavos: null,
+      reason: 'order_not_found',
+      source: 'webhook',
+      status: 'OPEN',
+      lastSeenAt: '2026-12-03T05:00:00.000Z',
+      ...patch,
+    }),
+  });
+  const allDocs = [
+    mkException('a', { lastSeenAt: '2026-12-01T05:00:00.000Z' }),
+    mkException('b', { status: 'RESOLVED', lastSeenAt: '2026-12-02T05:00:00.000Z' }),
+    mkException('c', { lastSeenAt: '2026-12-03T05:00:00.000Z' }),
+  ];
+  const indexError = () => {
+    const err = new Error('9 FAILED_PRECONDITION: The query requires an index.');
+    err.code = 9;
+    return err;
+  };
+  const col = {
+    where() {
+      return {
+        orderBy() {
+          return { limit() { return { async get() { throw indexError(); } }; } };
+        },
+      };
+    },
+    orderBy() {
+      return {
+        limit(n) {
+          return {
+            async get() {
+              return { docs: [...allDocs].sort((x, y) => (x.data().lastSeenAt < y.data().lastSeenAt ? 1 : -1)).slice(0, n) };
+            },
+          };
+        },
+      };
+    },
+  };
+  firestoreMod.getFirestore = () => ({ collection: () => col });
+  try {
+    const res = await getPaymentExceptions.run({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data: {} });
+    assert.deepStrictEqual(res.exceptions.map((e) => e.id), ['c', 'a']);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('normalizePaymentExceptionDoc caps fields and nulls non-numeric amounts', () => {
+  const dto = normalizePaymentExceptionDoc('x1', {
+    sessionId: 'cs_1',
+    paidCentavos: '6000',
+    expectedCentavos: 6000,
+    reason: 'r'.repeat(500),
+    status: '',
+    lastSeenAt: '2026-12-03T05:00:00.000Z',
+    expireAt: { toDate: () => new Date('2027-06-01T00:00:00.000Z') },
+  });
+  assert.strictEqual(dto.id, 'x1');
+  assert.strictEqual(dto.paidCentavos, null);
+  assert.strictEqual(dto.expectedCentavos, 6000);
+  assert.strictEqual(dto.reason.length, 300);
+  assert.strictEqual(dto.status, 'OPEN');
+  assert.strictEqual(dto.expireAt, '2027-06-01T00:00:00.000Z');
+  assert.strictEqual(normalizePaymentExceptionDoc('x2', undefined).status, 'OPEN');
+});
+
+test('paymentExceptionListQuery orders ALL without a status filter', () => {
+  const calls = [];
+  const col = {
+    where(...args) { calls.push(['where', ...args]); return { orderBy: () => ({ limit: () => 'filtered' }) }; },
+    orderBy(...args) { calls.push(['orderBy', ...args]); return { limit: () => 'all' }; },
+  };
+  assert.strictEqual(paymentExceptionListQuery(col, 'OPEN', 5), 'filtered');
+  assert.strictEqual(paymentExceptionListQuery(col, 'ALL', 5), 'all');
+  assert.deepStrictEqual(calls, [
+    ['where', 'status', '==', 'OPEN'],
+    ['orderBy', 'lastSeenAt', 'desc'],
+  ]);
 });
 
 test('validateAndPriceItems enforces server prices and rejects tampered totals/variants', () => {

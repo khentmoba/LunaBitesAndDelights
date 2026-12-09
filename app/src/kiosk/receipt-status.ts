@@ -115,7 +115,7 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
   const steps: readonly { label: string; icon: string }[] = [
     { label: 'Received', icon: glyph('hourglass_top_outlined') },
     { label: 'Preparing', icon: glyph('outdoor_grill_outlined') },
-    { label: opts.orderType === 'Delivery' ? 'Ready' : 'Ready', icon: glyph('done_all_rounded') },
+    { label: opts.orderType === 'Delivery' ? 'Ready for rider' : 'Ready for pickup', icon: glyph('done_all_rounded') },
   ];
 
   root.hidden = false;

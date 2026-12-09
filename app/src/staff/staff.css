@@ -100,6 +100,9 @@ html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; ri
 .sdialog__go { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 24px 0 16px; background: var(--plate); color: var(--on-plate); font-size: 12px; font-weight: 800; letter-spacing: 1px; line-height: 1.4; box-shadow: 0 1px 2px rgb(0 0 0 / .3), 0 1px 3px 1px rgb(0 0 0 / .15); }
 .sdialog__go .icon { font-size: 16px; }
 .sdialog__go--danger { padding: 0 24px; background: var(--error); }
+.sdialog__go:disabled { opacity: .55; cursor: default; }
+.pinchange { display: grid; gap: 14px; padding-bottom: 4px; }
+.pinchange__err { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.4; color: var(--error); }
 
 /* ---- Unified staff workspace shell & navigation ---- */
 :root { --snav-h: 54px; --snav-mobile-h: 62px; }
