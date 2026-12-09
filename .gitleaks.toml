@@ -12,6 +12,11 @@ paths = [
   '''(^|/)docs/evidence/fix-firebase-auth-referrer-blocked\.md$''',
   '''(^|/)test/site/receipt-status\.test\.mjs$''',
   '''(^|/)functions/test/emulator/derived-views\.test\.js$''',
+  # Emulator e2e outputs: statusTokens are per-order capabilities minted for the
+  # ephemeral emulator run only (24 random bytes, dead with the emulator).
+  '''(^|/)docs/evidence/ts-kiosk-order-e2e\.json$''',
+  '''(^|/)docs/evidence/ts-staff-e2e\.json$''',
+  '''(^|/)docs/evidence/misc-fees-e2e\.json$''',
   '''(^|/)build/.*''',
 ]
 secrets = [
