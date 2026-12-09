@@ -37,7 +37,7 @@ export interface WatchInactivityOptions {
   pauseWhenHidden?: boolean;
 }
 
-export function watchInactivity(timeoutMs = TIMEOUT_MS, options: WatchInactivityOptions = {}): void {
+export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchInactivityOptions = {}): () => void {
   registerKioskServiceWorker();
   const { pauseWhenHidden = false } = options;
   const dialog = document.createElement('dialog');
@@ -49,6 +49,7 @@ export function watchInactivity(timeoutMs = TIMEOUT_MS, options: WatchInactivity
 <button type="button" class="btn-filled" data-idle-stay>YES, I AM HERE</button>`;
   document.body.append(dialog);
   const count = dialog.querySelector<HTMLElement>('[data-idle-count]')!;
+  const stayButton = dialog.querySelector<HTMLElement>('[data-idle-stay]')!;
 
   let idle = 0;
   let tick = 0;
@@ -82,41 +83,63 @@ export function watchInactivity(timeoutMs = TIMEOUT_MS, options: WatchInactivity
       }
     }, 1000);
   };
-  dialog.addEventListener('cancel', (e) => e.preventDefault());
-  dialog.querySelector('[data-idle-stay]')!.addEventListener('click', () => {
+  const onCancel = (e: Event) => e.preventDefault();
+  const onStay = () => {
     clearInterval(tick);
     tick = 0;
     dialog.close();
     arm(true);
-  });
+  };
+  dialog.addEventListener('cancel', onCancel);
+  stayButton.addEventListener('click', onStay);
   const onActivity = () => arm(false);
   for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const) {
     window.addEventListener(type, onActivity, { passive: true });
   }
+  const onVisibility = () => {
+    if (document.hidden) {
+      clearTimeout(idle);
+      idle = 0;
+      clearInterval(tick);
+      tick = 0;
+      if (dialog.open) dialog.close();
+    } else {
+      arm(true);
+    }
+  };
   if (pauseWhenHidden) {
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        clearTimeout(idle);
-        idle = 0;
-        clearInterval(tick);
-        tick = 0;
-        if (dialog.open) dialog.close();
-      } else {
-        arm(true);
-      }
-    });
+    document.addEventListener('visibilitychange', onVisibility);
   }
-  window.addEventListener('pagehide', () => {
+  const onPageHide = () => {
     clearTimeout(idle);
     idle = 0;
     clearInterval(tick);
     tick = 0;
     if (dialog.open) dialog.close();
-  });
-  window.addEventListener('pageshow', (e) => {
+  };
+  const onPageShow = (e: PageTransitionEvent) => {
     if (e.persisted) arm(true);
-  });
+  };
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onPageShow);
   arm(true);
+
+  return () => {
+    clearTimeout(idle);
+    idle = 0;
+    clearInterval(tick);
+    tick = 0;
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const) {
+      window.removeEventListener(type, onActivity);
+    }
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
+    dialog.removeEventListener('cancel', onCancel);
+    stayButton.removeEventListener('click', onStay);
+    if (dialog.open) dialog.close();
+    dialog.remove();
+  };
 }
 
 /** Navigator.pop: back to the previous kiosk page, else to the given one. */

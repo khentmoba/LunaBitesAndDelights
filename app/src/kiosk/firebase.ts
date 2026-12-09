@@ -10,6 +10,11 @@ import type { Auth } from 'firebase/auth';
 import type { Firestore } from 'firebase/firestore';
 import type { Functions } from 'firebase/functions';
 
+// Emulator ports: build-time env (astro.config.mjs define) overrides the
+// firebase.json defaults for manual runs; the CDP serve-time rewrite
+// (tool/parity/emulator_ports.mjs) retargets the default literals for
+// ephemeral-port E2E. Read inline at each call site so the numeric literal
+// stays adjacent to the host string for that rewrite to match.
 const emulators = import.meta.env?.PUBLIC_FIREBASE_EMULATORS === '1';
 
 const config = {
@@ -58,7 +63,7 @@ export function firebaseAuth(): Promise<Auth> {
   authPromise ??= memo(async () => {
     const [app, authSdk] = await Promise.all([firebaseApp(), import('firebase/auth')]);
     const auth = authSdk.getAuth(app);
-    if (emulators) authSdk.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+    if (emulators) authSdk.connectAuthEmulator(auth, `http://127.0.0.1:${Number(import.meta.env?.LUNA_EMULATOR_AUTH_PORT ?? 9099)}`, { disableWarnings: true });
     return auth;
   }, () => { authPromise = null; });
   return authPromise;
@@ -68,7 +73,7 @@ export function firebaseFunctions(): Promise<Functions> {
   functionsPromise ??= memo(async () => {
     const [app, fns] = await Promise.all([firebaseApp(), import('firebase/functions')]);
     const functions = fns.getFunctions(app, 'us-central1');
-    if (emulators) fns.connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+    if (emulators) fns.connectFunctionsEmulator(functions, '127.0.0.1', Number(import.meta.env?.LUNA_EMULATOR_FUNCTIONS_PORT ?? 5001));
     return functions;
   }, () => { functionsPromise = null; });
   return functionsPromise;
@@ -78,7 +83,7 @@ export function firebaseDb(): Promise<Firestore> {
   dbPromise ??= memo(async () => {
     const [app, fs] = await Promise.all([firebaseApp(), import('firebase/firestore')]);
     const db = fs.getFirestore(app);
-    if (emulators) fs.connectFirestoreEmulator(db, '127.0.0.1', 8080);
+    if (emulators) fs.connectFirestoreEmulator(db, '127.0.0.1', Number(import.meta.env?.LUNA_EMULATOR_FIRESTORE_PORT ?? 8080));
     return db;
   }, () => { dbPromise = null; });
   return dbPromise;

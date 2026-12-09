@@ -248,8 +248,15 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     }
     const now = clock.now();
     if (lastCacheWriteAt === null || now - lastCacheWriteAt >= CACHE_WRITE_THROTTLE_MS) {
-      cache.write(orders);
-      lastCacheWriteAt = now;
+      // An empty board here usually means the live window is still filling
+      // or the poll raced a truncation; overwriting the last-good cached
+      // board would erase the offline paint `open()` relies on. Only a
+      // board already known empty (no cache to protect) may write empty.
+      const cachedBoard = orders.length === 0 ? cache.peek() : null;
+      if (!cachedBoard?.length) {
+        cache.write(orders);
+        lastCacheWriteAt = now;
+      }
     }
     loading = false;
     emit();
@@ -325,6 +332,10 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
         { includeCompleted: showCompleted },
         {
           logoutOnAuth: false,
+          // 60s: the server scan behind this poll can read up to 2,000 docs
+          // on a cold instance; the 15s default callable timeout would
+          // abandon it. Mirrors the reports screens' headroom.
+          timeoutSecs: 60,
           prefix: 'Could not load live orders',
           offline: 'Connection error while loading live orders. Tap RETRY to sync.',
         },
@@ -575,7 +586,11 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    cache.write(orders);
+    // Same empty-board guard as publish(): a feed disposed before its first
+    // publish must not erase the last-good cached board open() paints.
+    if (orders.length > 0 || !cache.peek()?.length) {
+      cache.write(orders);
+    }
     stopTimersAndListener();
     listeners.clear();
   }

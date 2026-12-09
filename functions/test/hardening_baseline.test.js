@@ -1250,7 +1250,7 @@ test('runManualSalesReport blocks concurrent in-flight sends and retries sent-st
 
   assert.equal(evaluateManualReportClaim(undefined, 10_000), 'claimed');
   assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 9_000 }, 10_000), 'in-flight');
-  assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 10_000 - 60_001 }, 10_000), 'claimed');
+  assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 10_000 - 120_001 }, 10_000), 'claimed');
   assert.equal(evaluateManualReportClaim({ status: 'sent', claimedAt: 9_999 }, 10_000), 'claimed');
 
   const origChatIds = telegramChatIds.value;
@@ -1384,7 +1384,7 @@ test('a manual report with unpersistable sent state is not re-sent after the lea
     assert.equal(store.get(guardKey).status, 'sending', 'sent state never persisted');
     assert.deepEqual([...store.get(guardKey).deliveredChatIds].sort(), ['chat1', 'chat2']);
 
-    store.get(guardKey).claimedAt = Date.now() - 61_000;
+    store.get(guardKey).claimedAt = Date.now() - 121_000;
     sends = [];
     const retry = await runManualSalesReport('2026-11-25', { db: fakeDb, aggregate, persistBackoffMs: [0, 0] });
     assert.equal(retry.sent, true);

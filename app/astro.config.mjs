@@ -79,6 +79,14 @@ export default defineConfig({
   devToolbar: { enabled: false },
   integrations: [modulepreloadStaticImports()],
   vite: {
+    define: {
+      // Emulator endpoints for manual runs outside the CDP rewrite
+      // (tool/parity/emulator_ports.mjs). Defaults keep the firebase.json
+      // ports, so the CDP text rewrite still matches when these are unset.
+      'import.meta.env.LUNA_EMULATOR_AUTH_PORT': JSON.stringify(process.env.LUNA_EMULATOR_AUTH_PORT ?? '9099'),
+      'import.meta.env.LUNA_EMULATOR_FIRESTORE_PORT': JSON.stringify(process.env.LUNA_EMULATOR_FIRESTORE_PORT ?? '8080'),
+      'import.meta.env.LUNA_EMULATOR_FUNCTIONS_PORT': JSON.stringify(process.env.LUNA_EMULATOR_FUNCTIONS_PORT ?? '5001'),
+    },
     build: {
       rolldownOptions: {
         output: {

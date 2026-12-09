@@ -270,6 +270,66 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   assert.deepEqual(res.orders.map((o) => o.id), ['ord_new', 'ord_old']);
   assert.equal(res.truncated, false);
 
+  // Truncated fast path (>MAX_SCAN_DOCS active docs): the unordered
+  // status-in subset must NOT be served; the ts-ordered paged scan takes
+  // over instead, so still-active tickets beyond the cap are not dropped.
+  const { MAX_SCAN_DOCS } = require('../lib/orders/kds');
+  const overflowDocs = Array.from({ length: MAX_SCAN_DOCS + 1 }, (_, i) => ({
+    id: `ord_overflow_${i}`,
+    data: () => ({
+      orderNumber: `LU-OV-${i}`,
+      status: 'Pending',
+      total: 10,
+      timestamp: '2026-11-24T08:00:00.000Z',
+    }),
+  }));
+  const orderedDocs = [
+    {
+      id: 'ord_latest',
+      data: () => ({
+        orderNumber: 'LU-LATEST',
+        status: 'Pending',
+        total: 42,
+        timestamp: '2026-11-24T23:00:00.000Z',
+        ts: { toDate: () => new Date('2026-11-24T23:00:00.000Z') },
+      }),
+    },
+  ];
+  const fallthroughDb = {
+    collection() {
+      let whereField = null;
+      const q = {
+        where(field) {
+          whereField = field;
+          return q;
+        },
+        orderBy() { return q; },
+        limit() { return q; },
+        select() { return q; },
+        startAfter() { return q; },
+        async get() {
+          if (whereField === 'status') {
+            return { empty: false, docs: overflowDocs };
+          }
+          return { empty: orderedDocs.length === 0, docs: orderedDocs };
+        },
+      };
+      return q;
+    },
+  };
+  const fallthrough = await fetchActiveOrders(fallthroughDb, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 5,
+    useMirror: true,
+    nowMs: Date.parse('2026-11-25T00:00:00.000Z'),
+  });
+  assert.deepEqual(
+    fallthrough.orders.map((o) => o.id),
+    ['ord_latest'],
+    'truncated fast path must fall through to the ts-ordered scan, not serve the unordered subset',
+  );
+
   // Verify mirror `ts` filtering (7-day lookback) and `ts`-based sort order (late-paid GCash order).
   const { Timestamp } = require('firebase-admin/firestore');
   const nowMs = Date.parse('2026-11-25T12:00:00.000Z');

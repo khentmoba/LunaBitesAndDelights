@@ -110,7 +110,10 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       staffCall<{ success?: boolean; orders?: Record<string, unknown>[] }>(
         'getActiveOrders',
         { includeCompleted: true, limit: 10, summaryOnly: true },
-        { prefix: 'Could not load recent orders', offline: offlineMsg },
+        // 60s: same up-to-2,000-doc server scan as the KDS poll; the 15s
+        // default times out on a cold instance and the fresh-cache gate
+        // below can then never pass.
+        { timeoutSecs: 60, prefix: 'Could not load recent orders', offline: offlineMsg },
       ),
     ]);
     if (disposed || seq !== fetchSeq) return;
@@ -123,7 +126,8 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       error = authFailure.message;
       errorIsAuth = true;
     } else {
-      let hasFreshData = false;
+      let analyticsOk = false;
+      let ordersOk = false;
       const res = ordersRes.ok ? ordersRes.data : null;
       const raw = res?.orders ?? [];
       if (analyticsRes.ok) {
@@ -133,7 +137,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
         const items = int(analytics.totalItemsSold);
         if (analytics.success === true) {
           stats = { revenue: int(analytics.totalRevenue), count: int(analytics.orderCount), avg: int(analytics.averageOrderValue), items };
-          hasFreshData = true;
+          analyticsOk = true;
         } else {
           error = typeof analytics.message === 'string' && analytics.message ? analytics.message : 'Could not load sales analytics.';
         }
@@ -144,14 +148,17 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       if (res) {
         if (res.success === true) {
           orders = raw.map(tileFrom);
-          hasFreshData = true;
+          ordersOk = true;
         } else if (error === null) {
           error = 'Could not load recent orders.';
         }
       } else if (!ordersRes.ok && error === null) {
         error = ordersRes.message;
       }
-      if (hasFreshData) {
+      // Persist only a fully fresh snapshot: either half alone succeeding
+      // leaves the other half's stale values, which must not be cached as
+      // if they were just fetched.
+      if (analyticsOk && ordersOk) {
         writeCache(dashboardCacheKey(), { stats, orders });
         hasCachedData = true;
       }
@@ -249,7 +256,7 @@ ${
           includeCompleted: true,
           limit: DASHBOARD_SHEET_LIMIT,
           summaryOnly: true,
-        });
+        }, { timeoutSecs: 60 });
         if (disposed || !getStaff()) return;
         if (seq !== fetchSeq) {
           // A refresh raced this sheet fetch; its list is stale, so say so

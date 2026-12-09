@@ -2,7 +2,7 @@
 // site server for E2E and parity scripts in tool/.
 import { createServer } from 'node:http';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './emulator_ports.mjs';
 
 const MIME = {
@@ -95,9 +95,16 @@ export async function connectCdp(wsUrl, { sendTimeoutMs = CDP_SEND_TIMEOUT_MS } 
  */
 export function assertEmulatorBuild(siteDir) {
   const astroDir = join(siteDir, '_astro');
+  // Require the split-form SDK-connect literal (`127.0.0.1`,<port>): the
+  // \`if (emulators)\` connect blocks survive only in emulator builds, while
+  // colon-form loopback URLs (menuHub endpoints with defaulted params) are
+  // kept by production dead-code elimination too and cannot distinguish
+  // flavors. The port is any 2-5 digit literal, so build-time
+  // LUNA_EMULATOR_*_PORT overrides are accepted as well.
+  const hasSplitFormLiteral = (text) => /127\.0\.0\.1["'`],\d{2,5}\b/.test(text);
   const ok =
     existsSync(astroDir) &&
-    readdirSync(astroDir).some((f) => f.endsWith('.js') && readFileSync(join(astroDir, f), 'utf8').includes('127.0.0.1:9099'));
+    readdirSync(astroDir).some((f) => f.endsWith('.js') && hasSplitFormLiteral(readFileSync(join(astroDir, f), 'utf8')));
   if (!ok) {
     throw new Error(
       `${siteDir} is not an emulator build; run PUBLIC_FIREBASE_EMULATORS=1 npm --prefix app run build (or npm run e2e) first`,
@@ -111,15 +118,19 @@ export function assertEmulatorBuild(siteDir) {
  */
 export async function startEmulatorSiteServer(siteDir, { fallback404 = false, headersFor = null } = {}) {
   assertEmulatorBuild(siteDir);
+  const root = resolve(siteDir);
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://x');
     const p = normalize(decodeURIComponent(pathname)).replace(/^[\\/]+/, '');
     let file = join(siteDir, p);
-    if (!file.startsWith(siteDir)) {
+    const resolvedFile = resolve(file);
+    if (resolvedFile !== root && !resolvedFile.startsWith(rootPrefix)) {
       res.writeHead(404);
       res.end();
       return;
     }
+    file = resolvedFile;
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
     if (!existsSync(file) && existsSync(`${file}.html`)) file = `${file}.html`;
     if (!existsSync(file) || !statSync(file).isFile()) {

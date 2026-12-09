@@ -18,6 +18,6 @@ export const FEEDBACK_MIN_CHARS = 3;
 export function feedbackEndpoint(): string {
   const emulators = import.meta.env?.PUBLIC_FIREBASE_EMULATORS === '1';
   return emulators
-    ? 'http://127.0.0.1:5001/demo-lunaexpress/us-central1/submitFeedback'
+    ? `http://127.0.0.1:${Number(import.meta.env?.LUNA_EMULATOR_FUNCTIONS_PORT ?? 5001)}/demo-lunaexpress/us-central1/submitFeedback`
     : 'https://us-central1-lunaexpress.cloudfunctions.net/submitFeedback';
 }

@@ -134,6 +134,31 @@ export async function findMatchingPinAccount<T>(
   return null;
 }
 
+/**
+ * Fallback-scan candidates for an index-miss PIN login, narrowed by stored
+ * fingerprint. Returns only accounts that could possibly hold `pinFp`:
+ * fingerprinted docs whose fingerprint equals the attempted PIN's (peppered
+ * or legacy) fingerprint, plus never-fingerprinted docs that cannot be
+ * narrowed. An empty result means the collection is fully fingerprinted and
+ * this PIN belongs to nobody — callers run one dummy verify instead of
+ * scanning. `docs` are `staff_accounts` snapshots carrying `pinFingerprint`.
+ */
+export function pinIndexScanCandidates(
+  docs: readonly FirebaseFirestore.QueryDocumentSnapshot[],
+  pinFp: string,
+  legacyPinFp: string,
+): PinAccountEntry<{ id: string; docRef: FirebaseFirestore.DocumentReference; data: Record<string, any> }>[] {
+  const out: PinAccountEntry<{ id: string; docRef: FirebaseFirestore.DocumentReference; data: Record<string, any> }>[] = [];
+  for (const doc of docs) {
+    const d = doc.data();
+    const fp = typeof d.pinFingerprint === 'string' ? d.pinFingerprint : '';
+    if (fp === pinFp || fp === legacyPinFp || fp.length === 0) {
+      out.push({ id: doc.id, pinHash: d.pinHash, payload: { id: doc.id, docRef: doc.ref, data: d } });
+    }
+  }
+  return out;
+}
+
 async function ensureStaffSeeded(db: Firestore): Promise<void> {
   if (staffSeededAt && Date.now() - staffSeededAt < SEED_CHECK_TTL_MS) return;
   if (!(await db.collection('staff_accounts').limit(1).get()).empty) {
@@ -273,14 +298,25 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   }
 
   if (!match) {
-    const staffAccountDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role']);
-    match = await findMatchingPinAccount(
-      pin,
-      staffAccountDocs.map((doc) => {
-        const d = doc.data();
-        return { id: doc.id, pinHash: d.pinHash, payload: { id: doc.id, docRef: doc.ref, data: d } };
-      }),
-    );
+    // Narrow the fallback by stored fingerprint instead of always scanning
+    // every account: the fingerprint is a hash of the account's own PIN, so
+    // only docs whose fingerprint equals this attempt's (peppered or legacy)
+    // could possibly hold it. That keeps the missing-index heal (verify the
+    // one fingerprinted account, then backfill its index doc below) while a
+    // wrong PIN against a fully fingerprinted collection costs one dummy
+    // verify instead of up to STAFF_SCAN_MAX_ACCOUNTS scrypts. Never-fingerprinted
+    // accounts (pre-backfill) have no fingerprint to narrow by, so they still
+    // go through the bounded scan — and shrink to zero as logins backfill.
+    const staffAccountDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']);
+    const candidates = pinIndexScanCandidates(staffAccountDocs, pinFp, legacyPinFp);
+    if (candidates.length > 0) {
+      match = await findMatchingPinAccount(pin, candidates);
+    } else {
+      // No fingerprint matches this PIN and every account is fingerprinted:
+      // the PIN belongs to nobody. One dummy scrypt keeps timing uniform
+      // with a real verification miss.
+      await verifyPasswordAsync(pin, DUMMY_SCRYPT_HASH);
+    }
   }
 
   if (!match) {

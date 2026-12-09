@@ -392,24 +392,31 @@ export async function fetchActiveOrders(
     const snapshot = await q.get();
     const lookbackMs = lookbackThreshold.getTime();
     const truncated = snapshot.docs.length > MAX_SCAN_DOCS;
-    const activeOrders = snapshot.docs
-      .slice(0, MAX_SCAN_DOCS)
-      .map((doc) => {
-        const data = doc.data();
-        const sortMs = Date.parse(toIsoTimestamp(data.ts ?? data.timestamp));
-        return {
-          hasMirrorTs: data.ts !== undefined,
-          sortMs: Number.isFinite(sortMs) ? sortMs : 0,
-          projected: summaryOnly
-            ? projectKdsMirrorSummary(doc.id, data)
-            : projectKdsMirrorOrder(doc.id, data),
-        };
-      })
-      .filter((entry) => !entry.hasMirrorTs || entry.sortMs >= lookbackMs)
-      .sort((a, b) => b.sortMs - a.sortMs)
-      .slice(0, maxDocs)
-      .map((entry) => entry.projected);
-    return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
+    if (!truncated) {
+      const activeOrders = snapshot.docs
+        .map((doc) => {
+          const data = doc.data();
+          const sortMs = Date.parse(toIsoTimestamp(data.ts ?? data.timestamp));
+          return {
+            hasMirrorTs: data.ts !== undefined,
+            sortMs: Number.isFinite(sortMs) ? sortMs : 0,
+            projected: summaryOnly
+              ? projectKdsMirrorSummary(doc.id, data)
+              : projectKdsMirrorOrder(doc.id, data),
+          };
+        })
+        .filter((entry) => !entry.hasMirrorTs || entry.sortMs >= lookbackMs)
+        .sort((a, b) => b.sortMs - a.sortMs)
+        .slice(0, maxDocs)
+        .map((entry) => entry.projected);
+      return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
+    }
+    // The unordered fast path capped out: its document-ID-ordered subset can
+    // miss still-active tickets entirely. Fall through to the ts-ordered
+    // paged scan below, which walks newest-first within the same scan
+    // budget; the composite (status, ts) index (REL-01) remains the durable
+    // fix for making this fast path itself safe.
+    logger.warn('getActiveOrders fast path truncated; falling back to ts-ordered scan', { scanned: snapshot.docs.length });
   }
 
   const orders: Record<string, any>[] = [];

@@ -10,7 +10,10 @@ import { logger } from 'firebase-functions';
 const MANUAL_REPORT_WINDOW_MS = 5 * 60 * 1000;
 const MANUAL_REPORT_MAX = 2;
 const MANUAL_REPORT_GUARD_COLLECTION = 'daily_reports_sent';
-const MANUAL_REPORT_CLAIM_TTL_MS = 60 * 1000;
+// Matches DAILY_REPORT_CLAIM_TTL_MS: a multi-chunk sequential Telegram
+// delivery can outlast 60s in the worst case, and a shorter lease would
+// let a concurrent trigger reclaim and double-send.
+const MANUAL_REPORT_CLAIM_TTL_MS = 120 * 1000;
 const MANUAL_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Guard doc for one day's manual report; kept apart from the scheduled report's date doc. */
