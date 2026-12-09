@@ -146,7 +146,7 @@ export function currentPosition(): Promise<{ lat: number; lng: number } | null> 
         clearTimeout(timer);
         resolve(null);
       },
-      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 0 },
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 },
     );
   });
 }

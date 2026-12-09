@@ -238,7 +238,10 @@ if (!r) {
     : pickup ? 'Please pick up your order at the counter.' : 'Screenshot this for your records!';
   $('[data-again]').textContent = r.isWalkIn ? 'NEW WALK-IN ORDER' : 'ORDER AGAIN';
   $('[data-receipt]').hidden = false;
-  fitLabels();
+  let disposeFit: (() => void) | null = fitLabels();
+  const armFit = () => {
+    if (!disposeFit) disposeFit = fitLabels();
+  };
 
   let disposeStatus: (() => void) | null = null;
   const armStatus = () => {
@@ -254,6 +257,8 @@ if (!r) {
   $('[data-again]').addEventListener('click', () => {
     disposeStatus?.();
     disposeStatus = null;
+    disposeFit?.();
+    disposeFit = null;
     save(RECEIPT, null);
     location.replace('/kiosk/menu/');
   });
@@ -261,9 +266,15 @@ if (!r) {
   window.addEventListener('pagehide', () => {
     disposeStatus?.();
     disposeStatus = null;
+    disposeFit?.();
+    disposeFit = null;
   });
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted) armStatus();
+    // bfcache restore: pagehide disposed both lifecycles, so re-arm both.
+    if (e.persisted) {
+      armFit();
+      armStatus();
+    }
   });
 
   mountReceiptFeedback($('[data-feedback]'), r.orderNumber);

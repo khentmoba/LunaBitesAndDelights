@@ -432,6 +432,16 @@ export async function sendToAll(message: string, options: any = {}): Promise<Tel
         // No chat has received the complete message when a non-final chunk
         // fails. Reporting partial recipients as delivered makes callers skip
         // them on retry, so every chat must be eligible for the full resend.
+        // Accepted tradeoff: chats that received chunk 1 will receive it
+        // again on retry (duplicate prefix), preferred over silently
+        // dropping the remainder of the message for those chats.
+        const alreadyServed = deliveredAcrossAllChunks ? Array.from(deliveredAcrossAllChunks) : [];
+        if (alreadyServed.length > 0) {
+          logger.warn('sendToAll: non-final chunk failed after earlier chunks delivered; retry will resend prefix chunks (duplicate risk accepted)', {
+            chunkIndex: i,
+            alreadyServedCount: alreadyServed.length,
+          });
+        }
         err.deliveredChatIds = [];
       } else if (deliveredAcrossAllChunks && Array.isArray(err.deliveredChatIds)) {
         err.deliveredChatIds = err.deliveredChatIds.filter((id: string) => deliveredAcrossAllChunks!.has(id));

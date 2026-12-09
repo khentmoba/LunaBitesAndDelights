@@ -234,8 +234,18 @@ export function daysFromOrders(orders: Iterable<Record<string, any>>): Map<strin
   return days;
 }
 
+/** Canonical contribution key: item keys sorted so a write that only reorders items/map keys compares equal and costs no increment writes. */
+const contributionKey = (c: Contribution | null): string => {
+  if (!c) return '';
+  const items = Object.keys(c.items).sort().map((k) => {
+    const it = c.items[k];
+    return `${k}:${it.name}|${it.variant}|${it.qty}|${it.revenue}`;
+  });
+  return [c.date, c.amount, c.itemsSold, c.channel, c.entryType, c.paymentMethod, ...items].join('\n');
+};
+
 const sameContribution = (a: Contribution | null, b: Contribution | null) =>
-  JSON.stringify(a) === JSON.stringify(b);
+  contributionKey(a) === contributionKey(b);
 
 /**
  * Per-day changes that move the summaries from an order's `before` state to

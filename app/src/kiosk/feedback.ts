@@ -1,6 +1,7 @@
 import { FEEDBACK_CHIPS, FEEDBACK_MAX_CHARS, FEEDBACK_MIN_CHARS, type FeedbackCategory } from '../data/feedback.ts';
 import { callFn } from './firebase.ts';
 import { $ } from './dom.ts';
+import { applyRadioTabindex, wireRadioGroup } from './radio-group.ts';
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -88,18 +89,35 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
     });
   });
 
+  const selectChip = (id: FeedbackCategory) => {
+    selected = id;
+    const chips = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-chip]'));
+    chips.forEach((other) => {
+      const active = other.dataset.chip === selected;
+      other.classList.toggle('is-active', active);
+      other.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    applyRadioTabindex(chips, Math.max(0, chips.findIndex((c) => c.dataset.chip === selected)));
+  };
   container.querySelectorAll<HTMLButtonElement>('[data-chip]').forEach((chip) => {
     chip.addEventListener('click', () => {
       const id = chip.dataset.chip as FeedbackCategory | undefined;
       if (!id) return;
-      selected = id;
-      container.querySelectorAll<HTMLButtonElement>('[data-chip]').forEach((other) => {
-        const active = other.dataset.chip === selected;
-        other.classList.toggle('is-active', active);
-        other.setAttribute('aria-checked', active ? 'true' : 'false');
-      });
+      selectChip(id);
     });
   });
+  selectChip(selected);
+  const chipsGroup = container.querySelector<HTMLElement>('.rc-chips');
+  if (chipsGroup) {
+    wireRadioGroup(chipsGroup, {
+      itemSelector: '[data-chip]',
+      checkedIndex: () => Math.max(0, FEEDBACK_CHIPS.findIndex((c) => c.id === selected)),
+      select: (idx) => {
+        const chip = FEEDBACK_CHIPS[idx];
+        if (chip) selectChip(chip.id);
+      },
+    });
+  }
 
   msgEl.addEventListener('input', () => {
     countEl.textContent = `${msgEl.value.length}/${FEEDBACK_MAX_CHARS}`;

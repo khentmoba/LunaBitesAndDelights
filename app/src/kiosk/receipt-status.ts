@@ -182,13 +182,25 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
     refreshBtn.hidden = isTerminalOrderStatus(currentStatus);
   }
 
+  let consecutiveErrors = 0;
+
   function scheduleNext() {
     clearTimer();
     if (disposed || stopped) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    // Exponential backoff with jitter on consecutive failures (15s → 30s →
+    // 60s → 120s cap, reset on success) so a down server or a shared-NAT
+    // rate-limit (`resource-exhausted`) is not hammered every 15s by every
+    // open receipt tab. Success resets the ladder.
+    const backoff = consecutiveErrors > 0
+      ? Math.min(pollMs * 2 ** consecutiveErrors, 120_000)
+      : pollMs;
+    const delay = consecutiveErrors > 0
+      ? backoff + Math.floor(Math.random() * Math.min(2_000, backoff * 0.1))
+      : pollMs;
     timer = setTimeout(() => {
       void poll();
-    }, pollMs);
+    }, delay);
   }
 
   async function poll() {
@@ -201,6 +213,7 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
     try {
       const res = await fetchStatus(opts.docId, opts.statusToken);
       if (disposed || seq !== fetchSeq) return;
+      consecutiveErrors = 0;
       if (res && res.success !== false && typeof res.status === 'string') {
         currentStatus = normalizeOrderStatus(res.status);
         updatedAtMs = typeof res.updatedAtMs === 'number' && res.updatedAtMs > 0 ? res.updatedAtMs : 0;
@@ -217,6 +230,7 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
         clearTimer();
         errorText = 'Live status is no longer available for this receipt.';
       } else {
+        consecutiveErrors += 1;
         errorText = 'Could not reach the kitchen right now. Tap Refresh to try again.';
       }
     } finally {
@@ -230,6 +244,9 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
 
   const onRefresh = () => {
     if (refreshing || stopped) return;
+    // A manual tap is an explicit retry: restart the backoff ladder so the
+    // next auto-poll keeps the base interval unless this attempt also fails.
+    consecutiveErrors = 0;
     clearTimer();
     void poll();
   };

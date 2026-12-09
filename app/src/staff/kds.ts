@@ -375,7 +375,7 @@ ${staffNav('kds', getStaff())}
     if (snap.mode === 'cached') return { color: '#B45309', short: 'Cached', long: 'Reconnecting (cached)', label: 'Reconnecting to live orders, showing cached data' };
     if (snap.mode === 'live') return { color: SUCCESS, short: 'Live', long: 'Live', label: 'Orders update live' };
     if (snap.mode === 'connecting') return { color: INK_SOFT, short: 'Connecting', long: 'Connecting…', label: 'Connecting to live orders' };
-    const pollSeconds = Math.round(KDS_POLL_MS / 1000);
+    const pollSeconds = Math.round((snap.pollMs ?? KDS_POLL_MS) / 1000);
     return {
       color: '#B45309',
       short: `${pollSeconds}s`,

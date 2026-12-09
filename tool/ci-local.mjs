@@ -24,11 +24,25 @@ const bash =
     ? 'C:\\Program Files\\Git\\bin\\bash.exe'
     : 'bash';
 
+const REQUIRED_MARKER_PACKAGES = {
+  '.': ['yaml', 'jsdom'],
+  app: ['astro'],
+  functions: ['firebase-admin'],
+};
+
 /** True when <dir>/node_modules/.package-lock.json exists and is at least as new as <dir>/package-lock.json. */
 export function isDepsCurrent(dir) {
   const lock = join(root, dir, 'package-lock.json');
   const marker = join(root, dir, 'node_modules', '.package-lock.json');
   if (!existsSync(lock) || !existsSync(marker)) return false;
+  // The mtime marker alone is not proof the install completed: an
+  // interrupted `npm ci` (AV lock / ENOTEMPTY on Windows) can leave the
+  // marker behind while packages like `jsdom` are missing, and the next
+  // step then fails with a misleading ERR_MODULE_NOT_FOUND cascade.
+  // Verify the marker packages this repo's tooling actually imports.
+  for (const pkg of REQUIRED_MARKER_PACKAGES[dir] ?? []) {
+    if (!existsSync(join(root, dir, 'node_modules', pkg))) return false;
+  }
   try {
     return statSync(marker).mtimeMs >= statSync(lock).mtimeMs - 1000;
   } catch {
@@ -56,7 +70,7 @@ export function isLinuxOnlyStep(step) {
 }
 
 function ensureRootDeps() {
-  if (existsSync(join(root, 'node_modules', 'yaml'))) return;
+  if (isDepsCurrent('.')) return;
   console.log('▶ Bootstrapping root node_modules (npm ci)...');
   execFileSync(bash, ['-c', 'npm ci --prefer-offline --no-audit --no-fund'], { cwd: root, stdio: 'inherit' });
 }
@@ -258,6 +272,11 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, in
       if (!verbose && tail.length) {
         console.error(tail.map((l) => `  | ${l}`).join('\n'));
       }
+      // Stop this job at the first failure, like GitHub Actions: continuing
+      // buries the root cause under cascading dependent-step failures
+      // (e.g. a broken `npm ci` followed by `Cannot find package 'jsdom'`).
+      jobLines.push(`STOP  ${s.name} failed; remaining steps in this job skipped`);
+      break;
     }
   }
   return { job: j.job, lines: jobLines, failed, skipped, skippedNonInstall };

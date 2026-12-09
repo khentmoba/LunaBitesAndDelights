@@ -643,13 +643,35 @@ export const getCustomerFeedback = onCall(async (request) => {
 
   const db = getFirestore();
   const col = db.collection(FEEDBACK_COLLECTION);
-  const [notes, openAgg, doneAgg] = await Promise.all([
-    fetchFeedbackNotesList(col, rawStatus as 'all' | FeedbackStatus, limit),
-    col.where('status', '==', 'open').count().get(),
-    col.where('status', '==', 'done').count().get(),
-  ]);
-  const openCount = openAgg.data().count;
-  const doneCount = doneAgg.data().count;
+  const notes = await fetchFeedbackNotesList(col, rawStatus as 'all' | FeedbackStatus, limit);
+  // Counts: when the full snapshot fits in the fetched page, derive them
+  // from the page itself instead of paying two count aggregations per
+  // fetch. A truncated page (or a status-filtered view) still needs the
+  // exact aggregations. The notes screen caches 5 min client-side, so this
+  // only saves read volume on refreshes.
+  const hasMore = notes.length >= limit;
+  let openCount = 0;
+  let doneCount = 0;
+  if (!hasMore && (rawStatus === 'all' || rawStatus === 'open' || rawStatus === 'done')) {
+    for (const n of notes) {
+      if (n.status === 'open') openCount += 1;
+      else if (n.status === 'done') doneCount += 1;
+    }
+    if (rawStatus === 'open') doneCount = 0;
+    if (rawStatus === 'done') openCount = 0;
+  }
+  if (hasMore || rawStatus === 'all' || rawStatus === 'open' || rawStatus === 'done') {
+    // Fall back to exact counts whenever the page-derived numbers could be
+    // truncated (status-filtered views never include the other status).
+    if (hasMore || rawStatus !== 'all') {
+      const [openAgg, doneAgg] = await Promise.all([
+        col.where('status', '==', 'open').count().get(),
+        col.where('status', '==', 'done').count().get(),
+      ]);
+      openCount = openAgg.data().count;
+      doneCount = doneAgg.data().count;
+    }
+  }
 
   return {
     success: true,

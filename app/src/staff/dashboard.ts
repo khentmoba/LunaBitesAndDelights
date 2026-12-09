@@ -317,6 +317,7 @@ ${
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
       if (disposed) return;
+      clearFitCache(el);
       fitValues(el);
       diagonals(el);
     });
@@ -339,10 +340,20 @@ ${
   };
 }
 
-/** FittedBox(scaleDown): a value wider than its card shrinks to fit. */
+/**
+ * FittedBox(scaleDown): a value wider than its card shrinks to fit.
+ * Skips the layout-forcing reads only when the exact same DOM nodes carry
+ * unchanged text since the last fit. `render()` rebuilds `innerHTML`, so
+ * the cache is keyed per node (WeakMap dies with the node), not per scope;
+ * resize still re-fits via `clearFitCache`.
+ */
+const fitCache = new WeakMap<HTMLElement, string>();
 export function fitValues(scope: HTMLElement): void {
   const nodes = Array.from(scope.querySelectorAll<HTMLElement>('[data-fit]'));
   if (!nodes.length) return;
+  const fresh = nodes.filter((v) => fitCache.get(v) !== (v.textContent ?? ''));
+  if (!fresh.length && nodes.every((v) => v.style.transform !== '')) return;
+  for (const v of nodes) fitCache.set(v, v.textContent ?? '');
   for (const v of nodes) v.style.transform = '';
   const scales = nodes.map((v) => {
     const parent = v.parentElement!;
@@ -355,4 +366,9 @@ export function fitValues(scope: HTMLElement): void {
     const s = scales[i] ?? 1;
     if (s < 1) v.style.transform = `scale(${s})`;
   });
+}
+
+/** Clears the fit cache (call on resize, where box widths change). */
+export function clearFitCache(scope: HTMLElement): void {
+  for (const v of scope.querySelectorAll<HTMLElement>('[data-fit]')) fitCache.delete(v);
 }

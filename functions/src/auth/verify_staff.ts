@@ -5,7 +5,7 @@ import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import {
   cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts,
-  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlotIfCurrent,
+  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlotIfCurrent, releaseWindowSlot,
   hashPasswordAsync, verifyPasswordAsync, requireStaff,
 } from '../util/security';
 
@@ -52,7 +52,10 @@ const DUMMY_SCRYPT_HASH =
 // Bounded TTL: a warm instance must eventually re-check the collection so a
 // partial/failed seed or a cleared staff_accounts collection can be repaired.
 const SEED_CHECK_TTL_MS = 5 * 60 * 1000;
-let staffSeededAt = 0;
+// Per-database seed-check cache (like loadMenuConfig in menu/overrides.ts):
+// a module-global timestamp leaks visibility across databases in tests and
+// multi-project tooling, hiding an empty collection on a second database.
+const staffSeededAtByDb = new WeakMap<object, number>();
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
@@ -159,11 +162,24 @@ export function pinIndexScanCandidates(
   return out;
 }
 
-async function ensureStaffSeeded(db: Firestore): Promise<void> {
-  if (staffSeededAt && Date.now() - staffSeededAt < SEED_CHECK_TTL_MS) return;
+/**
+ * Ensures staff_accounts is non-empty. Auto-seeding with random unknown
+ * credentials is gated behind `LUNA_SEED_STAFF_ACCOUNTS=1`: without the flag
+ * an accidentally cleared collection fails loud (`internal`) instead of
+ * silently bricking every login with plausible accounts nobody can sign
+ * into. Set real credentials afterwards with
+ * functions/scripts/reset-staff-credentials.js.
+ */
+export async function ensureStaffSeeded(db: Firestore): Promise<void> {
+  const seededAt = staffSeededAtByDb.get(db) ?? 0;
+  if (seededAt && Date.now() - seededAt < SEED_CHECK_TTL_MS) return;
   if (!(await db.collection('staff_accounts').limit(1).get()).empty) {
-    staffSeededAt = Date.now();
+    staffSeededAtByDb.set(db, Date.now());
     return;
+  }
+  if ((process.env.LUNA_SEED_STAFF_ACCOUNTS || '').trim() !== '1') {
+    logger.error('staff_accounts is empty and LUNA_SEED_STAFF_ACCOUNTS is not set; refusing to auto-seed random credentials. Provision accounts with functions/scripts/reset-staff-credentials.js.');
+    throw new HttpsError('internal', 'Server misconfigured');
   }
   const mk = () => crypto.randomBytes(9).toString('base64url');
   const mkPin = () => String(crypto.randomInt(100000, 1000000));
@@ -192,7 +208,7 @@ async function ensureStaffSeeded(db: Firestore): Promise<void> {
   } catch (err: any) {
     if (err?.code !== 6 && err?.code !== 'already-exists') throw err;
   }
-  staffSeededAt = Date.now();
+  staffSeededAtByDb.set(db, Date.now());
 }
 
 /** Mints the Firebase Auth UID for a staff_accounts document ID so updateStaffPin resolves the same doc. */
@@ -242,7 +258,43 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     GLOBAL_PIN_WINDOW_MS,
     'Too many failed PIN attempts. Please sign in with username and password.',
   );
+  // From here the failure slot is reserved. Any unexpected throw before a
+  // verdict (transient Firestore error, token-mint failure) must refund it:
+  // an infrastructure flake is not a bad PIN and must not lock the whole
+  // team out of PIN login for the window. The flag makes the refund
+  // idempotent — the success path refunds inside its Promise.all, and a
+  // throw from a sibling (e.g. token mint) must not refund twice.
+  let slotRefunded = false;
+  // Release the reservation exactly once. The variants differ on purpose:
+  // the success path refunds with the capped window release (a verified PIN
+  // must not erode failures recorded above the cap of 5), while an
+  // unexpected throw refunds uncapped so an infrastructure flake cannot
+  // burn the shared budget even in a contested window (global budget 20).
+  const releaseReservedSlot = async (uncapped: boolean): Promise<void> => {
+    if (slotRefunded) return;
+    slotRefunded = true;
+    if (uncapped) {
+      await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch(() => {});
+    } else {
+      await releaseWindowSlotIfCurrent(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch(() => {});
+    }
+  };
+  const refundReservedSlot = (): Promise<void> => releaseReservedSlot(false);
+  try {
+    return await verifyPinLoginReserved(db, request, pin, pinRateKey, refundReservedSlot);
+  } catch (err) {
+    await releaseReservedSlot(true);
+    throw err;
+  }
+}
 
+async function verifyPinLoginReserved(
+  db: Firestore,
+  request: CallableRequest,
+  pin: string,
+  pinRateKey: string,
+  refundReservedSlot: () => Promise<void>,
+) {
   const pepper = staffPinPepperFromEnv();
   const pinFp = pinIndexDocId(pin, pepper);
   const legacyPinFp = pepper ? pinIndexDocId(pin) : pinFp;
@@ -363,7 +415,7 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     clearLoginAttempts(pinRateKey),
     // Best-effort: credentials are already verified, so a transient counter
     // failure must not reject the login (the slot simply stays reserved).
-    releaseWindowSlotIfCurrent(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch(() => {}),
+    refundReservedSlot(),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
       : Promise.resolve(),

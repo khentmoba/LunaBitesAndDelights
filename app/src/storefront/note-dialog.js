@@ -36,8 +36,30 @@
       var on = b.getAttribute('data-note-chip') === c;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
     });
   };
+  // APG radio keyboard pattern (arrows/Home/End + roving tabindex), mirroring
+  // kiosk/radio-group.ts for the classic-script dialog.
+  var chipsGroup = dlg.querySelector('.note-dlg__chips');
+  if (chipsGroup) {
+    chips.forEach(function (b, idx) {
+      b.tabIndex = b.getAttribute('data-note-chip') === selected ? 0 : -1;
+    });
+    chipsGroup.addEventListener('keydown', function (e) {
+      var cur = chips.indexOf(e.target);
+      if (cur < 0 || !chips.length) return;
+      var next = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % chips.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + chips.length) % chips.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = chips.length - 1;
+      else return;
+      e.preventDefault();
+      setCat(chips[next].getAttribute('data-note-chip') || 'idea');
+      chips[next].focus();
+    });
+  }
   var openDlg = function () {
     form.hidden = false;
     done.hidden = true;
