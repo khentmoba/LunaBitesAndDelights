@@ -58,6 +58,18 @@ export function ciSummary({ failed, skipped, total }) {
 }
 
 const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
+/** The emulator-backed e2e step legitimately runs longer on a slow local
+ * machine (CI gives that job 45 minutes); killing it at 10 minutes made
+ * local evidence contradict CI. Only the e2e step gets the longer budget. */
+export const E2E_STEP_TIMEOUT_MS = 45 * 60 * 1000;
+
+/** Timeout for one step: an explicitly configured fallback (CLI/env other
+ * than the 10-minute default) always wins; otherwise the e2e step gets its
+ * own longer budget. `--timeout-ms=0` (no timeout) is never lowered. */
+export function stepTimeoutMs(step, fallbackMs, { explicit = false } = {}) {
+  if (explicit) return fallbackMs;
+  return /^\s*npm\s+run\s+e2e\s*(?:$|[;&|])/.test(step.run ?? '') ? Math.max(fallbackMs, E2E_STEP_TIMEOUT_MS) : fallbackMs;
+}
 
 /** True for slow network-bound steps skipped during `npm run ci -- --fast`. */
 export function isFastSkippedStep(step) {
@@ -206,7 +218,7 @@ function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP
   });
 }
 
-async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, installLocks }) {
+async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit = false, installLocks }) {
   const jobLines = ['', `## ${j.job}`];
   let failed = 0;
   let skipped = 0;
@@ -258,7 +270,7 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, in
     }
     if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
     const t0 = Date.now();
-    const stepPromise = runStep(s.run, s.cwd, s.env, { verbose, timeoutMs });
+    const stepPromise = runStep(s.run, s.cwd, s.env, { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) });
     if (isNpmCi) installLocks.set(s.cwd, stepPromise);
     const { code, tail } = await stepPromise;
     const secs = ((Date.now() - t0) / 1000).toFixed(0);
@@ -317,6 +329,9 @@ async function main() {
   const parsedTimeout = rawTimeout === undefined ? DEFAULT_STEP_TIMEOUT_MS : Number(rawTimeout);
   // `--timeout-ms=0` means no timeout; only a non-finite value falls back.
   const timeoutMs = Number.isFinite(parsedTimeout) ? parsedTimeout : DEFAULT_STEP_TIMEOUT_MS;
+  // An explicitly configured timeout (flag or env) is never overridden by
+  // the per-step e2e budget; the default keeps the longer e2e budget.
+  const timeoutExplicit = rawTimeout !== undefined && Number.isFinite(parsedTimeout);
   const noEvidence = args.includes('--no-evidence') || Boolean(only) || fast;
   const writeEvidence = args.includes('--write-evidence') || !noEvidence;
 
@@ -336,7 +351,7 @@ async function main() {
     if (want && !process.version.startsWith(`v${want}.`)) lines.push(`note: ${j.job} runs on node ${want} in CI`);
   }
 
-  const runOpts = { noInstall, forceInstall, fast, verbose, timeoutMs, installLocks: new Map() };
+  const runOpts = { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit, installLocks: new Map() };
   const resultsByJob = new Map();
 
   if (serial || jobs.length <= 1) {

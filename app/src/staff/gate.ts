@@ -1,4 +1,6 @@
 // Every staff screen sits behind the sign-in gate until the session is staff.
+import { cart } from '../kiosk/cart.ts';
+import { DRAFT, PENDING, save } from '../kiosk/handoff.ts';
 import { hasStoredStaffUser } from '../kiosk/staff-hint.ts';
 import { clearStaffCaches } from './cache.ts';
 import { mountLogin } from './login.ts';
@@ -50,6 +52,19 @@ export function gate(root: HTMLElement): void {
     stopRouter();
     // The screen's teardown writes its last payload, so this runs after it.
     clearStaffCaches();
+    // A forced expiry (revoked token) reaches here while the manual
+    // sign-out buttons do not run, so the POS cart and checkout draft a
+    // previous operator left behind must not survive into the next
+    // sign-in on this shared tablet. Storage writes are best-effort:
+    // a blocked/private-mode store must never wedge the gate teardown.
+    try {
+      cart.clear();
+    } catch {
+      // in-memory cart already dropped by the write above may still hold
+      // lines; nothing more can be done without storage access.
+    }
+    save(DRAFT, null);
+    save(PENDING, null);
   };
 
   const show = (want: 'login' | 'screen') => {

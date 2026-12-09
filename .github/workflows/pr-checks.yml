@@ -94,11 +94,15 @@ jobs:
       - name: Secret scan (gitleaks)
         env:
           GITLEAKS_VERSION: '8.30.0'
+          # SHA-256 of gitleaks_8.30.0_linux_x64.tar.gz (release checksums).
+          GITLEAKS_SHA256: '79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e'
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/gitleaks-bin"
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xz -C "$RUNNER_TEMP/gitleaks-bin" -f "$RUNNER_TEMP/gitleaks.tar.gz" gitleaks
           "$RUNNER_TEMP/gitleaks-bin/gitleaks" detect --source . --config .gitleaks.toml --redact --no-git --log-opts="${BASE_SHA}..${HEAD_SHA}"
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

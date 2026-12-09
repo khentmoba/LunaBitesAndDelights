@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, isDepsCurrent, isFastSkippedStep, loadSteps, unresolvedEnv } from '../../tool/ci-local.mjs';
+import { ciSummary, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv } from '../../tool/ci-local.mjs';
 import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
 import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
@@ -189,6 +189,19 @@ test('ci-local --fast skips only network-bound outdated/audit steps', () => {
   assert.equal(isFastSkippedStep({ run: 'npm audit --omit=dev --audit-level=high' }), true);
   assert.equal(isFastSkippedStep({ run: 'npm test' }), false);
   assert.equal(isFastSkippedStep({ run: 'npm run build' }), false);
+});
+
+test('ci-local gives only the e2e step the longer local timeout; explicit override still wins', () => {
+  const e2e = { run: 'npm run e2e' };
+  const other = { run: 'npm test' };
+  const DEFAULT = 10 * 60 * 1000;
+  assert.equal(stepTimeoutMs(e2e, DEFAULT), E2E_STEP_TIMEOUT_MS);
+  assert.equal(stepTimeoutMs(other, DEFAULT), DEFAULT);
+  // A configured --timeout-ms/env wins verbatim, including 0 (no timeout)
+  // and budgets below the e2e default.
+  assert.equal(stepTimeoutMs(e2e, 0, { explicit: true }), 0);
+  assert.equal(stepTimeoutMs(e2e, 5 * 60 * 1000, { explicit: true }), 5 * 60 * 1000);
+  assert.equal(stepTimeoutMs({ run: 'npm run e2e:staff' }, DEFAULT), DEFAULT);
 });
 
 test('e2e runner parses suite lists, flags, and rejects unknown suites', () => {

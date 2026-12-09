@@ -7,6 +7,7 @@ import {
 import {
   customItemToMenuItem,
   fetchMenuConfig,
+  fetchPublicMenuConfig,
   mergeSlimCustomMenuItems,
   type CustomMenuItem,
   type CustomMenuItemsMap,
@@ -646,10 +647,27 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     error = null;
     renderControls();
     try {
-      const loaded = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
+      // Slim-first (mirrors menu.astro fetchLiveConfig): prices/stock come
+      // from the small public doc; the full ~900 KB doc with base64 photos
+      // is fetched only when a custom item has a photo this device lacks.
+      const slim = await fetchPublicMenuConfig(fetch, { bypassCache: true });
       if (disposed || seq !== fetchSeq) return finishStaleLoad();
-      overrides = loaded.items;
-      customItems = loaded.customItems;
+      overrides = slim.items;
+      customItems = slim.customItems;
+      if (Object.values(slim.customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
+        try {
+          const full = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
+          if (disposed || seq !== fetchSeq) return finishStaleLoad();
+          const withPhotos: CustomMenuItemsMap = {};
+          for (const [id, slimItem] of Object.entries(slim.customItems)) {
+            const photo = full.customItems[id]?.imageDataUrl;
+            withPhotos[id] = photo ? { ...slimItem, imageDataUrl: photo } : slimItem;
+          }
+          customItems = withPhotos;
+        } catch {
+          // Photo bytes are best-effort: prices/stock already loaded from slim.
+        }
+      }
       rebuildCatalog();
       writeCache('menu-config', { items: overrides, customItems });
       hasCachedMenu = true;

@@ -11,6 +11,9 @@ const {
   buildOverridesByName,
   normalizeCustomMenuItems,
   normalizeMenuOverrides,
+  updateMenuOverride,
+  saveCustomMenuItem,
+  deleteCustomMenuItem,
 } = require('../lib/menu/overrides');
 const { validateAndPriceItems } = require('../lib/payments/create_checkout');
 const { normalizeRequestItemsForFingerprint } = require('../lib/orders/place_order');
@@ -454,4 +457,56 @@ test('loadMenuConfig does not cache a fetch invalidated mid-flight by a staff mu
   const after = await loadMenuConfig(db, 1_000);
   assert.equal(after.items.e6.price, 222, 'stale in-flight fetch must not re-cache over the invalidation');
   assert.equal(calls, 2);
+});
+
+test('menu mutations never write the staff UID into the public config docs (F6)', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const store = new Map();
+  store.set('config/menuOverrides', { items: {}, customItems: {}, updatedAt: '2026-01-01T00:00:00.000Z', updatedBy: 'staff_legacy' });
+
+  const docRef = (col, id) => ({
+    id,
+    async get() {
+      const data = store.get(`${col}/${id}`);
+      return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+    },
+  });
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => docRef(name, id) };
+    },
+    async runTransaction(fn) {
+      const writes = new Map();
+      const result = await fn({
+        get: async (ref) => ref.get(),
+        set: (ref, payload, opts) => { writes.set(ref.id, { payload, opts }); },
+        delete: (ref) => { writes.delete(ref.id); },
+      });
+      for (const [id, { payload, opts }] of writes) {
+        const key = [...store.keys()].find((k) => k.endsWith(`/${id}`)) || `config/${id}`;
+        const prev = opts?.merge ? (store.get(key) || {}) : {};
+        store.set(key, { ...prev, ...payload });
+      }
+      return result;
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const asStaff = { auth: { uid: 'staff_admin', token: { role: 'admin' } } };
+  try {
+    await updateMenuOverride.run({ ...asStaff, data: { itemId: 'e6', outOfStock: true } });
+    assert.equal('updatedBy' in (store.get('config/menuOverrides') || {}), false, 'full doc must not carry updatedBy');
+    assert.equal('updatedBy' in (store.get('config/menuPublic') || {}), false, 'public doc must not carry updatedBy');
+
+    await saveCustomMenuItem.run({ ...asStaff, data: { name: 'Test Special', price: 120, sectionId: 'drinks' } });
+    assert.equal('updatedBy' in (store.get('config/menuOverrides') || {}), false);
+    assert.equal('updatedBy' in (store.get('config/menuPublic') || {}), false);
+
+    const customId = Object.keys(store.get('config/menuOverrides').customItems)[0];
+    await deleteCustomMenuItem.run({ ...asStaff, data: { itemId: customId } });
+    assert.equal('updatedBy' in (store.get('config/menuOverrides') || {}), false);
+    assert.equal('updatedBy' in (store.get('config/menuPublic') || {}), false);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
 });

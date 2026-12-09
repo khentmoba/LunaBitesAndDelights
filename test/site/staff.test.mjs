@@ -1493,6 +1493,87 @@ test('registerStaffServiceWorker registers immediately when document is already 
   }
 });
 
+test('gate leaveScreen clears the POS cart and checkout draft on forced expiry (F11)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/',
+  });
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    sessionStorage: globalThis.sessionStorage,
+    CustomEvent: globalThis.CustomEvent,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  const log = [];
+  let emit = () => {};
+  globalThis.__gateStubs = {
+    log,
+    cached: () => ({ username: 'admin', role: 'admin' }),
+    watch(fn) { emit = fn; return () => {}; },
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (!context.parentURL?.includes('app/src/staff/gate.ts')) return nextResolve(specifier, context);
+      const map = {
+        '../kiosk/staff-hint.ts': 'stub://f11-hint',
+        './cache.ts': 'stub://f11-cache',
+        './login.ts': 'stub://f11-login',
+        './nav.ts': 'stub://f11-nav',
+        './router.ts': 'stub://f11-router',
+        './session.ts': 'stub://f11-session',
+        './ui.ts': 'stub://f11-ui',
+      };
+      return map[specifier] ? { url: map[specifier], shortCircuit: true } : nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://f11-hint') return stub(url, 'export const hasStoredStaffUser = () => Promise.resolve(true);');
+      if (url === 'stub://f11-cache') return stub(url, 'export const clearStaffCaches = () => globalThis.__gateStubs.log.push("clear");');
+      if (url === 'stub://f11-login') return stub(url, 'export const mountLogin = () => { globalThis.__gateStubs.log.push("login"); return () => {}; };');
+      if (url === 'stub://f11-nav') return stub(url, 'export const syncStaffRole = () => {};');
+      if (url === 'stub://f11-router') {
+        return stub(url, 'export const startRouter = () => globalThis.__gateStubs.log.push("start"); export const stopRouter = () => globalThis.__gateStubs.log.push("stop");');
+      }
+      if (url === 'stub://f11-session') {
+        return stub(url, 'export const cachedStaff = () => globalThis.__gateStubs.cached(); export const currentStaff = () => globalThis.__gateStubs.cached(); export const watchStaff = (fn) => { globalThis.__gateStubs.watch(fn); return () => {}; };');
+      }
+      if (url === 'stub://f11-ui') return stub(url, 'export const closeAllDialogs = () => {};');
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    const { cart } = await import('../../app/src/kiosk/cart.ts');
+    const { DRAFT, PENDING, save } = await import('../../app/src/kiosk/handoff.ts');
+    cart.add({ id: 'x1', name: 'Test Item', emoji: '', imageUrl: '', variant: '', price: 50, quantity: 1 });
+    save(DRAFT, { name: 'Left Behind', phone: '09170000000' });
+    save(PENDING, { orderId: 'leftover' });
+    assert.equal(cart.totalCount(), 1);
+    assert.ok(dom.window.sessionStorage.getItem(DRAFT));
+
+    const { gate } = await import(`../../app/src/staff/gate.ts?f11=${Date.now()}`);
+    const root = dom.window.document.getElementById('root');
+    gate(root);
+    assert.equal(cart.totalCount(), 1, 'mounting the gate must not clear an in-progress cart');
+
+    emit(null);
+    assert.equal(cart.totalCount(), 0, 'forced expiry must clear the cart');
+    assert.equal(dom.window.sessionStorage.getItem(DRAFT), null, 'forced expiry must clear the checkout draft');
+    assert.equal(dom.window.sessionStorage.getItem(PENDING), null, 'forced expiry must clear the pending handoff');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__gateStubs;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.CustomEvent = prev.CustomEvent;
+    dom.window.close();
+  }
+});
+
 test('mountLogin clears submitted password from DOM even on successful verification', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/',

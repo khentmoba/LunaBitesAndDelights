@@ -180,7 +180,7 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
     }>(
       'getCustomerFeedback',
       { status: filter, limit: 200 },
-      { prefix: 'Could not load customer notes', offline: 'Could not load customer notes. Check your connection.' },
+      { timeoutSecs: 60, prefix: 'Could not load customer notes', offline: 'Could not load customer notes. Check your connection.' },
     );
     if (disposed || seq !== fetchSeq) return;
     if (!res.ok) {
