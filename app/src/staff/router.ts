@@ -69,6 +69,14 @@ export const STAFF_SCREENS: readonly StaffScreen[] = [
     ground: 'blush',
     load: () => import('./notes.ts').then((m) => m.mountNotes),
   },
+  {
+    path: '/staff/payments',
+    section: 'payments',
+    label: 'Payments',
+    title: 'Payment Exceptions · Luna Bites & Delights',
+    ground: 'blush',
+    load: () => import('./payments.ts').then((m) => m.mountPayments),
+  },
 ];
 
 /** Trailing slashes are the same screen: /staff/ and /staff are the board. */

@@ -5,7 +5,7 @@ import { staffCall } from './call.ts';
 import { logout, type Staff } from './session.ts';
 import { ERROR, esc, go, icon, SUCCESS, WARNING } from './ui.ts';
 
-export type StaffSection = 'kds' | 'dashboard' | 'menu' | 'reports' | 'notes';
+export type StaffSection = 'kds' | 'dashboard' | 'menu' | 'reports' | 'notes' | 'payments';
 
 export interface StaffNavItem {
   id: StaffSection;
@@ -21,6 +21,7 @@ export const STAFF_NAV_ITEMS: readonly StaffNavItem[] = [
   { id: 'menu', href: '/staff/menu/', label: 'Menu', shortLabel: 'Menu', icon: 'menu_book_rounded' },
   { id: 'reports', href: '/staff/analytics/', label: 'Reports', shortLabel: 'Reports', icon: 'bar_chart_rounded' },
   { id: 'notes', href: '/staff/notes/', label: 'Notes', shortLabel: 'Notes', icon: 'receipt_long_outlined' },
+  { id: 'payments', href: '/staff/payments/', label: 'Payments', shortLabel: 'Pay', icon: 'payments_rounded' },
 ];
 
 export function staffNav(active: StaffSection, staff?: Staff | null): string {

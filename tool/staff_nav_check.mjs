@@ -77,6 +77,7 @@ const SCREENS = [
   { nav: 'Menu', path: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item', active: '/staff/menu/', blush: true },
   { nav: 'Reports', path: '/staff/analytics/', root: '.rep .rep__main .rcard', active: '/staff/analytics/', blush: true },
   { nav: 'Notes', path: '/staff/notes/', root: '.snotes [data-notes-body] .snotes-card', active: '/staff/notes/', blush: true },
+  { nav: 'Payments', path: '/staff/payments/', root: '.spay [data-payments-body]', active: '/staff/payments/', blush: true },
   { nav: 'Live Orders', path: '/staff/kds/', root: '.kds [data-board] .kcol', active: '/staff/kds/', blush: false },
 ];
 

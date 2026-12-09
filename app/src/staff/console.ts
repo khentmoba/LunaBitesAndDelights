@@ -30,6 +30,7 @@ export function openStaffConsole(onLogout: () => void): void {
   ${actionItem('menu', 'menu_book_rounded', 'MENU MANAGER', 'Mark out of stock & edit prices', SUCCESS)}
   ${actionItem('analytics', 'bar_chart_rounded', 'SALES REPORTS', "Today's analytics & lifetime sales", INFO)}
   ${actionItem('notes', 'receipt_long_outlined', 'CUSTOMER NOTES', 'Read bug reports and menu wishes', PLATE)}
+  ${actionItem('payments', 'payments_rounded', 'PAYMENT EXCEPTIONS', 'Review stuck payments', '#B3261E')}
   ${
     generating
       ? actionItem('report', 'hourglass_empty_rounded', 'GENERATING SUMMARY...', 'Sending report...', MUTED)
@@ -72,6 +73,7 @@ export function openStaffConsole(onLogout: () => void): void {
     else if (act === 'menu') go('/staff/menu');
     else if (act === 'analytics') go('/staff/analytics');
     else if (act === 'notes') go('/staff/notes');
+    else if (act === 'payments') go('/staff/payments');
     else if (act === 'walkin') d.close();
     else if (act === 'report') {
       if (!generating) void sendReport();

@@ -702,7 +702,9 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         }>(
           'updateMenuOverride',
           { itemId, ...payload },
-          { prefix: 'Could not save menu change', offline: 'Could not save menu change. Please try again.' },
+          // 60s: the server rewrites the full menu docs (photos included) inside
+          // a transaction; the 15s default can abort after the commit lands.
+          { timeoutSecs: 60, prefix: 'Could not save menu change', offline: 'Could not save menu change. Please try again.' },
         );
         if (disposed) return;
         if (!res.ok) {
@@ -792,6 +794,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           items?: MenuOverridesMap;
           customItems?: SlimCustomMenuItemsMap;
         }>('saveCustomMenuItem', payload, {
+          timeoutSecs: 60,
           prefix: 'Could not save item',
           offline: 'Could not save item. Please check the fields and try again.',
         });
@@ -844,6 +847,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
           items?: MenuOverridesMap;
           customItems?: SlimCustomMenuItemsMap;
         }>('deleteCustomMenuItem', { itemId }, {
+          timeoutSecs: 60,
           prefix: 'Could not delete item',
           offline: 'Could not delete item. Please try again.',
         });
