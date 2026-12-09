@@ -522,12 +522,19 @@ function restore() {
 
 function selectCheckoutTile(tile: HTMLElement): void {
   if (loading || (tile as HTMLButtonElement).disabled || tile.dataset.value === 'GCash') return;
+  // Changing the order type after a timed-out submit must NOT discard the
+  // pending idempotency state: the server may already have committed the
+  // order under the old key, and minting a fresh key would place a second
+  // live order. The server fingerprints fulfilment corrections (type / pin /
+  // address) out of the dedupe identity and persists them while the order is
+  // still Pending, so keeping the key turns this into a correction, not a
+  // duplicate. (The GCash->Cash tile path is separate: restore() already
+  // converts a GCash draft to Cash with clearPending() on return from the
+  // GCash page — by design, since the unpaid order just expires.)
   if (tile.dataset.group === 'type') {
     draft.orderType = tile.dataset.value as OrderType;
-    clearPending();
   } else {
     draft.paymentMethod = tile.dataset.value as PaymentMethod;
-    if (draft.paymentMethod === 'Cash') clearPending();
   }
   persist();
   renderForm();
@@ -562,9 +569,11 @@ form.addEventListener('input', () => {
   draft.address = addressInput.value;
   // Typing details must not discard an already-placed GCash order: name/phone/
   // address are not part of `cartKey()`, so clearing pending here would mint a
-  // new idempotency key on resubmit and duplicate the order. Pending is only
-  // cleared when the priced cart/fees, order type, or payment method changes
-  // (tile and fee-sheet handlers above, and `restore()`'s cartKey check).
+  // new idempotency key on resubmit and duplicate the order. On this input
+  // path pending is left alone — the priced cart/fees changes handled by the
+  // fee-sheet handler, GCash-conversion, and submit outcomes own clearing it;
+  // order-type and pin edits keep the key and reach the server as
+  // fulfilment corrections instead.
   persist();
   renderPhoneState(false);
 });

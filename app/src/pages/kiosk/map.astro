@@ -113,7 +113,7 @@ body { overflow: hidden; }
 
 <script>
 import { $, esc } from '../../kiosk/dom';
-import { DRAFT, isSamePinnedLocation, load, save, type CheckoutDraft } from '../../kiosk/handoff';
+import { DRAFT, load, save, type CheckoutDraft } from '../../kiosk/handoff';
 import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
@@ -444,15 +444,15 @@ async function confirm() {
     name: '', phone: '', address: '', orderType: 'Delivery', paymentMethod: 'Cash',
     lat: STORE.lat, lng: STORE.lng, pinned: false, distance: 0, pendingDocId: null, pendingNumber: null,
   };
-  // Re-confirming the same pin (e.g. double-checking the address after a
-  // timed-out submit) must keep the pending idempotency state: dropping it
-  // mints a fresh key on the next submit and can duplicate an order the
-  // server already committed. Only a genuinely moved pin discards it — that
-  // is a new delivery destination, and the old fingerprint would conflict.
-  const pinUnchanged = isSamePinnedLocation(base, lat, lng);
+  // Keeping the pending idempotency state through a pin move: the server may
+  // already have committed the order under that key (timed-out submit), and
+  // minting a fresh key here would place a second live order next to it. The
+  // server fingerprints fulfilment corrections (including pin coordinates)
+  // out of the dedupe identity and persists them while the order is still
+  // Pending, so a moved pin on retry corrects the committed order instead of
+  // duplicating it. Re-confirming the same pin keeps it too.
   save(DRAFT, {
     ...base, address, lat, lng, pinned: true, distance: deliveryDistance(lat, lng),
-    ...(pinUnchanged ? {} : { pendingDocId: null, pendingNumber: null, pendingCart: undefined, idempotencyKey: undefined }),
   });
   popTo('/kiosk/checkout/');
 }

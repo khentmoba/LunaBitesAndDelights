@@ -328,11 +328,35 @@ export function assertOrderCheckoutEligible(orderData: Record<string, any>): voi
     throw new HttpsError('failed-precondition', 'Order is already completed');
   }
   if (orderData.paymentStatus === 'PAID') {
+    // A paid order is not an error: the caller returns alreadyPaid so the
+    // client reaches the receipt instead of bouncing back to checkout with a
+    // live cart (see the createCheckoutSession handler).
     throw new HttpsError('failed-precondition', 'Order is already paid');
   }
   if (orderData.paymentStatus === 'PAYMENT_EXPIRED') {
     throw new HttpsError('failed-precondition', 'Order payment session has expired');
   }
+}
+
+/**
+ * True when the order is already paid and a fresh checkout session must not
+ * be created. The handler checks this before eligibility so the paid case
+ * returns `alreadyPaid` (success) instead of throwing failed-precondition,
+ * which the GCash page treats as "the menu moved" and bounces a paying
+ * customer back to checkout. Live only once GCash is enabled; the reuse fast
+ * path already covered the 45-minute window before this check existed.
+ *
+ * Completed is included: an order paid and completed during a long absence
+ * is still a paid order — the shopper needs the receipt, not a bounce to a
+ * live cart. Only Cancelled is excluded (a cancelled paid order is a
+ * refund/ops case, and assertOrderCheckoutEligible throws for it explicitly).
+ */
+export function isOrderAlreadyPaid(orderData: Record<string, any>): boolean {
+  return (
+    String(orderData.paymentMethod || '').toLowerCase() === 'gcash' &&
+    orderData.paymentStatus === 'PAID' &&
+    orderData.status !== 'Cancelled'
+  );
 }
 
 export type CheckoutCreateLeaseOutcome =
@@ -503,6 +527,17 @@ export const createCheckoutSession = onCall(
       orderId,
       idempotencyKey: d.idempotencyKey,
     });
+    // Already paid (e.g. the customer paid, then returned after the
+    // 45-minute session-reuse window): report success so the GCash page can
+    // show the receipt. Throwing failed-precondition here would bounce a
+    // paying customer back to checkout with their cart still live.
+    if (isOrderAlreadyPaid(orderData)) {
+      return {
+        success: true,
+        alreadyPaid: true,
+        checkoutSessionId: typeof orderData.checkoutSessionId === 'string' ? orderData.checkoutSessionId : '',
+      };
+    }
     assertOrderCheckoutEligible(orderData);
 
     // Price strictly from the authoritative persisted order items, never client-supplied items.

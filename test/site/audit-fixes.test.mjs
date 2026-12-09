@@ -126,10 +126,30 @@ test('F3: syncCartWithOverrides resolves custom items before built-in items shar
 
 const readSrc = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-test('map re-confirm keeps pending idempotency state unless the pin actually moved', () => {
+test('map confirm keeps pending idempotency state through pin moves', () => {
+  // Audit F1: discarding the pending state on a moved pin minted a fresh
+  // key on the next submit and duplicated an order the server had already
+  // committed. The server now fingerprints fulfilment corrections out of
+  // dedupe and persists them while Pending, so the map keeps the state.
   const mapSrc = readSrc('../../app/src/pages/kiosk/map.astro');
-  assert.match(mapSrc, /isSamePinnedLocation\(base, lat, lng\)/);
-  assert.match(mapSrc, /pinUnchanged \? \{\} : \{ pendingDocId: null/);
+  assert.match(mapSrc, /distance: deliveryDistance\(lat, lng\),/);
+  assert.doesNotMatch(mapSrc, /pendingDocId: null,\s*pendingNumber: null,\s*pendingCart: undefined/);
+});
+
+test('checkout type/payment tiles keep pending idempotency state (no duplicate order after a lost response)', () => {
+  // Audit F1: selectCheckoutTile used to clearPending() on a type change
+  // (and on GCash->Cash), discarding the key of a possibly-committed order.
+  const checkoutSrc = readSrc('../../app/src/pages/kiosk/checkout.astro');
+  assert.doesNotMatch(checkoutSrc, /draft\.orderType = tile\.dataset\.value as OrderType;\s*clearPending\(\)/);
+  assert.doesNotMatch(checkoutSrc, /if \(draft\.paymentMethod === 'Cash'\) clearPending\(\)/);
+});
+
+test('sendOrderNotification reference mismatch is not permission-denied (must not halt the KDS board)', () => {
+  // Audit F3: permission-denied is classified as an expired staff session;
+  // one ALERT retry on a legacy doc halted the entire kitchen board.
+  const notifSrc = readFileSync(new URL('../../functions/src/orders/send_notification.ts', import.meta.url), 'utf8');
+  assert.match(notifSrc, /throw new HttpsError\('failed-precondition', 'Order reference mismatch'\)/);
+  assert.doesNotMatch(notifSrc, /throw new HttpsError\('permission-denied', 'Order reference mismatch'\)/);
 });
 
 test('kiosk menu and cart surface a failed live-menu refresh instead of silently trusting base prices', () => {
