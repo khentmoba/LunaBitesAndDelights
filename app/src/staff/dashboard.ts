@@ -101,6 +101,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const offlineMsg = 'Error connecting to server. Tap RETRY to sync.';
     const [analyticsRes, ordersRes] = await Promise.all([
       staffCall<Record<string, unknown>>('getSalesAnalytics', {}, {
+        // 60s: same cold-instance plus fallback-scan headroom as the reports
+        // screen (see reports.ts).
+        timeoutSecs: 60,
         prefix: 'Could not load sales analytics',
         offline: offlineMsg,
       }),
@@ -125,16 +128,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       const raw = res?.orders ?? [];
       if (analyticsRes.ok) {
         const analytics = analyticsRes.data;
-        let items = int(analytics.totalItemsSold);
-        if (items === 0 && raw.length) {
-          const today = phtDateLabel(new Date());
-          for (const o of raw) {
-            if (o.status === 'Cancelled') continue;
-            if (String(o.paymentMethod ?? '').toLowerCase() === 'gcash' && o.paymentStatus !== 'PAID') continue;
-            const ts = new Date(String(o.timestamp ?? ''));
-            if (!Number.isNaN(ts.getTime()) && phtDateLabel(ts) === today) items += int(o.itemsCount);
-          }
-        }
+        // Trust the analytics total as-is. The old fallback summed itemsCount
+        // over the recent-10 page, silently undercounting busy days.
+        const items = int(analytics.totalItemsSold);
         if (analytics.success === true) {
           stats = { revenue: int(analytics.totalRevenue), count: int(analytics.orderCount), avg: int(analytics.averageOrderValue), items };
           hasFreshData = true;

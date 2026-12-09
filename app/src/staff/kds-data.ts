@@ -44,6 +44,8 @@ export interface KdsOrder {
 
 export const KDS_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 export const KDS_LIMIT = 200;
+/** Live window query fetches one sentinel past {@link KDS_LIMIT} so exactly-limit boards are not false-truncated. */
+export const KDS_QUERY_LIMIT = KDS_LIMIT + 1;
 /** Minimum time a tab must be hidden before forcing a healthy live KDS listener to reconnect. */
 export const KDS_HIDDEN_RECONNECT_MS = 30_000;
 

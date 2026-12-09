@@ -189,7 +189,10 @@ export function notificationDataFromOrder(
 // Must exceed the worst-case delivery send (map fetch + photo + text, each up to
 // 3 x 10s timeout + backoff) or the 5-minute reconciler reclaims a lease whose
 // send is still running and re-delivers the alert to every chat. Kept below the
-// reconciler interval so a genuinely dead lease is still reclaimable.
+// reconciler interval so a genuinely dead lease is still reclaimable. Invariant:
+// TELEGRAM_DELIVERY_BUDGET_MS < TELEGRAM_SEND_TIMEOUT_SECONDS * 1000 <
+// TELEGRAM_CLAIM_TTL_MS, so an invocation that timed out and whose lease is
+// still live retries as in-flight instead of overlapping a live send (R-05).
 export const TELEGRAM_CLAIM_TTL_MS = 180_000;
 
 /**

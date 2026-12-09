@@ -76,8 +76,8 @@ export function serializeOrderStatus(data: Record<string, unknown>): PublicOrder
  * Requires both the Firestore document ID and the secret `statusToken` minted
  * when the order was placed, and returns zero customer PII.
  */
-export const getOrderStatus = onCall({ cors: true }, async (request) => {
-  const ip = clientIpFromRequest(request.rawRequest);
+export const getOrderStatus = onCall(async (request) => {
+  const ip = clientIpFromRequest(request.rawRequest) || 'unknown';
   await enforceFixedWindowRateLimit(`order_status:${ip}`, STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
 
   const d = (request.data ?? {}) as Record<string, unknown>;

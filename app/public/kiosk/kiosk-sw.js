@@ -1,11 +1,19 @@
 // Kiosk service worker: serves immutable bundles, fonts, and menu images
 // cache-first and kiosk HTML stale-while-revalidate for near-instant repeat
 // loads on slow mobile networks. Leaves luna-staff-* caches untouched.
-const CACHE = 'luna-kiosk-v2';
-const MAX_ASSET_ENTRIES = 160;
+const CACHE = 'luna-kiosk-v3';
+const MAX_ASSET_ENTRIES = 260;
 const MAX_NAV_ENTRIES = 12;
+/** Offline fallback shells: an evicted page recovers to the splash instead of Response.error(). */
+const OFFLINE_FALLBACKS = ['/kiosk/', '/kiosk/menu/'];
 
-self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((cache) => cache.addAll(OFFLINE_FALLBACKS).catch(() => {}))
+      .then(() => self.skipWaiting()),
+  );
+});
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
@@ -112,7 +120,14 @@ self.addEventListener('fetch', (event) => {
             cache
               .match(req)
               .then((hit) => hit ?? cache.match(req, { ignoreSearch: true }))
-              .then((fallback) => fallback ?? Response.error()),
+              .then(async (fallback) => {
+                if (fallback) return fallback;
+                for (const shell of OFFLINE_FALLBACKS) {
+                  const hit = await cache.match(shell, { ignoreSearch: true });
+                  if (hit) return hit;
+                }
+                return Response.error();
+              }),
           ),
       ),
     );

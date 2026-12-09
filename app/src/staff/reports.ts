@@ -187,6 +187,9 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
     key: () => `analytics:${phtDateLabel(new Date())}`,
     refreshTip: 'Refresh Metrics',
     fetch: () => staffCall<Data>('getSalesAnalytics', {}, {
+      // 60s: a cold instance plus the unbackfilled fallback scan can exceed
+      // the 15s default while the server is still computing.
+      timeoutSecs: 60,
       prefix: 'Could not load analytics',
       offline: 'Error connecting to server. Please try again.',
     }),
@@ -295,6 +298,9 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
     },
     refreshTip: 'Refresh',
     fetch: () => staffCall<Data>('getLifetimeSalesReport', presetRange(preset, custom) ?? {}, {
+      // 60s: an all-time report reads up to 3650 dailyStats docs; a cold
+      // instance plus that read can exceed the 15s default.
+      timeoutSecs: 60,
       prefix: 'Could not load report',
       offline: 'Error connecting to server. Please try again.',
     }),

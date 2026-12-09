@@ -114,7 +114,9 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   </div>
   <div class="kcard__who">
     <span class="kcard__name">${esc(name)}</span>
-    ${phone ? `<a class="kcard__phone" href="tel:${esc(phone)}">${icon('phone_outlined')}<span>${esc(phone)}</span></a>` : ''}
+    ${phone ? (phone.replace(/\D/g, '').length >= 7
+      ? `<a class="kcard__phone" href="tel:${esc(phone)}">${icon('phone_outlined')}<span>${esc(phone)}</span></a>`
+      : `<span class="kcard__phone">${icon('phone_outlined')}<span>${esc(phone)}</span></span>`) : ''}
   </div>
   ${
     delivery && addr

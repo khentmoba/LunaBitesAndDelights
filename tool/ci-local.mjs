@@ -50,6 +50,11 @@ export function isFastSkippedStep(step) {
   return /^\s*npm\s+(?:outdated|audit)\b/.test(step.run ?? '');
 }
 
+/** A step whose commands assume a Linux runner; Git Bash on Windows cannot run the Linux gitleaks binary. */
+export function isLinuxOnlyStep(step) {
+  return /(curl[^|]*github\.com\/gitleaks|gitleaks-bin\/gitleaks)/.test(step.run ?? '');
+}
+
 function ensureRootDeps() {
   if (existsSync(join(root, 'node_modules', 'yaml'))) return;
   console.log('▶ Bootstrapping root node_modules (npm ci)...');
@@ -214,6 +219,15 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, in
     if (fast && isFastSkippedStep(s)) {
       jobLines.push(`SKIP  ${s.name} (${s.cwd}) --fast`);
       console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) --fast`);
+      skipped++;
+      skippedNonInstall++;
+      continue;
+    }
+    if (process.platform === 'win32' && isLinuxOnlyStep(s)) {
+      // Git Bash cannot execute the Linux x64 gitleaks binary downloaded by
+      // this step; CI (ubuntu-latest) runs it for real. Never fake-pass it.
+      jobLines.push(`SKIP  ${s.name} (${s.cwd}) linux-only binary; runs in CI`);
+      console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) linux-only binary; runs in CI`);
       skipped++;
       skippedNonInstall++;
       continue;
