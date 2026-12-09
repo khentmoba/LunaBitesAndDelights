@@ -109,23 +109,51 @@ function loadScreen(s: StaffScreen): Promise<StaffMount> {
  */
 const CHUNK_RELOAD_PREFIX = 'staff-chunk-reload:';
 
+/**
+ * In-memory fallback for the one-shot markers, plus a persistence probe:
+ * where sessionStorage throws (private mode, blocked storage) a marker
+ * written by this document dies with it, so a fresh document would mark and
+ * assign again — an infinite reload loop on the kitchen tablet. The Set
+ * still dedupes repeated failures inside one document, but the automatic
+ * reload is only taken when the marker actually persists; otherwise the
+ * catch renders the mount error directly (RETRY stays user-initiated).
+ */
+const chunkReloadAttempts = new Set<string>();
+let chunkReloadPersistence: 'unknown' | 'persisted' | 'blocked' = 'unknown';
+
 function chunkReloadAttempted(pathname: string): boolean {
+  const key = normalize(pathname);
+  if (chunkReloadAttempts.has(key)) return true;
   try {
-    return sessionStorage.getItem(CHUNK_RELOAD_PREFIX + normalize(pathname)) === '1';
+    const hit = sessionStorage.getItem(CHUNK_RELOAD_PREFIX + key) === '1';
+    if (chunkReloadPersistence === 'unknown') chunkReloadPersistence = 'persisted';
+    return hit;
   } catch {
+    chunkReloadPersistence = 'blocked';
     return false;
   }
 }
 
-function markChunkReloadAttempted(pathname: string): void {
+/**
+ * Records the one-shot marker. Returns whether it will survive the reload
+ * the caller is about to trigger (storage reachable), so the caller can
+ * fall back to the mount error when it cannot.
+ */
+function markChunkReloadAttempted(pathname: string): boolean {
+  chunkReloadAttempts.add(normalize(pathname));
+  if (chunkReloadPersistence === 'blocked') return false;
   try {
     sessionStorage.setItem(CHUNK_RELOAD_PREFIX + normalize(pathname), '1');
+    chunkReloadPersistence = 'persisted';
+    return true;
   } catch {
-    // Storage unavailable: the assign still happens once per navigation.
+    chunkReloadPersistence = 'blocked';
+    return false;
   }
 }
 
 function clearChunkReloadAttempt(pathname: string): void {
+  chunkReloadAttempts.delete(normalize(pathname));
   try {
     sessionStorage.removeItem(CHUNK_RELOAD_PREFIX + normalize(pathname));
   } catch {
@@ -135,6 +163,8 @@ function clearChunkReloadAttempt(pathname: string): void {
 
 /** Drops every one-shot marker so a fresh staff session starts clean. */
 function clearAllChunkReloadAttempts(): void {
+  chunkReloadAttempts.clear();
+  chunkReloadPersistence = 'unknown';
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
       const key = sessionStorage.key(i);
@@ -195,7 +225,9 @@ function renderMountError(s: StaffScreen, path: string): void {
       // and can only fail again; recovery is a real document load (HTML
       // navigations are network-first, so fresh chunks come with it). Clear
       // the marker first so the loaded document gets its one automatic
-      // reload back if the chunk is still missing.
+      // reload back if the chunk is still missing. With blocked storage the
+      // cleared marker cannot be re-marked either, so this tap is already
+      // the user's one deliberate reload: assign directly.
       clearChunkReloadAttempt(targetPath);
       location.assign(path);
       return;
@@ -237,14 +269,16 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
     // must not yank the user away from a screen they already moved on to.
     // The reload is one-shot per path: if the reloaded page hits the same
     // missing chunk (initial mount, or the RETRY button), show the mount
-    // error rather than looping assign() forever.
+    // error rather than looping assign() forever. When the marker cannot
+    // persist across the reload (blocked storage), skip the automatic
+    // reload entirely — the fresh document would see an unmarked path and
+    // loop — and render the mount error directly.
     if (token === seq && host && running) {
       setBusy(false);
       const targetPath = path.split('?')[0] ?? path;
-      if (chunkReloadAttempted(targetPath)) {
+      if (chunkReloadAttempted(targetPath) || !markChunkReloadAttempted(targetPath)) {
         renderMountError(s, path);
       } else {
-        markChunkReloadAttempted(targetPath);
         location.assign(path);
       }
     }

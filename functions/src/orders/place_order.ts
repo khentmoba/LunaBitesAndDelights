@@ -21,7 +21,6 @@ export { parseIdempotencyKey } from './idempotency';
 
 const ORDER_TYPES = new Set(['Pickup', 'Delivery', 'Walk-In', 'Others']);
 const PAYMENT_METHODS = new Set(['Cash', 'GCash']);
-const ORDER_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const PH_MOBILE_RE = /^(\+?63|0)9\d{9}$/;
 const PLACE_ORDER_RATE_WINDOW_MS = 5 * 60 * 1000;
 const PLACE_ORDER_RATE_MAX = 20;
@@ -259,7 +258,10 @@ export function normalizeRequestItemsForFingerprint(
  * MENU_PRICES / VARIANT_PRICES and assigns totalAmount, dateLabel, timestamp,
  * status, paymentStatus, and entryType server-side.
  */
-export const placeOrder = onCall(async (request) => {
+// 120s: a cold instance may read the menu config and run two transactions;
+// the 60s default leaves little headroom, and timeouts here are retried
+// through idempotency, so the server should outlive the client's deadline.
+export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   const d = request.data || {};
   const role = (request.auth?.token as any)?.role;
   const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
@@ -325,8 +327,12 @@ export const placeOrder = onCall(async (request) => {
   // client-supplied `totalDistance` is ignored (server-authoritative rule).
   const totalDistance = serverTotalDistanceKm(lat, lng);
 
-  const rawOrderId = isStaff && typeof d.orderId === 'string' ? d.orderId.trim() : '';
-  const orderId = rawOrderId && ORDER_ID_RE.test(rawOrderId) ? rawOrderId : serverOrderNumber();
+  // The server always mints the display number: a client-supplied one (the
+  // kiosk's 3-char suffix, ~33k values per second) can collide across two POS
+  // terminals submitting in the same second, minting two orders with one
+  // number and ambiguity in Telegram alerts, KDS search and receipts. The
+  // response returns orderId and clients already prefer it.
+  const orderId = serverOrderNumber();
 
   const status = 'Pending';
   const entryType = isStaff ? 'Staff' : 'Kiosk';

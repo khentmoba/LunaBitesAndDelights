@@ -315,6 +315,7 @@ import {
   fetchPublicMenuConfig,
   type MenuConfigData,
 } from '../../kiosk/menu-overrides';
+import { normalizeMenuConfigData } from '../../kiosk/menu-config-contract';
 
 const baseItems = new Map(menuSections.flatMap((s) => s.items.map((i) => [i.id, i] as const)));
 const items = new Map<string, MenuItem>(baseItems);
@@ -401,6 +402,44 @@ function applyOverridesToMenu(config: MenuConfigData) {
   }
 }
 
+// The full menu doc (~900 KB of base64 photos) is downloaded lazily for
+// custom-item photos, but the in-memory cache dies on every navigation, so
+// menu -> cart -> menu re-downloaded it each visit. Mirror the full config
+// in sessionStorage with a short TTL (staff cache.ts pattern, with a raised
+// per-key cap for this payload): slim still fetches every load so
+// prices/stock stay live, and the mirror is used only while the slim
+// custom-id set matches what it was written for.
+const PHOTOS_CACHE_KEY = 'luna.kiosk.menuPhotos';
+const PHOTOS_CACHE_TTL_MS = 10 * 60 * 1000;
+const PHOTOS_CACHE_MAX_CHARS = 2 * 1024 * 1024;
+
+function readPhotosMirror(): { at: number; idsKey: string; customItems: MenuConfigData['customItems'] } | null {
+  try {
+    const raw = sessionStorage.getItem(PHOTOS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at?: unknown; idsKey?: unknown; customItems?: unknown };
+    if (typeof parsed.at !== 'number' || Date.now() - parsed.at > PHOTOS_CACHE_TTL_MS) return null;
+    if (typeof parsed.idsKey !== 'string' || !parsed.customItems || typeof parsed.customItems !== 'object') return null;
+    return {
+      at: parsed.at,
+      idsKey: parsed.idsKey,
+      customItems: normalizeMenuConfigData({ customItems: parsed.customItems as Record<string, unknown> }).customItems,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePhotosMirror(idsKey: string, customItems: MenuConfigData['customItems']): void {
+  try {
+    const raw = JSON.stringify({ at: Date.now(), idsKey, customItems });
+    if (raw.length <= PHOTOS_CACHE_MAX_CHARS) sessionStorage.setItem(PHOTOS_CACHE_KEY, raw);
+    else sessionStorage.removeItem(PHOTOS_CACHE_KEY);
+  } catch {
+    // Private mode / quota full: photos just refetch next visit.
+  }
+}
+
 // A failed live-config refresh must be visible: silently keeping the built-in
 // prices can show a stale price (or sell an out-of-stock item) that the server
 // then rejects at checkout. Empty (verified) configs still paint base prices,
@@ -420,11 +459,25 @@ function fetchLiveConfig(): Promise<MenuConfigData | null> {
     }
     if (Object.values(config.customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
       try {
-        const full = await fetchMenuConfig(fetch, undefined, { throwOnError: true });
+        // Fingerprint per slim item: id + updatedAt + hasImage. Ids alone
+        // would serve (or resurrect) a stale photo after a same-id
+        // replace/delete until the TTL lapses; updatedAt changes on every
+        // staff mutation and hasImage flips when the photo is added/removed.
+        const idsKey = Object.entries(config.customItems)
+          .map(([id, c]) => `${id}@${c.updatedAt ?? ''}:${c.hasImage ? '1' : '0'}`)
+          .sort()
+          .join(',');
+        const mirrored = readPhotosMirror();
+        const full = mirrored && mirrored.idsKey === idsKey
+          ? { customItems: mirrored.customItems }
+          : await fetchMenuConfig(fetch, undefined, { throwOnError: true });
         const withPhotos: MenuConfigData = { items: config.items, customItems: {} };
         for (const [id, slim] of Object.entries(config.customItems)) {
           const photo = full.customItems[id]?.imageDataUrl;
           withPhotos.customItems[id] = photo ? { ...slim, imageDataUrl: photo } : slim;
+        }
+        if (!(mirrored && mirrored.idsKey === idsKey)) {
+          writePhotosMirror(idsKey, withPhotos.customItems);
         }
         // Patch only the photo nodes of the already-painted custom cards
         // instead of a full applyOverridesToMenu rebuild (which removed and

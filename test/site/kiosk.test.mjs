@@ -426,6 +426,11 @@ test('placeOrder only writes through the server callable and fails closed when i
   }
 });
 
+test('placeOrder gives the callable a 45s deadline above the 15s default', () => {
+  const src = readFileSync(new URL('../../app/src/kiosk/order.ts', import.meta.url), 'utf8');
+  assert.match(src, /\},\s*45\);/, 'placeOrder callFn passes a 45s timeout');
+});
+
 test('the kiosk order module has no direct Firestore write path', () => {
   const src = readFileSync(new URL('../../app/src/kiosk/order.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /firebase\/firestore/, 'the kiosk order module must not import a Firestore SDK');

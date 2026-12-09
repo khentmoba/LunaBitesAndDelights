@@ -20,11 +20,12 @@ const { normalizeRequestItemsForFingerprint } = require('../lib/orders/place_ord
 const { getActiveOrders } = require('../lib/orders/kds');
 const { getSalesAnalytics } = require('../lib/reporting/analytics');
 const { getLifetimeSalesReport } = require('../lib/reporting/lifetime_report');
+const { placeOrder } = require('../lib/orders/place_order');
 
 // firebase-functions v2 exports keep the resolved options on the callable
 // (`__endpoint.timeoutSeconds`); pin the F4 headroom so a refactor that
 // drops it fails loudly instead of reintroducing the client/server race.
-for (const [name, fn] of Object.entries({ getActiveOrders, getSalesAnalytics, getLifetimeSalesReport })) {
+for (const [name, fn] of Object.entries({ getActiveOrders, getSalesAnalytics, getLifetimeSalesReport, placeOrder })) {
   test(`${name} keeps a 120s server timeout above the 60s client deadline (F4)`, () => {
     assert.equal(fn.__endpoint.timeoutSeconds, 120, `${name} timeoutSeconds`);
   });
@@ -435,6 +436,57 @@ test('applyCustomMenuOverrideMutation validates and updates custom item price an
     () => applyCustomMenuOverrideMutation(base, 'custom_matcha1', { price: 0 }, '2026-12-07T00:00:00.000Z'),
     /whole peso amount/,
   );
+});
+
+test('loadMenuConfig reads the slim menuPublic projection first and never the full doc when it exists', async () => {
+  const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+  const reads = [];
+  const db = {
+    collection: () => ({
+      doc: (id) => ({
+        get: async () => {
+          reads.push(id);
+          if (id === 'menuPublic') {
+            return {
+              exists: true,
+              data: () => ({
+                items: { e6: { price: 123 } },
+                customItems: { custom_x1234: { name: 'Special', price: 55, sectionId: 'drinks', hasImage: true, outOfStock: true } },
+              }),
+            };
+          }
+          throw new Error('full doc must not be read when the slim projection exists');
+        },
+      }),
+    }),
+  };
+  const config = await loadMenuConfig(db, 1_000);
+  assert.deepEqual(reads, ['menuPublic']);
+  assert.equal(config.items.e6.price, 123);
+  assert.equal(config.customItems.custom_x1234.price, 55);
+  assert.equal(config.customItems.custom_x1234.outOfStock, true);
+  assert.equal('imageDataUrl' in config.customItems.custom_x1234, false, 'photo bytes never reach server pricing');
+  invalidateMenuConfigCache(db);
+});
+
+test('loadMenuConfig falls back to the full doc only when the slim projection is missing (rollout window)', async () => {
+  const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+  const reads = [];
+  const db = {
+    collection: () => ({
+      doc: (id) => ({
+        get: async () => {
+          reads.push(id);
+          if (id === 'menuPublic') return { exists: false, data: () => undefined };
+          return { exists: true, data: () => ({ items: { e6: { price: 222 } }, customItems: {} }) };
+        },
+      }),
+    }),
+  };
+  const config = await loadMenuConfig(db, 1_000);
+  assert.deepEqual(reads, ['menuPublic', 'menuOverrides']);
+  assert.equal(config.items.e6.price, 222);
+  invalidateMenuConfigCache(db);
 });
 
 test('loadMenuConfig does not cache a fetch invalidated mid-flight by a staff mutation', async () => {

@@ -253,6 +253,10 @@ export async function placeOrder(
       customerPhone?: string;
       customerAddress?: string;
     }>('placeOrder', {
+      // 45s: a cold instance reads the menu config and may run two
+      // transactions; the 15s default timed out client-side while the order
+      // could still commit (idempotent retry recovered it, at the cost of a
+      // spurious first-tap failure). Mirrors submitFeedback's 45s.
       orderId: order.orderId,
       items: order.items,
       type: order.type,
@@ -265,7 +269,7 @@ export async function placeOrder(
       paymentMethod: order.paymentMethod,
       ...(order.fees?.length ? { fees: order.fees } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-    });
+    }, 45);
     if (res.success === true && typeof res.docId === 'string' && res.docId) {
       // No Telegram delivery state is returned: `onOrderWritten` + the reconciler
       // own async delivery, so the receipt must not claim (or warn about) a signal
