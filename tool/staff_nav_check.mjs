@@ -217,10 +217,13 @@ try {
   }
 
   // ---- Back and Forward ----
+  // Each expected stop is one Back from the previous, walking the SCREENS
+  // stack in reverse from the last screen back to Menu.
   const back = [
-    { steps: 1, expect: '/staff/notes/', root: '.snotes [data-notes-body] .snotes-card' },
-    { steps: 2, expect: '/staff/analytics/', root: '.rep .rep__main .rcard' },
-    { steps: 3, expect: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item' },
+    { expect: '/staff/payments/', root: '.spay [data-payments-body]' },
+    { expect: '/staff/notes/', root: '.snotes [data-notes-body] .snotes-card' },
+    { expect: '/staff/analytics/', root: '.rep .rep__main .rcard' },
+    { expect: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item' },
   ];
   for (const b of back) {
     await evaluate(`history.go(-1), true`);
@@ -228,7 +231,7 @@ try {
     check(`back restores ${b.expect}`, ok, JSON.stringify(await state().catch(() => null)));
     await sleep(200);
   }
-  await evaluate(`history.go(3), true`);
+  await evaluate(`history.go(${back.length}), true`);
   check('forward returns to the board', await waitFor(`location.pathname === '/staff/kds/' && !!document.querySelector('.kds [data-board] .kcol')`, 15000));
   await sleep(300);
 
