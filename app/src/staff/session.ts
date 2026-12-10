@@ -183,10 +183,11 @@ function clearBindRetry() {
 
 /**
  * Binds the auth listener, retrying transient failures (e.g. a chunk that
- * failed to load while the tablet booted offline) with bounded backoff.
- * Emitting `null` on the first failure would strand the gate on the login
- * screen and wipe the offline snapshot, so only exhausted retries degrade
- * to the login screen — and a cached staff identity still paints offline.
+ * failed to load while the tablet booted offline) with bounded-then-capped
+ * backoff. Emitting `null` on the first failure would strand the gate on
+ * the login screen and wipe the offline snapshot, so failures paint the
+ * preserved snapshot (or null) while retries continue indefinitely at the
+ * capped delay for as long as listeners remain.
  */
 function bindWithRetry(): void {
   bind().then(() => {
@@ -195,25 +196,28 @@ function bindWithRetry(): void {
     bound = false;
     console.warn('Staff session unavailable', e);
     if (listeners.size === 0) return;
-    const delay = BIND_RETRY_DELAYS_MS[bindRetryAttempt];
-    if (delay === undefined) {
-      // Backoff ladder exhausted. Reset the attempt counter so the NEXT
-      // fresh mount (watchStaff entry with no pending retry) starts the
-      // ladder again from the top instead of reading
-      // BIND_RETRY_DELAYS_MS[attempt] === undefined forever — that stranded
-      // the gate on login until reload once the SDK chunk recovered.
-      bindRetryAttempt = 0;
+    const ladderDelay = BIND_RETRY_DELAYS_MS[bindRetryAttempt];
+    if (ladderDelay === undefined) {
+      // Backoff ladder exhausted. Keep retrying at the capped last delay
+      // while listeners remain instead of stopping after ~17s: a tablet
+      // that boots offline slowly must recover on its own. The counter
+      // stays parked at the last rung so the cadence caps at 10s rather
+      // than cycling back to 2s (review round 1, D5); it resets only on a
+      // successful bind or when the last listener unmounts (watchStaff
+      // cleanup), so a fresh mount after a full unmount still restarts the
+      // ladder from the top (F5).
+      bindRetryAttempt = BIND_RETRY_DELAYS_MS.length - 1;
       const preserved = current ?? cachedStaff();
       if (preserved) emit(preserved);
       else emit(null);
-      return;
     }
-    bindRetryAttempt += 1;
+    const cappedRetry = BIND_RETRY_DELAYS_MS[BIND_RETRY_DELAYS_MS.length - 1]!;
     clearBindRetry();
+    if (ladderDelay !== undefined) bindRetryAttempt += 1;
     bindRetryTimer = setTimeout(() => {
       bindRetryTimer = null;
       if (listeners.size > 0) bindWithRetry();
-    }, delay);
+    }, ladderDelay ?? cappedRetry);
   });
 }
 

@@ -111,6 +111,9 @@ test('mountPayments removes its click listener on cleanup and renders the except
             if (name === 'getPaymentExceptions') {
               return {
                 success: true,
+                // Exactly-100 regression guard: banner is hasMore-driven,
+                // never length-driven, so this short page carries no banner.
+                hasMore: false,
                 exceptions: [{
                   id: 'ex1', sessionId: 'cs_1', paymentId: 'pay_1', orderDocId: 'doc-1',
                   referenceNumber: 'REF-1', paidCentavos: 26300, expectedCentavos: 25000,

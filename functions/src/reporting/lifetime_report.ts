@@ -79,11 +79,20 @@ export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (req
       days = statsSnap.docs.map((d) => dayFromDoc(d.id, d.data()));
       logger.info(`Lifetime report ${effectiveStart}..${effectiveEnd} from ${statsSnap.size} dailyStats docs`);
     } else {
-      // Not backfilled yet: paginate orders in bounded batches to avoid loading the whole collection at once.
+      // Not backfilled yet: paginate orders in bounded batches to avoid
+      // loading the whole collection at once, in document-ID order for both
+      // ranged and all-time reports. Neither a `dateLabel` range nor a
+      // `timestamp` range can serve the ranged fallback: dateLabel-excluded
+      // legacy docs (no dateLabel, day derived by contributionOf from an
+      // ISO-string/numeric `timestamp`) never match a dateLabel query, and
+      // a Timestamp-bounded range never matches string/numeric timestamps
+      // (Firestore orders values by type; the Timestamp bounds only match
+      // Timestamp-typed values). The bounded doc-ID scan (MAX_FALLBACK_PAGES
+      // pages under the 120s callable timeout) + in-memory derived-date
+      // filter covers every stored shape; the dailyStats backfill (a
+      // distinct, prod-gated deploy) retires this fallback entirely.
       const ordersRef = db.collection('orders');
-      const baseQuery = isAllTime
-        ? ordersRef.orderBy(FieldPath.documentId())
-        : ordersRef.where('dateLabel', '>=', effectiveStart).where('dateLabel', '<=', effectiveEnd).orderBy('dateLabel');
+      const baseQuery = ordersRef.orderBy(FieldPath.documentId());
       const dayMap = new Map<string, DayStats>();
       let lastDoc: QueryDocumentSnapshot | null = null;
       let totalScanned = 0;
@@ -105,6 +114,7 @@ export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (req
         for (const doc of snap.docs) {
           const c = contributionOf(doc.data());
           if (!c) continue;
+          if (!isAllTime && (c.date < effectiveStart || c.date > effectiveEnd)) continue;
           let day = dayMap.get(c.date);
           if (!day) dayMap.set(c.date, (day = emptyDay(c.date)));
           applyToDay(day, c, 1);

@@ -73,6 +73,7 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
   let error: string | null = null;
   let filter: PaymentExceptionFilter = 'OPEN';
   let exceptions: PaymentException[] = [];
+  let hasMoreExceptions = false;
   let resolvingId: string | null = null;
 
   root.innerHTML = `<div class="staff-shell">${staffNav('payments', getStaff())}<div class="spay">
@@ -110,9 +111,10 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
           <p class="spay__empty-sub">${filter === 'OPEN' ? 'Verified payments that could not attach to an order will appear here.' : 'Resolved payment exceptions will appear here.'}</p>
         </div>`;
 
-    // The server caps the list at 100; say so instead of presenting the page
-    // as the whole queue (mirrors the Notes truncation banner).
-    const truncationHtml = exceptions.length >= 100
+    // The server caps the list at 100 and reports `hasMore` (it fetches
+    // limit+1); say so instead of presenting the page as the whole queue.
+    // A queue of exactly 100 nothing-older shows no warning.
+    const truncationHtml = hasMoreExceptions
       ? `<p class="spay__banner" role="status">Showing the latest ${exceptions.length} exceptions. Older exceptions are not loaded.</p>`
       : '';
     bodyEl.innerHTML = `${filterBar}${error ? `<p class="spay__banner" role="alert">${esc(error)}</p>` : ''}${truncationHtml}${listHtml}`;
@@ -121,16 +123,17 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
   async function fetchExceptions() {
     if (!getStaff()) return;
     const seq = ++fetchSeq;
-    const cached = peekCache<{ exceptions: PaymentException[] }>(`payments:${filter}`);
+    const cached = peekCache<{ exceptions: PaymentException[]; hasMore?: boolean }>(`payments:${filter}`);
     if (cached) {
       exceptions = cached.exceptions;
+      hasMoreExceptions = cached.hasMore === true;
       loading = false;
     } else {
       loading = true;
     }
     error = null;
     render();
-    const res = await staffCall<{ success?: boolean; error?: string; exceptions?: PaymentException[] }>(
+    const res = await staffCall<{ success?: boolean; error?: string; exceptions?: PaymentException[]; hasMore?: boolean }>(
       'getPaymentExceptions',
       { status: filter },
       { timeoutSecs: 60, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
@@ -150,7 +153,8 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
       return;
     }
     exceptions = Array.isArray(res.data.exceptions) ? res.data.exceptions : [];
-    writeCache(`payments:${filter}`, { exceptions });
+    hasMoreExceptions = res.data.hasMore === true;
+    writeCache(`payments:${filter}`, { exceptions, hasMore: hasMoreExceptions });
     loading = false;
     render();
   }
@@ -178,7 +182,7 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     // status. The current view updates in place without a refetch.
     const resolvedTile: PaymentException = { ...ex, status: 'RESOLVED' };
     for (const f of FILTERS) {
-      const cached = peekCache<{ exceptions: PaymentException[] }>(`payments:${f}`);
+      const cached = peekCache<{ exceptions: PaymentException[]; hasMore?: boolean }>(`payments:${f}`);
       if (!cached) continue;
       const next = f === 'OPEN'
         ? cached.exceptions.filter((e) => e.id !== ex.id)
@@ -187,7 +191,11 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
             ? cached.exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e))
             : [resolvedTile, ...cached.exceptions]
           : cached.exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
-      writeCache(`payments:${f}`, { exceptions: next });
+      // hasMore is server-reported (limit+1 probe): a local resolve changes
+      // only which tiles are loaded, never whether older ones exist. Keep
+      // it regardless of tile presence — only the next server fetch may
+      // clear it. (Review round 1, D3.)
+      writeCache(`payments:${f}`, { exceptions: next, hasMore: cached.hasMore === true });
     }
     exceptions = filter === 'OPEN'
       ? exceptions.filter((e) => e.id !== ex.id)
@@ -196,7 +204,11 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
           ? exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e))
           : [resolvedTile, ...exceptions]
         : exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
-    writeCache(`payments:${filter}`, { exceptions });
+    // hasMoreExceptions stays as the server reported it: resolving one tile
+    // from a full page leaves 99 loaded with older exceptions still
+    // unloaded, so the banner must not hide (review round 1, D3). Only the
+    // next fetchExceptions() may clear it.
+    writeCache(`payments:${filter}`, { exceptions, hasMore: hasMoreExceptions });
     render();
     snack('Payment exception resolved.', { color: SUCCESS, square: true });
   }
@@ -223,15 +235,17 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     if (nextFilter && FILTERS.includes(nextFilter) && nextFilter !== filter) {
       filter = nextFilter;
       exceptions = [];
+      hasMoreExceptions = false;
       void fetchExceptions();
     }
   }
 
   root.addEventListener('click', onRootClick);
 
-  const cached = peekCache<{ exceptions: PaymentException[] }>(`payments:${filter}`);
+  const cached = peekCache<{ exceptions: PaymentException[]; hasMore?: boolean }>(`payments:${filter}`);
   if (cached) {
     exceptions = cached.exceptions;
+    hasMoreExceptions = cached.hasMore === true;
     loading = false;
   }
   render();

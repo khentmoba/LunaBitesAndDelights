@@ -9,11 +9,10 @@
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { pinIndexDocId, staffPinPepperFromEnv, fetchAllStaffAccountDocs, NEW_PIN_RE } = require('../lib/auth/verify_staff');
+const { pinIndexDocId, staffPinPepperFromEnv, fetchAllStaffAccountDocs, NEW_PIN_RE, isValidStaffUsername } = require('../lib/auth/verify_staff');
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
-const USERNAME_RE = /^[a-z0-9._-]{2,64}$/;
 // Mirrors updateStaffPin's NEW_PIN_RE: new PINs are 6-8 digits so a 4-digit
 // PIN set here cannot silently persist below the policy floor.
 const PIN_RE = NEW_PIN_RE;
@@ -59,8 +58,8 @@ function parseArgs(argv) {
 
 async function resetStaffCredentials(db, { username: rawUsername, role, password, pin }) {
   const username = typeof rawUsername === 'string' ? rawUsername.trim().toLowerCase() : '';
-  if (!USERNAME_RE.test(username)) {
-    throw new Error('Invalid --username (must match /^[a-z0-9._-]{2,64}$/ after lowercasing)');
+  if (!isValidStaffUsername(username)) {
+    throw new Error('Invalid --username (must match /^[a-z0-9._-]{2,64}$/ after lowercasing, excluding ".", "..", and "__x__")');
   }
   if (role !== undefined && role !== 'admin' && role !== 'staff') {
     throw new Error('Invalid --role (must be "admin" or "staff")');

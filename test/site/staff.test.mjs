@@ -2596,10 +2596,11 @@ export const signInWithCustomToken = async () => {};`,
   }
 });
 
-test('watchStaff bind retry resets the ladder after exhaustion so a fresh mount retries again', async () => {
-  // F5: after BIND_RETRY_DELAYS_MS exhausts, a later mount must restart the
-  // backoff ladder (another bind attempt) instead of reading an undefined
-  // delay forever and stranding the gate on login until reload.
+test('watchStaff bind retry keeps retrying at the capped delay after ladder exhaustion while listeners remain', async () => {
+  // Audit P3: after BIND_RETRY_DELAYS_MS exhausts, a mounted gate must keep
+  // retrying at the capped delay — stopping after ~17s stranded a slow-
+  // booting offline tablet on login (or a snapshot with no live listener).
+  // The F5 reset (fresh mounts restart the ladder) is retained on top.
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/kds',
   });
@@ -2674,8 +2675,16 @@ test('watchStaff bind retry resets the ladder after exhaustion so a fresh mount 
     await flush();
     const exhaustedCalls = globalThis.__sessionBindRetryStubs.authCalls();
     assert.ok(exhaustedCalls > afterFirst, `ladder retries ran (attempts=${exhaustedCalls})`);
-    // F5: a fresh mount after exhaustion must start the ladder again — one
-    // more bind attempt — instead of stranding on the dead ladder.
+    // Audit P3: while the SAME listener remains mounted, bind must keep
+    // retrying at the capped last delay (10s) without any fresh mount —
+    // the old code stopped here and stranded the gate for good.
+    mock.timers.tick(10_000);
+    await flush();
+    assert.ok(
+      globalThis.__sessionBindRetryStubs.authCalls() > exhaustedCalls,
+      'mounted listener keeps retrying at the capped delay after ladder exhaustion',
+    );
+    // F5 (retained): a fresh mount also still binds (ladder counter reset).
     unsubs.push(watchStaff((s) => seen.push(s)));
     mock.timers.tick(0);
     await flush();

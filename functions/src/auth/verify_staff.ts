@@ -12,6 +12,18 @@ import {
 const GENERIC_FAIL = 'Invalid username or password';
 const GENERIC_PIN_FAIL = 'Invalid PIN. Please try again.';
 const PIN_RE = /^[0-9]{4,8}$/;
+
+// A staff username is a Firestore document ID under staff_accounts. The
+// character class alone admits `.`, `..`, and `__x__`, none of which are
+// legal document IDs (`doc('..')` throws `internal` instead of the generic
+// auth failure), so every username validator shares this guard.
+/** True when `username` is a syntactically valid staff_accounts document ID. */
+export function isValidStaffUsername(username: string): boolean {
+  return /^[a-z0-9._-]{2,64}$/.test(username)
+    && username !== '.'
+    && username !== '..'
+    && !/^__.*__$/.test(username);
+}
 // New PINs must be 6-8 digits: a 4-digit PIN has only 10,000 possibilities,
 // and the binding global failure budget still allows ~1,920 guesses/day
 // across rotating IPs. Login keeps accepting legacy 4-digit PINs so existing
@@ -268,7 +280,7 @@ export function staffDocIdFromUid(uid: string): string {
     throw new HttpsError('permission-denied', 'Invalid staff account');
   }
   const docId = uid.slice('staff_'.length);
-  if (!/^[A-Za-z0-9._-]{2,64}$/.test(docId)) {
+  if (docId === '.' || docId === '..' || /^__.*__$/.test(docId) || !/^[A-Za-z0-9._-]{2,64}$/.test(docId)) {
     throw new HttpsError('permission-denied', 'Invalid staff account');
   }
   return docId;
@@ -312,10 +324,10 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   // throw from a sibling (e.g. token mint) must not refund twice.
   let slotRefunded = false;
   // Release the reservation exactly once. The variants differ on purpose:
-  // the success path refunds with the capped window release (a verified PIN
-  // must not erode failures recorded above the cap of 5), while an
-  // unexpected throw refunds uncapped so an infrastructure flake cannot
-  // burn the shared budget even in a contested window (global budget 20).
+  // the success path refunds with the live-window-only release (a success
+  // landing after the window rolled over must not erode the fresh window),
+  // while an unexpected throw refunds uncapped so an infrastructure flake
+  // cannot burn the shared budget even in a contested window (global budget 20).
   const releaseReservedSlot = async (uncapped: boolean): Promise<void> => {
     if (slotRefunded) return;
     slotRefunded = true;
@@ -456,20 +468,51 @@ async function verifyPinLoginReserved(
   const matchedPinResult = match.result;
 
   const accountName = String(matchedUser.data.username || matchedUser.id);
+  // Legacy upgrade below is compare-and-swap: re-read inside the transaction
+  // and only write when the stored hash is still the hash we just verified,
+  // so a concurrent admin rotation can never be overwritten by the stale
+  // credential (which would also desync pinHash from pinFingerprint). The
+  // upgrade returns the hash it wrote (or null when CAS aborted on a
+  // rotation): the sibling backfill below must then refuse to stamp the
+  // fingerprint/index for a PIN the account no longer holds, or it would
+  // overwrite the rotation's fingerprint, recreate the old PIN's index doc,
+  // and delete the new PIN's index entry — locking the new PIN out of the
+  // fingerprint-narrowed scan. (Review round 1, D2.)
+  let upgradedPinHash: string | null = null;
   if (matchedPinResult === 'ok-legacy' && matchedUser.docRef) {
-    await matchedUser.docRef.update({ pinHash: await hashPasswordAsync(pin) });
-    invalidateStaffScanCache(db);
-    logger.info(`Upgraded legacy staff PIN hash to scrypt for ${matchedUser.id}`);
+    const upgraded = await hashPasswordAsync(pin);
+    let applied = false;
+    await db.runTransaction(async (tx) => {
+      const fresh = await tx.get(matchedUser.docRef);
+      if (!fresh.exists) return;
+      if (fresh.data()?.pinHash !== matchedUser.data.pinHash) return;
+      tx.update(matchedUser.docRef, { pinHash: upgraded });
+      applied = true;
+    });
+    if (applied) {
+      upgradedPinHash = upgraded;
+      invalidateStaffScanCache(db);
+      logger.info(`Upgraded legacy staff PIN hash to scrypt for ${matchedUser.id}`);
+    } else {
+      logger.info(`Legacy PIN upgrade for ${matchedUser.id} skipped: pinHash rotated concurrently`);
+    }
   }
 
   const backfillPinIndex = async () => {
     if (indexedHit || !matchedUser.docRef) return;
+    // On ok-legacy, only a backfill whose CAS actually applied may stamp
+    // the fingerprint/index. expectedPinHash is the hash this login proved:
+    // the pre-upgrade hash when no upgrade ran, the upgraded scrypt hash
+    // after a successful CAS. A concurrent rotation changes pinHash away
+    // from both, so the guard below aborts instead of desyncing.
+    const expectedPinHash =
+      matchedPinResult === 'ok-legacy' && upgradedPinHash ? upgradedPinHash : matchedUser.data.pinHash;
     try {
       await db.runTransaction(async (tx) => {
         const freshStaff = await tx.get(matchedUser.docRef);
         if (!freshStaff.exists) return;
         const freshData = freshStaff.data()!;
-        if (freshData.pinHash !== matchedUser.data.pinHash && matchedPinResult !== 'ok-legacy') return;
+        if (freshData.pinHash !== expectedPinHash) return;
         const prevPinFp = typeof freshData.pinFingerprint === 'string' ? freshData.pinFingerprint : '';
         tx.set(matchedUser.docRef, { pinFingerprint: pinFp }, { merge: true });
         tx.set(indexRef, {
@@ -524,7 +567,7 @@ async function verifyPasswordLogin(
   }
 
   const username = cleanStr(usernameRaw, 64, 'username');
-  if (!/^[a-z0-9._-]{2,64}$/.test(username)) throw new HttpsError('invalid-argument', GENERIC_FAIL);
+  if (!isValidStaffUsername(username)) throw new HttpsError('invalid-argument', GENERIC_FAIL);
 
   const rateKey = `staff:${username}:${clientIp}`;
   const userFailKey = `staff:pw_user:${username}`;
@@ -589,7 +632,16 @@ async function verifyPasswordLogin(
     }
 
     if (result === 'ok-legacy') {
-      await staffRef.update({ passwordHash: await hashPasswordAsync(password) });
+      // Compare-and-swap: only upgrade when the stored hash is still the
+      // legacy hash we just verified, so a concurrent admin rotation is
+      // never silently reverted to the old password.
+      const upgraded = await hashPasswordAsync(password);
+      await db.runTransaction(async (tx) => {
+        const fresh = await tx.get(staffRef);
+        if (!fresh.exists) return;
+        if (fresh.data()?.passwordHash !== data.passwordHash) return;
+        tx.update(staffRef, { passwordHash: upgraded });
+      });
       logger.info('Upgraded legacy staff password hash to scrypt');
     }
 
@@ -742,7 +794,11 @@ export const updateStaffPin = onCall(
         pinFingerprint: newPinFp,
         updatedAt: FieldValue.serverTimestamp(),
       };
-      if (upgradedPasswordHash) {
+      // Legacy password upgrade is compare-and-swap too (review round 1,
+      // D2): only write the upgraded hash when the stored passwordHash is
+      // still the hash we just verified, so a concurrent rotation resets
+      // is never silently reverted by this login's stale credential.
+      if (upgradedPasswordHash && freshStaffSnap.data()?.passwordHash === data.passwordHash) {
         updatePayload.passwordHash = upgradedPasswordHash;
       }
       tx.set(staffRef, updatePayload, { merge: true });

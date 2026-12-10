@@ -216,6 +216,14 @@ test('D2: a different paid payment on an already-paid order is refused, not repo
 });
 
 test('D6: a resolved exception keeps its status, and a failed read writes no status', async () => {
+  // Review rounds 1-2 (D4/D6/D7): the read-failure path writes NO status.
+  // Stamping `status: 'OPEN'` without knowing the stored value would
+  // resurrect a RESOLVED exception that landed after the failed read;
+  // readers normalize a missing status to OPEN and the one-time backfill
+  // stamps it later, so leaving it absent is safe. The production
+  // transaction path throws instead of writing at all (webhook 500 ->
+  // PayMongo redelivery re-reads cleanly); this minimal fake has no
+  // transaction, so it exercises the no-stamp direct-write branch.
   const writes = [];
   const dbFor = (get) => ({
     collection() {
@@ -242,7 +250,7 @@ test('D6: a resolved exception keeps its status, and a failed read writes no sta
     { sessionId: 'cs_read_fail', reason: 'amount_mismatch', source: 'webhook' },
   );
   assert.equal(writes.length, 1);
-  assert.equal('status' in writes[0], false, 'an unreadable status must not be overwritten');
+  assert.equal('status' in writes[0], false, 'a failed read must not write any status (never resurrect RESOLVED)');
 });
 
 test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
@@ -667,9 +675,13 @@ test('R-06: window-scoped refunds never decrement a rolled-over window', async (
     assert.equal(writes.length, 1);
     assert.equal(writes[0].count, 2, 'live-window refund decrements by one');
     writes.length = 0;
+    // Regression (audit P2): a success refunds exactly its own reservation,
+    // so the count drops by exactly one even above the old ceiling of 5 —
+    // sealing the ratchet where every success past 5 failures netted +1.
     stored = { count: 8, windowStart: Date.now() };
     await releaseWindowSlotIfCurrent('k', 15 * 60 * 1000);
-    assert.equal(writes.length, 0, 'lockout counts above the refund ceiling stay held');
+    assert.equal(writes.length, 1, 'success above the old ceiling refunds its own slot');
+    assert.equal(writes[0].count, 7, '8 charged - 1 refunded = 7; earlier failures stay counted');
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
   }
@@ -1093,4 +1105,70 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
   assert.equal(orderQ._after, 'ord_1');
   assert.equal(run2.expired, 2);
   assert.equal(state.get('cursor')?.lastDocId, 'ord_3');
+});
+
+test('M2 wrap: a resumed run ending on a partial page clears the cursor so the next run wraps', async () => {
+  // Regression (audit P2): run 1 stops on the page cap and persists the
+  // cursor at ord_1. Run 2 resumes and hits the partial tail page
+  // (ord_2..ord_3 of a 4-doc backlog, page < limit) — the sweep must delete
+  // the cursor so run 3 starts back at ord_0 instead of rescanning the tail
+  // forever while ord_0..ord_1 starve.
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const oldIso = new Date(now - day - 1000).toISOString();
+  const mkDoc = (id) => ({
+    id,
+    data: () => ({ paymentStatus: 'AWAITING_PAYMENT', status: 'Pending', timestamp: oldIso }),
+    ref: { id },
+  });
+  const allDocs = Array.from({ length: 4 }, (_, i) => mkDoc(`ord_${i}`));
+  const state = new Map();
+  const orderQ = {
+    where: () => orderQ,
+    limit: () => orderQ,
+    orderBy: (field) => { orderQ._orderedBy = field; return orderQ; },
+    startAfter: (cursor) => {
+      orderQ._after = typeof cursor === 'string' ? cursor : cursor.id;
+      return orderQ;
+    },
+    get: async () => {
+      const after = orderQ._after;
+      const docs = allDocs.filter((d) => !after || d.id > after).slice(0, 2);
+      return { empty: docs.length === 0, docs };
+    },
+    _after: null,
+    _orderedBy: null,
+  };
+  const db = {
+    collection: (name) => {
+      if (name === 'orders') return { where: () => orderQ };
+      return {
+        doc: () => ({
+          get: async () => ({ exists: state.has('cursor'), data: () => state.get('cursor') }),
+          set: async (data) => state.set('cursor', data),
+          delete: async () => state.delete('cursor'),
+        }),
+      };
+    },
+    runTransaction: async (fn) => fn({
+      get: async (ref) => ({ exists: true, data: () => allDocs.find((d) => d.id === ref.id).data() }),
+      update: () => {},
+    }),
+  };
+  orderQ._after = null;
+  const run1 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
+  assert.equal(run1.expired, 2);
+  assert.equal(state.get('cursor')?.lastDocId, 'ord_1', 'cap stop persists the cursor');
+  // Run 2 resumes after ord_1, scans the partial tail (2 docs = full page,
+  // then the loop's next page is empty): either way the cursor must NOT
+  // survive — the segment is exhausted and the next run wraps.
+  orderQ._orderedBy = null;
+  const run2 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 5, concurrency: 1 });
+  assert.equal(run2.expired, 2);
+  assert.equal(state.has('cursor'), false, 'exhausted segment clears the cursor (wrap next run)');
+  // Run 3 wraps to the first document.
+  orderQ._after = null;
+  const run3 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
+  assert.equal(run3.expired, 2);
+  assert.equal(state.get('cursor')?.lastDocId, 'ord_1', 'wrapped run re-persists from the top');
 });

@@ -74,6 +74,7 @@ async function sweepExpiredOrders(
   let expired = 0;
   let failed = 0;
   let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  let stoppedOnMaxPages = false;
 
   // Resume from the persisted cursor so a >MAX_PAGES backlog is covered
   // across days instead of its tail starving forever (see SWEEP_CURSOR_DOC).
@@ -141,17 +142,32 @@ async function sweepExpiredOrders(
       }
     }
 
-    if (snap.docs.length < batchLimit) break;
+    // Track the last scanned doc for every non-empty page, full or partial.
     lastDoc = snap.docs[snap.docs.length - 1];
+    if (snap.docs.length < batchLimit) break;
+    // A full page at the page cap means the backlog continues past this doc:
+    // the only case where the cursor must be persisted (see below).
+    if (page === maxPages - 1) stoppedOnMaxPages = true;
   }
 
-  // Persist where this sweep stopped so tomorrow's resumes past it (wrap
-  // handled at the top on an empty page). Best-effort: a failed write only
-  // costs coverage, never correctness.
-  if (lastDoc) {
+  // Cursor bookkeeping. Persist the cursor ONLY when the sweep stopped on
+  // the page cap after a full page — tomorrow resumes past the last scanned
+  // doc. A partial page means the resumed segment was exhausted (the rest
+  // of the backlog is empty), so delete the cursor and break: the next run
+  // wraps to the first document. Leaving the cursor in place would rescan
+  // the same tail segment forever while earlier ID ranges starve. The
+  // empty-page case at the top of the loop already wraps the same way.
+  // Best-effort throughout: a failed cursor write only costs coverage,
+  // never correctness.
+  if (stoppedOnMaxPages && lastDoc) {
     await db.collection(SWEEP_CURSOR_COLLECTION).doc(SWEEP_CURSOR_DOC)
       .set({ lastDocId: lastDoc.id, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
       .catch((err) => logger.warn('Could not persist stale-unpaid sweep cursor; next sweep restarts from first document', err));
+  } else if (cursorId && lastDoc) {
+    await db.collection(SWEEP_CURSOR_COLLECTION).doc(SWEEP_CURSOR_DOC)
+      .delete().catch((e) => {
+        logger.warn('Could not clear stale-unpaid sweep cursor; next sweep resumes mid-backlog', e);
+      });
   }
 
   return { expired, failed };

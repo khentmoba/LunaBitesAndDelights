@@ -292,7 +292,6 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
     }
     return;
   }
-  clearChunkReloadAttempt(path.split('?')[0] ?? path);
   if (token !== seq || !host || !running) return;
   setBusy(false);
   closeAllDialogs();
@@ -310,11 +309,20 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
     // Only a successful mount counts as the current screen; otherwise the
     // `same` fast path above would strand the broken render forever.
     screen = s;
+    // Clear the one-shot reload marker only now that the screen actually
+    // mounted. Clearing it right after the chunk loaded stranded a throwing
+    // mount on the cached module: RETRY saw no marker, re-show() returned
+    // the cached mount, and the same error threw forever — the full-reload
+    // recovery stayed unreachable for mount failures.
+    clearChunkReloadAttempt(path.split('?')[0] ?? path);
   } catch (e) {
     mounted = false;
     screen = null;
     dispose = null;
     console.error('Staff screen failed to mount', e);
+    // Drop the cached module so RETRY re-imports a (possibly redeployed)
+    // chunk instead of re-throwing from the same in-memory copy.
+    loads.delete(s);
     renderMountError(s, path);
   }
   // scrollMemo is keyed by pathname (see the save above); a path carrying a
