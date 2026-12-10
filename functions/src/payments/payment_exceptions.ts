@@ -1,9 +1,14 @@
 import { getFirestore } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions/v2';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { requireStaff } from '../util/security';
 import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';
 
 export const PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT = 100;
+/** Fallback scan page size when the composite index is not deployed. */
+export const PAYMENT_EXCEPTIONS_FALLBACK_PAGE_SIZE = 200;
+/** Hard cap on docs the fallback scan reads per list call. */
+export const PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN = 1000;
 
 export interface PaymentExceptionDto {
   id: string;
@@ -83,7 +88,9 @@ export function normalizePaymentExceptionDoc(id: string, data: Record<string, an
  * yet. Lives in its own secret-free file so a PayMongo secret outage cannot
  * take down the reconciliation reader: it reads no secret.
  */
-export const getPaymentExceptions = onCall(async (request) => {
+// 120s: the fallback pages up to 1000 docs on a cold instance; the staff
+// clients allow 60s (payments.ts, dashboard.ts), so the server outlives them.
+export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (request) => {
   requireStaff(request);
   const rawStatus = typeof request.data?.status === 'string' ? request.data.status.trim().toUpperCase() : 'OPEN';
   const status = rawStatus === 'RESOLVED' || rawStatus === 'ALL' ? rawStatus : 'OPEN';
@@ -106,12 +113,43 @@ export const getPaymentExceptions = onCall(async (request) => {
     const snap = await query.get();
     docs = snap.docs as typeof docs;
   } catch (err: any) {
-    // No composite index yet: bounded scan + in-memory newest-first sort.
+    // No composite index yet: page the newest-first scan until `limit`
+    // matches are collected (or the scan cap is hit), so older OPEN
+    // exceptions are not starved by a newest-400 window full of RESOLVED
+    // rows. The composite index + TTL deploy remains the durable fix
+    // (see docs/DEPLOYMENT_STATE.md §8); this keeps the queue usable until then.
     if (err?.code !== 9 && err?.code !== 'failed-precondition' && !String(err?.message ?? '').toLowerCase().includes('requires an index')) {
       throw err;
     }
-    const snap = await col.orderBy('lastSeenAt', 'desc').limit(PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT * 4).get();
-    docs = (snap.docs as typeof docs).filter((doc) => matches(doc.data() ?? {}));
+    logger.warn('paymentExceptions composite index missing; falling back to paged lastSeenAt scan. Run `firebase deploy --only firestore:indexes` to enable indexed status filtering.');
+    docs = [];
+    let scanned = 0;
+    let cursor: { id: string; data(): Record<string, any> | undefined } | null = null;
+    let capped = false;
+    while (docs.length < limit && scanned < PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN) {
+      const pageSize = Math.min(PAYMENT_EXCEPTIONS_FALLBACK_PAGE_SIZE, PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN - scanned);
+      const base = col.orderBy('lastSeenAt', 'desc') as unknown as {
+        limit(n: number): { get(): Promise<{ docs: typeof docs }> };
+        startAfter(doc: unknown): {
+          limit(n: number): { get(): Promise<{ docs: typeof docs }> };
+        };
+      };
+      const snap: { docs: typeof docs } = cursor ? await base.startAfter(cursor).limit(pageSize).get() : await base.limit(pageSize).get();
+      if (snap.docs.length === 0) break;
+      scanned += snap.docs.length;
+      for (const doc of snap.docs) {
+        if (matches(doc.data() ?? {})) {
+          docs.push(doc);
+          if (docs.length >= limit) break;
+        }
+      }
+      if (snap.docs.length < pageSize) break;
+      cursor = snap.docs[snap.docs.length - 1];
+      if (docs.length < limit && scanned >= PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN) capped = true;
+    }
+    if (capped) {
+      logger.warn('getPaymentExceptions fallback scan capped before collecting limit matches', { status, limit, scanned });
+    }
   }
   docs.sort((a, b) => exceptionTimeMs(b.data() ?? {}) - exceptionTimeMs(a.data() ?? {}));
   return {
@@ -121,7 +159,7 @@ export const getPaymentExceptions = onCall(async (request) => {
 });
 
 /** Marks one OPEN exception RESOLVED (staff only); RESOLVED is terminal for the writer. */
-export const resolvePaymentException = onCall(async (request) => {
+export const resolvePaymentException = onCall({ timeoutSeconds: 120 }, async (request) => {
   const uid = requireStaff(request);
   const sessionId = typeof request.data?.sessionId === 'string' ? request.data.sessionId.trim().slice(0, 128) : '';
   if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');

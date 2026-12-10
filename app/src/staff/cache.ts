@@ -51,7 +51,10 @@ function dropEntry(key: string): void {
 export function peekCache<T>(key: string, maxAgeMs: number = STAFF_CACHE_TTL_MS): T | null {
   const entry = memory.get(key) ?? readMirror(key);
   if (!entry) return null;
-  if (Date.now() - entry.__lunaCacheAt > maxAgeMs) {
+  const ageMs = Date.now() - entry.__lunaCacheAt;
+  // A backward device-clock jump yields a negative age; treat future-dated
+  // entries as expired rather than fresh indefinitely.
+  if (ageMs < 0 || ageMs > maxAgeMs) {
     dropEntry(key);
     return null;
   }

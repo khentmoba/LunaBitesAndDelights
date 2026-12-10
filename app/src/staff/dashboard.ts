@@ -227,7 +227,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const res = await staffCall<{ success?: boolean; exceptions?: Record<string, unknown>[] }>(
       'getPaymentExceptions',
       { status: 'OPEN', limit: 20 },
-      { prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
+      // 60s: the server fallback now pages (up to 1000 docs) on a cold
+      // instance; callFn's 15s default could abort a slow-but-valid scan.
+      { timeoutSecs: 60, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
     );
     exceptionsLoading = false;
     if (disposed) return;
@@ -249,7 +251,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const res = await staffCall<{ success?: boolean; status?: string }>(
       'resolvePaymentException',
       { sessionId: tile.sessionId },
-      { prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
+      // 60s like the Payments screen's twin call: callFn's 15s default can
+      // abort on a cold instance after the server already resolved.
+      { timeoutSecs: 60, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
     );
     resolvingId = null;
     if (disposed) return;
@@ -260,6 +264,24 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       return;
     }
     exceptions = exceptions.filter((e) => e.id !== tile.id);
+    // The Payments queue caches each filter view (payments:{filter}); drop
+    // those entries so it does not repaint this item as OPEN until refresh.
+    for (const f of ['OPEN', 'RESOLVED', 'ALL'] as const) {
+      const cached = peekCache<{ exceptions: PaymentExceptionTile[] }>(`payments:${f}`);
+      if (!cached) continue;
+      // Mirror payments.ts: OPEN drops the tile, RESOLVED gains it (it is
+      // the newest resolved), ALL flips its status. The tile (dashboard
+      // projection) lacks only display fields the cache may carry; the
+      // Payments refetch replaces it wholesale on next visit regardless.
+      const next = f === 'OPEN'
+        ? cached.exceptions.filter((e) => e.id !== tile.id)
+        : f === 'RESOLVED'
+          ? cached.exceptions.some((e) => e.id === tile.id)
+            ? cached.exceptions.map((e) => (e.id === tile.id ? { ...tile, ...e } : e))
+            : [tile, ...cached.exceptions]
+          : cached.exceptions.map((e) => (e.id === tile.id ? { ...e, status: 'RESOLVED' } : e));
+      writeCache(`payments:${f}`, { exceptions: next });
+    }
     render();
     snack('Payment exception resolved.', { color: SUCCESS, square: true });
   }
@@ -406,7 +428,7 @@ ${
         // `logoutOnAuth: false`: updateStaffPin throws permission-denied for a
         // wrong current password, which staffCall would otherwise classify as
         // session expiry and log the staffer out mid-dialog.
-        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 30, logoutOnAuth: false });
+        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 60, logoutOnAuth: false });
         if (disposed || !d.isConnected) return;
         if (res.ok && res.data.success === true) {
           d.close();

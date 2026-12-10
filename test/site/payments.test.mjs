@@ -55,6 +55,15 @@ test('renderExceptionCard escapes untrusted HTML and renders open/resolved state
   assert.match(resolvedHtml, /is-resolved/);
   assert.match(resolvedHtml, /Resolved/);
   assert.match(resolvedHtml, /Payment could not attach to an order\./);
+  assert.doesNotMatch(resolvedHtml, /data-act="resolve"/, 'RESOLVED cards must not offer resolve');
+  assert.match(openHtml, /data-act="resolve"/, 'OPEN cards must offer resolve (H1)');
+  // While resolving, the button disables and labels the in-flight state.
+  const resolvingHtml = renderExceptionCard(
+    { id: 'ex1', sessionId: 'cs_1', paymentId: '', orderDocId: '', referenceNumber: '', paidCentavos: null, expectedCentavos: null, reason: 'x', source: '', status: 'OPEN', lastSeenAt: '', expireAt: '' },
+    'ex1',
+  );
+  assert.match(resolvingHtml, /data-act="resolve"[^>]*disabled/);
+  assert.match(resolvingHtml, /Resolving…/);
 
   assert.equal(formatPeso(null), '—');
   assert.equal(formatPeso(0), '₱0.00');
@@ -121,6 +130,20 @@ test('mountPayments removes its click listener on cleanup and renders the except
     assert.match(rootEl.textContent, /₱263\.00/);
     assert.equal(fnCalls[0].name, 'getPaymentExceptions');
     assert.deepEqual(fnCalls[0].params, { status: 'OPEN' });
+
+    // H1: OPEN cards carry a resolve action that calls
+    // resolvePaymentException with the session id and drops the tile.
+    const resolveBtn = rootEl.querySelector('[data-act="resolve"]');
+    assert.ok(resolveBtn, 'OPEN exception card must render a resolve button');
+    assert.equal(resolveBtn.dataset.excSession, 'cs_1');
+    resolveBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const resolveCall = fnCalls.find((c) => c.name === 'resolvePaymentException');
+    assert.ok(resolveCall, 'resolve click must call resolvePaymentException');
+    assert.deepEqual(resolveCall.params, { sessionId: 'cs_1' });
+    assert.doesNotMatch(rootEl.textContent, /Amount mismatch/, 'resolved tile leaves the OPEN list without a refetch');
+    // RESOLVED cards render no resolve button.
+    assert.equal(rootEl.querySelector('[data-act="resolve"]'), null);
 
     cleanup1();
     const cleanup2 = mountPayments(rootEl, () => staff);

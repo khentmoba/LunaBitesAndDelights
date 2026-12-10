@@ -1,9 +1,10 @@
 import { $ } from '../kiosk/dom.ts';
+import { snack } from '../kiosk/snackbar.ts';
 import { peekCache, writeCache } from './cache.ts';
 import { staffCall } from './call.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { type Staff } from './session.ts';
-import { esc, go, icon } from './ui.ts';
+import { esc, ERROR, go, icon, SUCCESS } from './ui.ts';
 
 export type PaymentExceptionFilter = 'OPEN' | 'RESOLVED' | 'ALL';
 
@@ -38,7 +39,7 @@ export function formatExceptionTime(iso: string): string {
   return `${datePart} · ${timePart}`;
 }
 
-export function renderExceptionCard(ex: PaymentException): string {
+export function renderExceptionCard(ex: PaymentException, resolvingId: string | null = null): string {
   const isOpen = ex.status !== 'RESOLVED';
   const time = formatExceptionTime(ex.lastSeenAt);
   const details: string[] = [];
@@ -46,6 +47,10 @@ export function renderExceptionCard(ex: PaymentException): string {
   if (ex.orderDocId) details.push(`Order: ${esc(ex.orderDocId)}`);
   if (ex.sessionId) details.push(`Session: ${esc(ex.sessionId)}`);
   if (ex.paymentId) details.push(`Payment: ${esc(ex.paymentId)}`);
+  const isResolving = resolvingId === ex.id;
+  const resolveButton = isOpen && ex.sessionId
+    ? `<button type="button" class="spay__resolve" data-act="resolve" data-exc-id="${esc(ex.id)}" data-exc-session="${esc(ex.sessionId)}"${isResolving ? ' disabled' : ''}>${isResolving ? 'Resolving…' : 'Mark resolved'}</button>`
+    : '';
 
   return `<article class="spay-card${isOpen ? '' : ' is-resolved'}" data-exception-id="${esc(ex.id)}">
   <div class="spay-card__top">
@@ -56,6 +61,7 @@ export function renderExceptionCard(ex: PaymentException): string {
   <p class="spay-card__reason">${esc(ex.reason || 'Payment could not attach to an order.')}</p>
   <p class="spay-card__amounts">Paid <strong>${esc(formatPeso(ex.paidCentavos))}</strong> · Expected <strong>${esc(formatPeso(ex.expectedCentavos))}</strong></p>
   ${details.length ? `<p class="spay-card__meta">${details.join(' · ')}</p>` : ''}
+  ${resolveButton}
 </article>`;
 }
 
@@ -66,6 +72,7 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
   let error: string | null = null;
   let filter: PaymentExceptionFilter = 'OPEN';
   let exceptions: PaymentException[] = [];
+  let resolvingId: string | null = null;
 
   root.innerHTML = `<div class="staff-shell">${staffNav('payments', getStaff())}<div class="spay">
   <header class="appbar spay__bar">
@@ -95,7 +102,7 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     }
 
     const listHtml = exceptions.length
-      ? `<div class="spay__list">${exceptions.map(renderExceptionCard).join('')}</div>`
+      ? `<div class="spay__list">${exceptions.map((ex) => renderExceptionCard(ex, resolvingId)).join('')}</div>`
       : `<div class="spay__empty">
           ${icon('done_all_rounded')}
           <p class="spay__empty-title">${filter === 'OPEN' ? 'No stuck payments' : 'No exceptions here'}</p>
@@ -147,6 +154,52 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     render();
   }
 
+  async function resolveException(ex: PaymentException) {
+    if (resolvingId || !ex.sessionId) return;
+    resolvingId = ex.id;
+    render();
+    const res = await staffCall<{ success?: boolean; status?: string }>(
+      'resolvePaymentException',
+      { sessionId: ex.sessionId },
+      // 60s like the sibling fetch: a cold instance can exceed callFn's 15s
+      // default and spuriously fail an otherwise-successful resolve.
+      { timeoutSecs: 60, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
+    );
+    if (resolvingId === ex.id) resolvingId = null;
+    if (disposed) return;
+    if (!res.ok) {
+      render();
+      if (res.kind !== 'auth') snack(res.message, { color: ERROR, square: true });
+      return;
+    }
+    // Keep every cached filter view truthful (mirrors the dashboard):
+    // OPEN drops the tile, RESOLVED gains it (newest-first), ALL flips its
+    // status. The current view updates in place without a refetch.
+    const resolvedTile: PaymentException = { ...ex, status: 'RESOLVED' };
+    for (const f of FILTERS) {
+      const cached = peekCache<{ exceptions: PaymentException[] }>(`payments:${f}`);
+      if (!cached) continue;
+      const next = f === 'OPEN'
+        ? cached.exceptions.filter((e) => e.id !== ex.id)
+        : f === 'RESOLVED'
+          ? cached.exceptions.some((e) => e.id === ex.id)
+            ? cached.exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e))
+            : [resolvedTile, ...cached.exceptions]
+          : cached.exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
+      writeCache(`payments:${f}`, { exceptions: next });
+    }
+    exceptions = filter === 'OPEN'
+      ? exceptions.filter((e) => e.id !== ex.id)
+      : filter === 'RESOLVED'
+        ? exceptions.some((e) => e.id === ex.id)
+          ? exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e))
+          : [resolvedTile, ...exceptions]
+        : exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
+    writeCache(`payments:${filter}`, { exceptions });
+    render();
+    snack('Payment exception resolved.', { color: SUCCESS, square: true });
+  }
+
   function onRootClick(ev: Event) {
     if (disposed) return;
     const target = (ev.target as HTMLElement).closest<HTMLElement>('button');
@@ -157,6 +210,12 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     }
     if (target.dataset.act === 'refresh') {
       void fetchExceptions();
+      return;
+    }
+    if (target.dataset.act === 'resolve') {
+      const excId = target.dataset.excId ?? '';
+      const tile = exceptions.find((e) => e.id === excId);
+      if (tile) void resolveException(tile);
       return;
     }
     const nextFilter = target.dataset.filter as PaymentExceptionFilter | undefined;

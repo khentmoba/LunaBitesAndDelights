@@ -541,7 +541,10 @@ async function verifyPasswordLogin(
 }
 
 export const verifyStaff = onCall(
-  { memory: '512MiB', concurrency: 10 },
+  // 120s: the fallback for never-indexed PINs scans up to 500 hashes at low
+  // concurrency; the login client allows 60s (login.ts), so the server
+  // must outlive it rather than be killed mid-scan.
+  { memory: '512MiB', concurrency: 10, timeoutSeconds: 120 },
   async (request) => {
   const pin = typeof request.data?.pin === 'string' ? request.data.pin.trim() : null;
   const usernameRaw = typeof request.data?.username === 'string' ? request.data.username.trim().toLowerCase() : null;
@@ -555,7 +558,7 @@ export const verifyStaff = onCall(
 });
 
 export const updateStaffPin = onCall(
-  { memory: '512MiB', concurrency: 10 },
+  { memory: '512MiB', concurrency: 10, timeoutSeconds: 120 },
   async (request) => {
   const uid = requireStaff(request);
   const updateRateKey = `staff:pin_update:${uid}`;
