@@ -48,6 +48,11 @@ describe('normalizeFees', () => {
     assert.deepEqual(normalizeFees([{ label: '  Lunch   box ', amount: 20 }]), [{ label: 'Lunch box', amount: 20 }]);
   });
 
+  test('strips lone surrogates from fee labels so the write never carries invalid UTF-8 (F8/D3)', () => {
+    assert.deepEqual(normalizeFees([{ label: '🍔 lunch\ud800', amount: 20 }]), [{ label: '🍔 lunch', amount: 20 }]);
+    assert.deepEqual(normalizeStoredFees([{ label: 'box\udc00', amount: 20 }]), [{ label: 'box', amount: 20 }]);
+  });
+
   test('treats an absent list as no fees', () => {
     assert.deepEqual(normalizeFees(undefined), []);
     assert.deepEqual(normalizeFees(null), []);

@@ -48,9 +48,35 @@ export function requireStaff(request: CallableRequest): string {
   return uid;
 }
 
+/**
+ * Strip lone surrogates: a name/phone pasted from a malformed client (or cut
+ * at a cap boundary through an astral character) can carry an unpaired
+ * surrogate, which Firestore rejects as invalid UTF-8 at write time. Mirrors
+ * the client-side `sliceCodeUnits` guard (app/src/kiosk/order.ts).
+ */
+export function stripLoneSurrogates(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += s[i] + s[i + 1];
+        i++;
+      }
+      // Lone high surrogate: drop it.
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Lone low surrogate: drop it.
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
 /** Trim + cap a free-text field. Throws invalid-argument when required & empty. */
 export function cleanStr(v: unknown, max = 200, field = 'field'): string {
-  const s = typeof v === 'string' ? v.trim() : '';
+  const s = stripLoneSurrogates(typeof v === 'string' ? v.trim() : '');
   if (s.length === 0) throw new HttpsError('invalid-argument', `Missing ${field}`);
   if (s.length > max) throw new HttpsError('invalid-argument', `${field} too long`);
   return s;
@@ -60,7 +86,7 @@ export function cleanStr(v: unknown, max = 200, field = 'field'): string {
 export function optStr(v: unknown, max = 500): string {
   if (v == null) return '';
   if (typeof v !== 'string') throw new HttpsError('invalid-argument', 'Invalid field');
-  const s = v.trim();
+  const s = stripLoneSurrogates(v.trim());
   if (s.length > max) throw new HttpsError('invalid-argument', 'Field too long');
   return s;
 }

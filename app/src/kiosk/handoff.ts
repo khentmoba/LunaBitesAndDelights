@@ -1,5 +1,9 @@
 // What one kiosk page hands the next. Each page is its own document, so these
-// ride in sessionStorage.
+// ride in web storage: the checkout draft stays in sessionStorage (a shared
+// kiosk must not leak the next customer's form), while the receipt and the
+// GCash pending handoff live in localStorage with a 24h expiry — a mobile
+// browser killing the tab mid-flow must not lose the order number/status
+// token (F9). They are cleared on ORDER AGAIN / kiosk reset like before.
 import { STORE, sliceCodeUnits, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
 import { isOrderFee, normalizeFeeList, type OrderFee } from './fees.ts';
 
@@ -64,8 +68,33 @@ export const DRAFT = 'luna.checkout';
 export const RECEIPT = 'luna.receipt';
 export const PENDING = 'luna.pending';
 
+/** Keys persisted in localStorage (24h expiry) instead of sessionStorage. */
+const DURABLE_KEYS = new Set<string>([RECEIPT, PENDING]);
+/** Receipt/pending hand-offs outlive a tab kill, but never a day. */
+export const DURABLE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface DurableEnvelope {
+  at: number;
+  value: unknown;
+}
+
 export function load<T>(key: string): T | null {
   try {
+    if (DURABLE_KEYS.has(key)) {
+      // Read the durable copy first; fall back to any legacy sessionStorage
+      // copy written before this change (migrated on first durable save).
+      const durableRaw = localStorage.getItem(key);
+      if (durableRaw) {
+        const env = JSON.parse(durableRaw) as Partial<DurableEnvelope>;
+        if (typeof env?.at !== 'number' || Date.now() - env.at > DURABLE_TTL_MS) {
+          localStorage.removeItem(key);
+          return null;
+        }
+        return (env.value ?? null) as T | null;
+      }
+      const legacyRaw = sessionStorage.getItem(key);
+      return legacyRaw ? (JSON.parse(legacyRaw) as T) : null;
+    }
     const raw = sessionStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
@@ -75,8 +104,16 @@ export function load<T>(key: string): T | null {
 
 export function save(key: string, value: unknown): void {
   try {
-    if (value === null) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, JSON.stringify(value));
+    if (value === null) {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } else if (DURABLE_KEYS.has(key)) {
+      const env: DurableEnvelope = { at: Date.now(), value };
+      localStorage.setItem(key, JSON.stringify(env));
+      sessionStorage.removeItem(key);
+    } else {
+      sessionStorage.setItem(key, JSON.stringify(value));
+    }
   } catch {
     // Storage blocked: the next page falls back to its empty state.
   }

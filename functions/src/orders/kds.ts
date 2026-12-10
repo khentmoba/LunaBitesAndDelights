@@ -532,7 +532,9 @@ export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) =
   }
 });
 
-export const updateOrderStatus = onCall(async (request) => {
+// 120s: the client allows 60s (kds.ts), so the server outlives it — a cold
+// instance that commits at ~60s must not read as "failed" to staff.
+export const updateOrderStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
   requireStaff(request); // #6 + #7
   const orderId = validDocId(request.data?.orderId, 'orderId'); // #13
   const status = cleanStr(request.data?.status, 32, 'status'); // #14

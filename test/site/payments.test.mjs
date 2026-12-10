@@ -16,6 +16,15 @@ test('staff payments page builds cleanly without inline scripts or handlers', ()
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i, 'staff payments must not have inline event handlers');
 });
 
+test('formatExceptionTime renders in PHT regardless of device timezone', async () => {
+  const { formatExceptionTime } = await import('../../app/src/staff/payments.ts');
+  // 2026-12-03T04:05Z is 12:05 PM in Asia/Manila (UTC+8). In a UTC-default
+  // test runtime the old device-timezone formatting rendered 4:05 AM.
+  assert.equal(formatExceptionTime('2026-12-03T04:05:00.000Z'), 'Dec 3 · 12:05 PM');
+  assert.equal(formatExceptionTime(''), '');
+  assert.equal(formatExceptionTime('not-a-date'), '');
+});
+
 test('renderExceptionCard escapes untrusted HTML and renders open/resolved states', async () => {
   const { renderExceptionCard, formatPeso } = await import('../../app/src/staff/payments.ts');
   const openHtml = renderExceptionCard({

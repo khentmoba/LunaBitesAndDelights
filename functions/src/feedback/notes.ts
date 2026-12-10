@@ -703,7 +703,8 @@ export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (reques
   };
 });
 
-export const updateFeedbackStatus = onCall(async (request) => {
+// 120s: pairs with the 60s client deadline (notes.ts) like every hardened sibling.
+export const updateFeedbackStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
   const uid = requireStaff(request);
   const noteId = validDocId(request.data?.noteId, 'noteId');
   const status = cleanStr(request.data?.status, 16, 'status').toLowerCase();

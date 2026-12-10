@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { requireStaff, validDocId, enforceFixedWindowRateLimit } from '../util/security';
+import { requireStaff, validDocId, enforceFixedWindowRateLimit, stripLoneSurrogates } from '../util/security';
 import { finiteNumber } from '../util';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 
@@ -44,7 +44,7 @@ export function normalizeFees(raw: unknown): OrderFee[] {
       throw new HttpsError('invalid-argument', 'Each fee must be an object');
     }
     const e = entry as Record<string, unknown>;
-    const label = typeof e.label === 'string' ? collapse(e.label) : '';
+    const label = typeof e.label === 'string' ? stripLoneSurrogates(collapse(e.label)) : '';
     if (label.length === 0) {
       throw new HttpsError('invalid-argument', 'Each fee needs a name');
     }
@@ -174,7 +174,7 @@ export function normalizeStoredFees(raw: unknown): OrderFee[] {
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const e = entry as Record<string, unknown>;
-    const label = typeof e.label === 'string' ? collapse(e.label) : '';
+    const label = typeof e.label === 'string' ? stripLoneSurrogates(collapse(e.label)) : '';
     const amount = finiteNumber(e.amount);
     if (label && Number.isInteger(amount) && amount > 0) fees.push({ label, amount });
   }
@@ -185,7 +185,8 @@ export function normalizeStoredFees(raw: unknown): OrderFee[] {
  * Sets the manual fees on one order. Staff only: the kitchen board and the POS
  * checkout are the two places that call it.
  */
-export const updateOrderFees = onCall(async (request) => {
+// 120s: pairs with the 60s client deadline (kds.ts) like every hardened sibling.
+export const updateOrderFees = onCall({ timeoutSeconds: 120 }, async (request) => {
   const uid = requireStaff(request);
   await enforceFixedWindowRateLimit(
     `staff:fees:${uid}`,
