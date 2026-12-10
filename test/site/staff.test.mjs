@@ -1492,7 +1492,7 @@ test('gcash guards header back while verifying and gate closes dialogs on teardo
   assert.match(gateSrc, /closeAllDialogs\(\);/);
 
   const gcashSrc = readFileSync(join(root, 'app/src/pages/kiosk/gcash.astro'), 'utf8');
-  assert.match(gcashSrc, /function cancel\(\) \{\s*if \(verifying\) return;/);
+  assert.match(gcashSrc, /function cancel\(\) \{\s*if \(verifying \|\| paymentReview\) return;/);
   assert.match(gcashSrc, /document\.querySelectorAll<HTMLButtonElement>\('\[data-cancel\]'\)\.forEach\(\(b\) => \{\s*b\.disabled = on;\s*\}\);/);
 });
 
