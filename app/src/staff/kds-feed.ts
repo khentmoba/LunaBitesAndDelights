@@ -591,6 +591,17 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     }
   }
 
+  /** (Re)arms the lookback-refresh interval. Extracted because the
+   *  History-toggle restart tears it down with the listener timers
+   *  (stopTimersAndListener) — without re-arming, the live query's 7-day
+   *  window anchor would stop advancing for the life of the mount. */
+  function armLookbackTimer() {
+    if (lookbackTimer !== null) return;
+    lookbackTimer = clock.setInterval(() => {
+      if (!disposed && isLive && deps.isSignedIn()) void startLiveListener(true);
+    }, KDS_LOOKBACK_REFRESH_MS);
+  }
+
   async function open(): Promise<void> {
     const cached = cache.peek();
     if (cached?.length) {
@@ -602,11 +613,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     emit();
     await startLiveListener();
     if (disposed || authHalted) return;
-    if (lookbackTimer === null) {
-      lookbackTimer = clock.setInterval(() => {
-        if (!disposed && isLive && deps.isSignedIn()) void startLiveListener(true);
-      }, KDS_LOOKBACK_REFRESH_MS);
-    }
+    armLookbackTimer();
   }
 
   function retry() {
@@ -619,6 +626,23 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     if (showCompleted === next) return;
     showCompleted = next;
     publish();
+    // The live listener's query shape depends on this flag (status-filtered
+    // for the active board, all statuses for History), so a toggle must
+    // restart it — otherwise the opened History column keeps showing only
+    // the active window (and the closed board keeps streaming completed
+    // tickets after History is turned back off). Abandon any in-flight
+    // start first (stopTimersAndListener bumps the sequence and clears
+    // the latch), or startLiveListener would no-op on `connecting` and
+    // leave the old query registered. Silent start: it must not flash a
+    // connecting state over the healthy board.
+    if (!disposed && !authHalted && !isOffline) {
+      connecting = false;
+      // stopTimersAndListener also clears the lookback timer; re-arm it
+      // after the restart below or the 6h window refresh dies (D1).
+      stopTimersAndListener();
+      armLookbackTimer();
+      void startLiveListener(true);
+    }
     if (showCompleted && (!isLive || fromCache)) void sync({ force: true });
   }
 

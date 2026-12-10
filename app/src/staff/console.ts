@@ -19,9 +19,22 @@ const consoleBtn = (act: string, ico: IconName, title: string, color: string) =>
 const actionItem = (act: string, ico: IconName, title: string, sub: string, color: string) =>
   `<button type="button" class="scon__item" data-act="${act}" style="--c:${color}"><span class="scon__circle">${icon(ico)}</span><span class="scon__text"><span class="scon__title">${esc(title)}</span><span class="scon__sub">${esc(sub)}</span></span>${icon('arrow_forward_ios_rounded', 'scon__arrow')}</button>`;
 
+/** YYYY-MM-DD for `date`, in Asia/Manila (the sales-day timezone). */
+export function phtDateLabelOf(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
 /** Opens the console. `onLogout` runs after the staff session ends. */
 export function openStaffConsole(onLogout: () => void): void {
   let generating = false;
+  /** Past-day resend (F9): '' = today. A missed day's report is otherwise
+   *  only resendable via a manual callable invocation. */
+  let reportDate = '';
   const markup = () => `<div class="scon__panel">
   <span class="scon__handle"></span>
   <h2 class="scon__head" id="scon-title" tabindex="-1" autofocus>STAFF CONTROL CONSOLE</h2>
@@ -34,8 +47,13 @@ export function openStaffConsole(onLogout: () => void): void {
   ${
     generating
       ? actionItem('report', 'hourglass_empty_rounded', 'GENERATING SUMMARY...', 'Sending report...', MUTED)
-      : actionItem('report', 'telegram_rounded', 'TELEGRAM DAILY SUMMARY', "Send today's sales metrics to Telegram", INFO)
+      : actionItem('report', 'telegram_rounded', 'TELEGRAM DAILY SUMMARY', reportDate ? `Send ${reportDate} sales metrics to Telegram` : "Send today's sales metrics to Telegram", INFO)
   }
+  <div class="scon__resend">
+    <label class="scon__resend-label" for="scon-report-date">Resend a missed day:</label>
+    <input class="scon__resend-input" id="scon-report-date" type="date" value="${esc(reportDate)}" max="${phtDateLabelOf()}" aria-label="Report date to resend (blank means today)">
+    <button type="button" class="scon__resend-clear" data-act="report-date-clear" ${reportDate ? '' : 'hidden'}>Today</button>
+  </div>
   ${actionItem('logout', 'logout_rounded', 'LOGOUT STAFF PORTAL', 'Exit staff mode and clear active POS state', ERROR)}
 </div>`;
 
@@ -54,6 +72,7 @@ export function openStaffConsole(onLogout: () => void): void {
         d.close();
         onLogout();
       },
+      ...(reportDate ? { dateLabel: reportDate } : {}),
     });
     if (!d.isConnected || authExpired) return;
     if (sent) {
@@ -63,6 +82,16 @@ export function openStaffConsole(onLogout: () => void): void {
     generating = false;
     render();
   }
+
+  d.addEventListener('change', (ev) => {
+    const input = ev.target as HTMLInputElement | null;
+    if (input?.id !== 'scon-report-date') return;
+    const value = input.value;
+    const today = phtDateLabelOf();
+    // Future/impossible dates clamp to today (server re-validates too).
+    reportDate = /^\d{4}-\d{2}-\d{2}$/.test(value) && value <= today ? value : '';
+    render();
+  });
 
   d.addEventListener('click', (ev) => {
     const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-act]');
@@ -77,6 +106,9 @@ export function openStaffConsole(onLogout: () => void): void {
     else if (act === 'walkin') d.close();
     else if (act === 'report') {
       if (!generating) void sendReport();
+    } else if (act === 'report-date-clear') {
+      reportDate = '';
+      render();
     } else if (act === 'logout') {
       d.close();
       void logout();

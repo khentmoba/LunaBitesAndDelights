@@ -98,7 +98,7 @@ export function syncTelegramBusy(scope: ParentNode, busy: boolean): void {
 
 export async function triggerTelegramSummary(
   isAlive: () => boolean,
-  opts?: { onAuthExpired?: () => void; errorPrefix?: string },
+  opts?: { onAuthExpired?: () => void; errorPrefix?: string; dateLabel?: string },
 ): Promise<boolean> {
   if (telegramSummaryInFlight) return false;
   telegramSummaryInFlight = true;
@@ -107,7 +107,10 @@ export async function triggerTelegramSummary(
     // 150s vs the server's 120s timeout: the client must outlive the server
     // by an RTT/cold-start margin, or it aborts a send that is still
     // completing and strands the retry on the per-5-minute rate limit.
-    const res = await staffCall<{ success?: boolean; message?: string }>('triggerManualReport', {}, { timeoutSecs: 150 });
+    // `dateLabel` (YYYY-MM-DD) resends a missed past day (F9); the server
+    // re-validates the shape and defaults to today otherwise.
+    const data = opts?.dateLabel ? { dateLabel: opts.dateLabel } : {};
+    const res = await staffCall<{ success?: boolean; message?: string }>('triggerManualReport', data, { timeoutSecs: 150 });
     if (!isAlive()) return false;
     if (!res.ok) {
       if (res.kind === 'auth') {

@@ -516,6 +516,33 @@ export async function loadMenuConfig(db = getFirestore(), nowMs = Date.now()): P
           items: normalizeMenuOverrides(snap.data()?.items),
           customItems: normalizeCustomMenuItems(snap.data()?.customItems),
         };
+    // Self-seed the slim projection (F8): until the first post-deploy staff
+    // mutation writes `menuPublic`, every cold load here — and every
+    // storefront `fetchPublicMenuConfig` — falls back to downloading the
+    // full doc (base64 photos) for price/stock only. One create-if-absent
+    // write from the state we just read ends that fallback permanently;
+    // a concurrent mutation's slim write always wins because staff
+    // mutations write BOTH docs (the full doc just read would then be
+    // stale, but this create cannot overwrite the mutation's slim doc,
+    // and the generation guard below keeps the stale value uncached).
+    // Best-effort: a failed seed must never fail pricing.
+    if (snap.exists) {
+      const publicRef = db.collection(MENU_OVERRIDES_COLLECTION).doc(MENU_PUBLIC_DOC);
+      const slim = {
+        ...buildMenuPublicState(value.items, value.customItems),
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      try {
+        await publicRef.create(slim);
+      } catch (err) {
+        // 'already-exists' (a racing load/mutation seeded it) is the norm;
+        // anything else just means we keep paying the full-doc fallback.
+        const code = (err as { code?: unknown })?.code;
+        if (code !== 6 && code !== 'already-exists') {
+          logger.warn('menuPublic self-seed failed; full-doc fallback continues', err);
+        }
+      }
+    }
     // Only cache when no staff mutation invalidated mid-flight; the caller
     // that started before the mutation still gets its snapshot, but the
     // next caller refetches instead of reading the stale write for 5s.
