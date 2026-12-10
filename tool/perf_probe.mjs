@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync } 
 import { dirname, join, extname, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp, waitForChromeDebugPort } from './parity/cdp.mjs';
+import { connectCdp, killChromeTree, waitForChromeDebugPort } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = Object.fromEntries(
@@ -368,7 +368,7 @@ try {
   }, null, 2));
   session.ws.close();
 } finally {
-  if (chrome) chrome.kill('SIGKILL');
+  if (chrome) await killChromeTree(chrome);
   server.close();
   for (let i = 0; i < 5; i += 1) {
     try { rmSync(join(tmpdir(), `luna-perf-probe-${process.pid}`), { recursive: true, force: true }); break; }

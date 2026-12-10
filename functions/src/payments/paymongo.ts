@@ -5,6 +5,7 @@ import { paymongoSecret } from '../secrets';
 import { ALNUM_DOC_ID } from '../util/security';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from '../orders/kds';
 import { matchesIdempotentOrderDocId } from '../orders/idempotency';
+import { invalidateMissingStatusCount } from './payment_exceptions';
 
 export interface VerifiedCheckoutSession {
   payments: any[];
@@ -268,7 +269,10 @@ export async function resolveException(
   }
   const ref = db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(paymentExceptionDocId(sessionId));
   const nowIso = new Date().toISOString();
-  return db.runTransaction(async (tx) => {
+  // A resolve changes the OPEN population the memoized count scan reports
+  // (in particular a legacy missing-status row becoming RESOLVED), so drop
+  // the cached scan right away instead of letting it linger until TTL.
+  const outcome = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return { status: 'not-found' as const };
     const prior = String(snap.data()?.status || 'OPEN').toUpperCase();
@@ -282,6 +286,8 @@ export async function resolveException(
     }, { merge: true });
     return { status: 'resolved' as const };
   });
+  if (outcome.status === 'resolved') invalidateMissingStatusCount(db);
+  return outcome;
 }
 
 export interface PaymentExceptionRecord {
@@ -350,6 +356,10 @@ export async function recordPaymentException(
       abortOnReadFailure(readFailed);
       tx.set(ref, withStatus(priorStatus), { merge: true });
     });
+    // A new (or re-seen) exception changes the population the memoized
+    // count scan reports — including the read-failure path above that
+    // writes no status — so drop the cached scan now.
+    invalidateMissingStatusCount(db);
     return;
   }
   // Minimal fakes without runTransaction keep the previous direct write path.
@@ -361,9 +371,11 @@ export async function recordPaymentException(
   const priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
   if (readFailed) {
     await ref.set(record, { merge: true });
+    invalidateMissingStatusCount(db);
     return;
   }
   await ref.set(withStatus(priorStatus), { merge: true });
+  invalidateMissingStatusCount(db);
 }
 
 /** Expected PayMongo checkout total in PHP: prefers verifiedTotal (food-only) over totalAmount. */

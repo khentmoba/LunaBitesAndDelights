@@ -52,6 +52,16 @@ test('receipt/pending hand-offs durably persist in localStorage with a 2h expiry
   assert.equal(loadHandoff(RECEIPT_KEY), null, 'stale receipt expires');
   assert.equal(localStore.has(RECEIPT_KEY), false, 'expired receipt is removed');
 
+  // Future timestamps (clock set back / hand-edited storage) must expire the
+  // same way: a negative age never trips the TTL test, so the entry would
+  // otherwise outlive its 2h intent until wall-clock catches up.
+  localStore.set(RECEIPT_KEY, JSON.stringify({ at: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000, value: receipt }));
+  assert.equal(loadHandoff(RECEIPT_KEY), null, 'far-future receipt expires');
+  assert.equal(localStore.has(RECEIPT_KEY), false, 'far-future receipt is removed');
+  // A small clock skew is still tolerated.
+  localStore.set(RECEIPT_KEY, JSON.stringify({ at: Date.now() + 60_000, value: receipt }));
+  assert.deepEqual(loadHandoff(RECEIPT_KEY), receipt, 'small future clock skew still reads');
+
   // Legacy sessionStorage copy (pre-durability rollout) still reads.
   sessionStorage.setItem(RECEIPT_KEY, JSON.stringify(receipt));
   assert.deepEqual(loadHandoff(RECEIPT_KEY), receipt, 'legacy session copy still readable');
@@ -425,6 +435,16 @@ test('GCash checkout failure offers retry without discarding the pending order',
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
   assert.match(src, /data-retry[\s\S]*?RETRY CHECKOUT/);
   assert.match(src, /\$\('\[data-retry\]'\)\.addEventListener\('click', \(\) => void start\(pending\)\)/);
+});
+
+test('GCash kill-switch refusal bounces to checkout instead of looping on RETRY CHECKOUT', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
+  // The server's kill-switch refusal must classify as a stale order (the same
+  // branch that clears pending and navigates to checkout); otherwise RETRY
+  // re-calls createCheckoutSession and re-fails forever.
+  assert.match(src, /const isStaleOrder = [^\n]*GCash payment is not available yet/);
+  assert.match(src, /const isStaleOrder = [^\n]*Please pay with cash/);
+  assert.match(src, /if \(isStaleOrder\) \{[\s\S]*?save\(PENDING, null\);[\s\S]*?location\.replace\('\/kiosk\/checkout\/'\);/);
 });
 
 test('opening the map preserves typed delivery addresses until the shopper pins a location', () => {

@@ -229,7 +229,12 @@ async function start(p: PendingPayment) {
     // (Unknown item / Price mismatch) that a stale persisted order hits
     // instead. Already-paid surfaces differently (alreadyPaid /
     // paidAmountMismatch succeed), so this never clears a paid order.
-    const isStaleOrder = /Menu prices changed|Persisted order total mismatch|payment session has expired|Unknown item|Price mismatch/.test(message);
+    // The GCash kill switch's refusal belongs here too: orders placed while
+    // the switch was on (or hand-edited drafts) dedupe before the check and
+    // hand off to this page, where RETRY would re-fail forever. Bouncing to
+    // checkout clears the pending state and normalizeDraft coerces the
+    // method to Cash — the shopper's only real escape, one screen early.
+    const isStaleOrder = /Menu prices changed|Persisted order total mismatch|payment session has expired|Unknown item|Price mismatch|GCash payment is not available yet|Please pay with cash/.test(message);
     if (isStaleOrder) {
       // The placed order is stale (prices moved or it expired). Keeping its
       // idempotency key would dedupe the resubmit back to the same stored

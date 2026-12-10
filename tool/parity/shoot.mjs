@@ -12,7 +12,7 @@ import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
+import { connectCdp as cdp, killChromeTree, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -252,7 +252,7 @@ try {
   if (timedOut.length) { console.log(`timed out: ${timedOut.join(', ')}`); process.exitCode = 1; }
   browser.ws.close();
 } finally {
-  if (chrome) chrome.kill('SIGKILL');
+  if (chrome) await killChromeTree(chrome);
   serverToClose?.close();
   for (let i = 0; i < 5; i++) { try { rmSync(profileDir, { recursive: true, force: true }); break; } catch { await sleep(400); } }
 }

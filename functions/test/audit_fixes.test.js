@@ -9,7 +9,7 @@ const {
   PAYMENT_EXCEPTIONS_COLLECTION,
   recordPaymentException,
 } = require('../lib/payments/paymongo');
-const { fetchActiveOrders, kdsMirrorDoc } = require('../lib/orders/kds');
+const { fetchActiveOrders, kdsMirrorDoc, resetKdsIndexMissingCache } = require('../lib/orders/kds');
 const { isStaleUnpaidOrder, STALE_UNPAID_AGE_MS, sweepStaleUnpaidOrders } = require('../lib/orders/expire_unpaid');
 const {
   matchesIdempotentOrder,
@@ -642,6 +642,58 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   });
   assert.deepEqual(fbRes.orders.map((o) => o.id), ['ord_fallback_new', 'ord_fallback_old']);
   assert.equal(fbRes.truncated, false);
+});
+
+test('KDS missing-index verdict is cached per db: the second call within the TTL skips the doomed ordered attempt', async () => {
+  resetKdsIndexMissingCache();
+  const nowMs = Date.parse('2026-11-25T12:00:00.000Z');
+  let orderedAttempts = 0;
+  let unorderedAttempts = 0;
+  const fakeDb = {
+    collection() {
+      let sawOrderBy = false;
+      const q = {
+        where() { return q; },
+        orderBy() { sawOrderBy = true; return q; },
+        limit() { return q; },
+        select() { return q; },
+        async get() {
+          if (sawOrderBy) {
+            orderedAttempts += 1;
+            const err = new Error('The query requires an index');
+            err.code = 9;
+            throw err;
+          }
+          unorderedAttempts += 1;
+          return {
+            empty: false,
+            docs: [
+              {
+                id: 'ord_cache_1',
+                data: () => ({
+                  orderNumber: 'LU-CACHE-1', status: 'Pending', total: 50,
+                  timestamp: '2026-11-25T11:00:00.000Z',
+                }),
+              },
+            ],
+          };
+        },
+      };
+      return q;
+    },
+  };
+  const opts = { includeCompleted: false, summaryOnly: true, maxDocs: 10, useMirror: true, nowMs };
+  const first = await fetchActiveOrders(fakeDb, opts);
+  assert.deepEqual(first.orders.map((o) => o.id), ['ord_cache_1']);
+  // First call: one doomed ordered attempt, then the unordered fallback.
+  assert.equal(orderedAttempts, 1);
+  assert.equal(unorderedAttempts, 1);
+  const second = await fetchActiveOrders(fakeDb, opts);
+  assert.deepEqual(second.orders.map((o) => o.id), ['ord_cache_1']);
+  // Second call within the TTL: no new ordered attempt — the verdict is cached.
+  assert.equal(orderedAttempts, 1, 'ordered query attempted again despite the cached missing-index verdict');
+  assert.equal(unorderedAttempts, 2);
+  resetKdsIndexMissingCache();
 });
 
 test('B7: isStaleUnpaidOrder matches both AWAITING_PAYMENT and PAYMENT_FAILED past 24h', () => {

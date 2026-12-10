@@ -4197,6 +4197,15 @@ test('the mirrored staff role boots the workspace but never invents one', async 
     dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff', at: now - SNAPSHOT_TTL_MS - 1 }));
     assert.equal(cachedStaff(), null, 'snapshot past the TTL reads as absent');
     assert.equal(dom.window.localStorage.getItem(key), null, 'stale snapshot is dropped, not kept for a later clock move');
+
+    // A future timestamp (clock set back / hand-edited storage) must expire
+    // the same way: a negative age never trips the TTL test, so the snapshot
+    // would otherwise paint the workspace indefinitely. Small skew tolerates.
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff', at: now + 10 * 365 * 24 * 60 * 60 * 1000 }));
+    assert.equal(cachedStaff(), null, 'far-future snapshot reads as absent');
+    assert.equal(dom.window.localStorage.getItem(key), null, 'far-future snapshot is dropped');
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff', at: now + 60_000 }));
+    assert.deepEqual(cachedStaff(), { username: 'anna', role: 'staff', isAdmin: false }, 'small future clock skew still reads');
   } finally {
     globalThis.localStorage = prevLocalStorage;
     dom.window.close();

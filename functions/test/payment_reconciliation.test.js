@@ -16,6 +16,8 @@ const {
   fetchCheckoutSessionDetailed,
   markOrderPaidOnce,
   markOrderPaymentFailed,
+  recordPaymentException,
+  resolveException,
 } = require('../lib/payments/paymongo');
 const { formatPaymentConfirmedMessage } = require('../lib/orders/notification_format');
 const { settleVerifiedPaidSession } = require('../lib/payments/settlement');
@@ -29,6 +31,7 @@ const {
   paymentExceptionListQuery,
   countOpenPaymentExceptions,
   backfillMissingOpenStatus,
+  invalidateMissingStatusCount,
   PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT,
 } = require('../lib/payments/payment_exceptions');
 const { isOrderVisibleInKds, toIsoTimestamp, clampOrdersLimit, isAllowedStatusTransition } = require('../lib/orders/kds');
@@ -2491,6 +2494,126 @@ test('countOpenPaymentExceptions stays uncapped when the scan lands exactly on t
     { count: 0, capped: false },
     'indexed exact-cap missing-status scan with an empty probe stays uncapped',
   );
+});
+
+test('countOpenPaymentExceptions memoizes the missing-status scan within the TTL; invalidation forces a rescan', async () => {
+  let scans = 0;
+  const allDocs = [
+    { id: 'a', data: () => ({ status: 'OPEN' }) },
+    { id: 'b', data: () => ({}) },
+    { id: 'c', data: () => ({ status: 'RESOLVED' }) },
+    { id: 'd', data: () => ({ status: '' }) },
+  ];
+  const db = {
+    collection() {
+      return {
+        where() {
+          return {
+            count() {
+              return {
+                async get() {
+                  return { data: () => ({ count: 1 }) };
+                },
+              };
+            },
+          };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                scans += 1;
+                return { docs: allDocs.slice(0, n) };
+              },
+            }),
+            startAfter: () => ({ limit: () => ({ async get() { return { docs: [] }; } }) }),
+          };
+        },
+      };
+    },
+  };
+  // 1 explicit OPEN (aggregate) + 2 missing-status (b, d) = 3.
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 3, capped: false });
+  const scansAfterFirst = scans;
+  assert.ok(scansAfterFirst > 0, 'first call scans');
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 3, capped: false });
+  assert.equal(scans, scansAfterFirst, 'second call within the TTL reuses the memoized scan');
+  invalidateMissingStatusCount(db);
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 3, capped: false });
+  assert.ok(scans > scansAfterFirst, 'invalidation forces a rescan');
+});
+
+test('recordPaymentException and resolveException invalidate the memoized missing-status count (paymongo wiring)', async () => {
+  const store = new Map();
+  const docRef = (id) => ({
+    id,
+    async get() {
+      const data = store.get(id);
+      return { exists: data !== undefined, data: () => data };
+    },
+    async set(patch) {
+      store.set(id, { ...(store.get(id) ?? {}), ...patch });
+    },
+  });
+  let scans = 0;
+  const allDocs = [
+    { id: 'a', data: () => ({ status: 'OPEN' }) },
+    { id: 'b', data: () => ({}) },
+  ];
+  const db = {
+    collection() {
+      return {
+        where() {
+          return {
+            count() {
+              return {
+                async get() {
+                  return { data: () => ({ count: 1 }) };
+                },
+              };
+            },
+          };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                scans += 1;
+                return { docs: allDocs.slice(0, n) };
+              },
+            }),
+            startAfter: () => ({ limit: () => ({ async get() { return { docs: [] }; } }) }),
+          };
+        },
+        doc: (id) => docRef(id),
+      };
+    },
+    async runTransaction(fn) {
+      const tx = {
+        get: (ref) => ref.get(),
+        set: (ref, patch) => ref.set(patch),
+        update: (ref, patch) => ref.set(patch),
+      };
+      return fn(tx);
+    },
+  };
+  // 1 explicit OPEN (aggregate) + 1 missing-status (b) = 2, memoized.
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 2, capped: false });
+  const scansAfterFirst = scans;
+  assert.ok(scansAfterFirst > 0, 'first call scans');
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 2, capped: false });
+  assert.equal(scans, scansAfterFirst, 'memoized within the TTL');
+  // Writing a new exception through paymongo must drop the memoized scan.
+  await recordPaymentException(db, { sessionId: 'cs_new', reason: 'amount_mismatch', source: 'webhook' });
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 2, capped: false });
+  assert.ok(scans > scansAfterFirst, 'recordPaymentException invalidated the memo');
+  const scansAfterRecord = scans;
+  // Resolving through paymongo must drop it again.
+  store.set('cs_open', { status: 'OPEN' });
+  const outcome = await resolveException(db, 'cs_open', 'staff_anna');
+  assert.equal(outcome.status, 'resolved');
+  assert.deepStrictEqual(await countOpenPaymentExceptions(db), { count: 2, capped: false });
+  assert.ok(scans > scansAfterRecord, 'resolveException invalidated the memo');
 });
 
 test('paidPaymentAmountCentavos accepts PHP or omitted currency and rejects non-PHP currencies', () => {

@@ -74,6 +74,14 @@ export const PENDING = 'luna.pending';
 const DURABLE_KEYS = new Set<string>([RECEIPT, PENDING]);
 /** Receipt/pending hand-offs outlive a tab kill, but never a shared-tablet shift. */
 export const DURABLE_TTL_MS = 2 * 60 * 60 * 1000;
+/**
+ * How far a stored timestamp may sit ahead of the device clock (clock skew,
+ * a briefly mis-set clock) before it counts as implausible. Without this a
+ * future `at` (clock set back, hand-edited storage) yields a negative age
+ * that never trips the TTL test — the entry would outlive its 2h intent
+ * until wall-clock catches up.
+ */
+export const DURABLE_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 interface DurableEnvelope {
   at: number;
@@ -88,7 +96,8 @@ export function load<T>(key: string): T | null {
       const durableRaw = localStorage.getItem(key);
       if (durableRaw) {
         const env = JSON.parse(durableRaw) as Partial<DurableEnvelope>;
-        if (typeof env?.at !== 'number' || Date.now() - env.at > DURABLE_TTL_MS) {
+        const ageMs = typeof env?.at === 'number' && Number.isFinite(env.at) ? Date.now() - env.at : NaN;
+        if (!Number.isFinite(ageMs) || ageMs < -DURABLE_MAX_FUTURE_SKEW_MS || ageMs > DURABLE_TTL_MS) {
           localStorage.removeItem(key);
           return null;
         }

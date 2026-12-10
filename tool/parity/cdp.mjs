@@ -1,6 +1,6 @@
 // Shared Chrome DevTools Protocol client, CLI flag parser, and emulator static
 // site server for E2E and parity scripts in tool/.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -54,6 +54,45 @@ export async function freePort() {
 }
 
 /**
+ * Kills Chrome's whole process tree and waits (bounded) for the browser
+ * process to actually exit, so callers can remove the temp profile without
+ * racing still-alive renderer/GPU children. Plain `child.kill()` on Windows
+ * terminates only the browser process; renderer children can orphan, hold
+ * the profile dir, and the caller's `rmSync(..., { force: true })` then
+ * silently leaves locked profiles in %TEMP% (mirrors the `taskkill /T /F`
+ * pattern in tool/ci-local.mjs).
+ */
+export async function killChromeTree(chrome, { timeoutMs = 5000 } = {}) {
+  if (!chrome || chrome.exitCode !== null || chrome.signalCode !== null) return;
+  const exited = new Promise((resolveFn) => chrome.once('exit', resolveFn));
+  if (process.platform === 'win32' && chrome.pid) {
+    try {
+      execFileSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore', timeout: timeoutMs });
+    } catch {
+      try { chrome.kill(); } catch {}
+    }
+  } else if (chrome.pid) {
+    // Needs a detached spawn (leader pid == pgid) — see spawn options in
+    // waitForChromeDebugPort / tool/screenshot.mjs — otherwise the
+    // process-group kill misses and only the leader dies.
+    try {
+      process.kill(-chrome.pid, 'SIGKILL');
+    } catch {
+      try { chrome.kill('SIGKILL'); } catch {}
+    }
+  } else {
+    try { chrome.kill('SIGKILL'); } catch {}
+  }
+  // A Timeout handle is not thenable, so wrap it in a promise for the race;
+  // unref so the losing branch never keeps the event loop alive past exit.
+  const timer = new Promise((resolveFn) => {
+    const handle = setTimeout(resolveFn, timeoutMs);
+    handle.unref?.();
+  });
+  await Promise.race([exited, timer]);
+}
+
+/**
  * Spawns headless Chrome and waits for its DevTools endpoint, retrying the
  * whole spawn on a fresh port/profile when Chrome fails to come up. The
  * debug port is picked before Chrome binds it, so it can be grabbed in
@@ -81,7 +120,7 @@ export async function waitForChromeDebugPort({ chromePath, profileDir, extraFlag
       `--remote-debugging-port=${debugPort}`,
       `--user-data-dir=${attemptProfileDir}`,
       'about:blank',
-    ], { stdio: 'ignore' });
+    ], { stdio: 'ignore', detached: process.platform !== 'win32' });
     try {
       let version;
       for (let i = 0; i < 80 && !version; i++) {
@@ -91,7 +130,7 @@ export async function waitForChromeDebugPort({ chromePath, profileDir, extraFlag
       const browser = await connectCdp(version.webSocketDebuggerUrl);
       return { chrome, debugPort, browser };
     } catch (err) {
-      try { chrome.kill(); } catch {}
+      await killChromeTree(chrome);
       if (attempt === attempts) throw err;
       await sleep(250);
       try { rmSync(attemptProfileDir, { recursive: true, force: true }); } catch {}

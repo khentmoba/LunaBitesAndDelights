@@ -25,7 +25,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { assertEmulatorBuild, connectCdp as cdp, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './parity/cdp.mjs';
+import { assertEmulatorBuild, connectCdp as cdp, killChromeTree, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -284,7 +284,7 @@ try {
 
   await browser.send('Browser.close').catch(() => {});
 } finally {
-  chrome.kill();
+  await killChromeTree(chrome);
   server.close();
   await sleep(400);
   try {

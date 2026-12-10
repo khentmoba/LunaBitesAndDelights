@@ -4,6 +4,7 @@
 //   node tool/screenshot.mjs --serve <dir> <path> <width> <height> <out.png> [waitMs]
 //   node tool/screenshot.mjs --serve <dir> --shot /kiosk/menu@390x844=a.png --shot /kiosk/menu@1440x900=b.png [--wait=250]
 import { spawn } from 'node:child_process';
+import { killChromeTree } from './parity/cdp.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
@@ -173,7 +174,7 @@ async function main() {
           `--user-data-dir=${profileDir}`,
           'about:blank',
         ],
-        { stdio: 'ignore' },
+        { stdio: 'ignore', detached: process.platform !== 'win32' },
       );
       try {
         const socket = new WebSocket(await targetFor(port));
@@ -187,7 +188,7 @@ async function main() {
         });
         return { spawned, socket, profileDir };
       } catch (err) {
-        try { spawned.kill(); } catch {}
+        try { await killChromeTree(spawned); } catch {}
         if (attempt === 3) throw err;
         await sleep(250);
       }
@@ -294,7 +295,7 @@ async function main() {
     }
   } finally {
     ws.close();
-    child.kill();
+    await killChromeTree(child);
     if (staticServer) staticServer.close();
     for (let i = 0; i < 5; i++) {
       try {

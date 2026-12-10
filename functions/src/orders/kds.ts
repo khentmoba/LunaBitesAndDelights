@@ -27,6 +27,26 @@ const MAX_ORDERS_LIMIT = 200;
  */
 export const MAX_SCAN_DOCS = 2000;
 
+/**
+ * How long a missing `(status, ts)` verdict is trusted before the ordered
+ * fast path is retried. The index is declared in firestore.indexes.json but
+ * prod-gated (DEPLOYMENT_STATE.md §8), so while it is missing every
+ * `getActiveOrders(includeCompleted:false)` poll would otherwise pay a
+ * FAILED_PRECONDITION attempt plus the 2,001-doc unordered read — ~10× the
+ * indexed path — every 20s per polling tablet. 10 minutes bounds how long a
+ * freshly deployed index stays unused on warm instances.
+ */
+export const KDS_MISSING_INDEX_CACHE_MS = 10 * 60 * 1000;
+
+const kdsIndexMissingUntil = { map: new WeakMap<object, number>() };
+
+/** Test hook: clears the per-db missing-index verdicts. */
+export function resetKdsIndexMissingCache(): void {
+  // WeakMap has no iteration; dropping the map object is the only reset.
+  // Reassigning the binding is fine because lookups always read through it.
+  kdsIndexMissingUntil.map = new WeakMap<object, number>();
+}
+
 /** Validates whether an order can transition from `currentStatus` to `nextStatus`. */
 export function isAllowedStatusTransition(currentStatus: string, nextStatus: string): boolean {
   const allowed = Object.prototype.hasOwnProperty.call(ALLOWED_STATUS_TRANSITIONS, currentStatus)
@@ -407,12 +427,22 @@ export async function fetchActiveOrders(
     };
     let snapshot: FirebaseFirestore.QuerySnapshot | null = null;
     let orderedFastPath = true;
-    try {
-      snapshot = await fastPath(true);
-    } catch (err) {
-      if (!isMissingIndexError(err)) throw err;
-      logger.warn('getActiveOrders (status, ts) index missing; falling back to unordered fast path. Run `firebase deploy --only firestore:indexes` to enable the bounded indexed fast path.');
+    // While a missing-index verdict is cached for this db, skip the doomed
+    // ordered attempt entirely (see KDS_MISSING_INDEX_CACHE_MS).
+    const indexMissingUntil = kdsIndexMissingUntil.map.get(db) ?? 0;
+    if (indexMissingUntil > nowMs) {
       orderedFastPath = false;
+    } else {
+      try {
+        snapshot = await fastPath(true);
+      } catch (err) {
+        if (!isMissingIndexError(err)) throw err;
+        kdsIndexMissingUntil.map.set(db, nowMs + KDS_MISSING_INDEX_CACHE_MS);
+        logger.warn('getActiveOrders (status, ts) index missing; falling back to unordered fast path. Run `firebase deploy --only firestore:indexes` to enable the bounded indexed fast path.');
+        orderedFastPath = false;
+      }
+    }
+    if (!snapshot) {
       snapshot = await fastPath(false);
     }
     prescanned = snapshot.docs.length;
