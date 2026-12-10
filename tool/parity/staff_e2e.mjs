@@ -176,8 +176,12 @@ try {
     cardGone: await evaluate(`!document.querySelector('.pexception')`),
   });
   // Payments screen: the seeded OPEN exception must render with its amounts.
-  await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/staff/payments/` });
-  await waitFor(`!!document.querySelector('.spay-card')`);
+  // SPA navigation (no document reload — the session must survive), with a
+  // generous wait: on a loaded CI emulator the lazy chunk plus the callable
+  // can take longer than the default 20s.
+  await evaluate(`document.querySelector('.snav__link[href="/staff/payments/"]')?.click(), true`);
+  await waitFor(`!!document.querySelector('.spay-card') || !!document.querySelector('[data-act="refresh"]')`, 45000);
+  await waitFor(`!!document.querySelector('.spay-card')`, 45000);
   await sleep(600);
   step('payments', {
     cards: await evaluate(`[...document.querySelectorAll('.spay-card')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim())`),
