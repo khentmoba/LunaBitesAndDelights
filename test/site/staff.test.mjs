@@ -813,9 +813,13 @@ test('createKdsFeed restarts its live listener when the History toggle flips (F3
       invoke: async () => ({ success: true, orders: [], truncated: false, scanned: 0 }),
       onAuthExpired: () => {},
     }),
-    listen: async () => {
+    listen: async (ev) => {
       starts += 1;
       const n = starts;
+      // Go live immediately: with isLive=true the reconnect/poll fallback
+      // timers never arm, so later `starts` growth can only come from the
+      // lookback interval (the R2-D1 vacuous-guard fix).
+      ev({ orders: [], fromCache: false, docCount: 0, hasDocChanges: true });
       return () => { unsubs.push(n); };
     },
   });
@@ -831,10 +835,10 @@ test('createKdsFeed restarts its live listener when the History toggle flips (F3
   await new Promise((r) => setTimeout(r, 0));
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(starts, 3, 'toggling back must re-register the status-filtered listener');
-  // D1: the toggle restart tears listener timers down — the 6h lookback
-  // interval must survive it (re-armed), or the live window anchor freezes.
-  // Advancing one full refresh period fires it (the fake clock steps each
-  // interval, so assert growth, not an exact count).
+  // D1/R2-D1: the toggle restart tears listener timers down — the 6h
+  // lookback interval must survive it (re-armed), or the live window anchor
+  // freezes. The stub is live, so no reconnect loop can inflate `starts`:
+  // removing the re-arm makes this advance a no-op and the guard fails.
   const beforeLookback = starts;
   clock.advance(6 * 60 * 60 * 1000);
   assert.ok(starts > beforeLookback, 'lookback refresh still fires after History toggles');
