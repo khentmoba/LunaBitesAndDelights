@@ -245,7 +245,7 @@ export const projectOrderSummary = (
   };
 };
 
-const SUMMARY_ORDER_FIELDS = [
+export const SUMMARY_ORDER_FIELDS = [
   'orderId',
   'orderNumber',
   'customerName',

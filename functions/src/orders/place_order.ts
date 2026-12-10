@@ -45,6 +45,13 @@ export function phoneRateKeyPart(phone: string): string {
   return digits.startsWith('63') ? digits : `63${digits.replace(/^0/, '')}`;
 }
 
+/** Per-person rate-limit key: IP+phone scoped (never phone alone), so one
+ *  connection looping orders throttles while a stranger who knows the
+ *  customer's number cannot burn their budget from another network. */
+export function phonePlaceRateKey(clientIp: string, customerPhone: string): string {
+  return `orders:place:phone:${clientIp}:${phoneRateKeyPart(customerPhone)}`;
+}
+
 // Kitchen bases, mirroring app/src/kiosk/order.ts (STORE / BASE2). The
 // distance is an audit field, so it is computed server-side from the
 // validated coordinates instead of trusting the client's copy.
@@ -546,7 +553,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   // stranger who knows a customer's number cannot burn that customer's budget
   // from a different network.
   if (!isStaff) {
-    const phoneRateLimitKey = `orders:place:phone:${clientIp}:${phoneRateKeyPart(customerPhone)}`;
+    const phoneRateLimitKey = phonePlaceRateKey(clientIp, customerPhone);
     await enforceFixedWindowRateLimit(
       phoneRateLimitKey,
       PLACE_ORDER_PHONE_RATE_MAX,

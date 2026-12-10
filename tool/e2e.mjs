@@ -74,7 +74,9 @@ function newestMtimeMs(paths) {
 }
 
 function runCommand(cmd, args, { env = process.env, cwd = root, timeoutMs = 15 * 60 * 1000 } = {}) {
-  const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+  // Quote for cmd.exe: anything that could split or redirect the command
+  // line under shell:true (spaces, quotes, and the cmd metacharacters).
+  const quote = (a) => (/[\s"&|<>^%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const res =
     process.platform === 'win32'
       ? spawnSync([cmd, ...args].map(quote).join(' '), { cwd, env, stdio: 'inherit', shell: true, timeout: timeoutMs })
@@ -201,7 +203,7 @@ async function main() {
     ...opts.suites,
   ];
   const innerCmd = [process.execPath, ...innerArgs]
-    .map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
+    .map((a) => (/[\s"&|<>^%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
     .join(' ');
 
   runCommand(process.execPath, [

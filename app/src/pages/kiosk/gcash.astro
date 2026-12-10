@@ -116,9 +116,9 @@ let starting = false;
  * handoff the shop needs to reconcile the payment, so they no-op. */
 let paymentReview = false;
 
-/** Navigator.pop(context, false): back to checkout, which says the payment did not go through. */
-function cancel() {
-  if (verifying || paymentReview) return;
+/** Back to checkout, which says the payment did not go through. Only runs
+ * once the server says the session is unpaid (see cancelAfterVerify). */
+function proceedToCancel() {
   const draft = normalizeDraft(load(DRAFT));
   if (draft) {
     // The order was already placed before the GCash handoff, so keep its
@@ -135,6 +135,47 @@ function cancel() {
   // going through checkout (which is what recreates it on a resubmit).
   save(PENDING, null);
   popTo('/kiosk/checkout/');
+}
+
+/** Before cancelling, confirm with the server that the session is unpaid:
+ * the shopper may have paid in the PayMongo tab while the auto-verify on
+ * return hasn't settled (or errored transiently). Clearing the handoff
+ * then would let checkout's GCash→Cash conversion mint a duplicate Cash
+ * order next to the GCash order the webhook settles PAID. If it paid,
+ * ride the receipt path instead; if the verify call itself fails, stay
+ * here so they can retry rather than converting a possibly-paid order.
+ * No session yet (loading, or checkout creation failed into the error
+ * state) means there is nothing paid to protect: fall through to the
+ * plain cancel so Back/GO BACK always works as an escape. */
+async function cancelAfterVerify(p: PendingPayment) {
+  if (verifying || paymentReview) return;
+  if (!sessionId) {
+    proceedToCancel();
+    return;
+  }
+  setVerifying(true); // also disables every [data-cancel] button mid-check
+  setVerifyError(null);
+  try {
+    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', {
+      orderDocId: p.orderDocId,
+      orderId: p.orderId,
+      ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
+      checkoutSessionId: sessionId,
+    }, 45);
+    if (res.paid === true) {
+      cart.clear();
+      save(DRAFT, null);
+      save(PENDING, null);
+      save(RECEIPT, p.receipt);
+      location.replace('/kiosk/receipt/');
+      return;
+    }
+    setVerifying(false);
+    proceedToCancel();
+  } catch {
+    setVerifying(false);
+    setVerifyError('Unable to verify payment right now. Check your connection and try again.');
+  }
 }
 
 function show(state: 'loading' | 'error' | 'ready' | 'review') {
@@ -309,7 +350,7 @@ if (!validPending(pending)) {
   location.replace('/kiosk/checkout/');
 } else {
   $('[data-summary]').textContent = `Order #${pending.orderId} · ₱${pending.amount}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
-  document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', cancel));
+  document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => void cancelAfterVerify(pending)));
   $('[data-review-home]').addEventListener('click', () => location.replace('/'));
   $('[data-open]').addEventListener('click', openPayment);
   $('[data-retry-payment]').addEventListener('click', () => void start(pending));

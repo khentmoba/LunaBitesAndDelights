@@ -168,7 +168,9 @@ async function main() {
     process.once('SIGTERM', cleanup);
   }
 
-  const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+  // Quote for cmd.exe: anything that could split or redirect the command
+  // line under shell:true (spaces, quotes, and the cmd metacharacters).
+  const quote = (a) => (/[\s"&|<>^%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   try {
     const r = process.platform === 'win32'
       ? spawnSync([cmd, ...finalArgs].map(quote).join(' '), { stdio: 'inherit', shell: true, env })

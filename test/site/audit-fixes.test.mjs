@@ -428,9 +428,13 @@ test('GCash cancel keeps the placed order pending instead of claiming none was s
   const gcashSrc = readSrc('../../app/src/pages/kiosk/gcash.astro');
   // Backing out (cancel) keeps the idempotency state so a retry dedupes; the
   // failed-precondition bounce is the one path that must clear it, or the
-  // resubmit dedupes back to the stale order and loops forever.
-  const cancelBlock = gcashSrc.slice(gcashSrc.indexOf('function cancel'), gcashSrc.indexOf('function cancel') + 1200);
+  // resubmit dedupes back to the stale order and loops forever. The cancel
+  // path now verifies on the server first (M-1), then proceeds to checkout.
+  const cancelBlock = gcashSrc.slice(gcashSrc.indexOf('function proceedToCancel'), gcashSrc.indexOf('function proceedToCancel') + 1200);
   assert.doesNotMatch(cancelBlock, /pendingDocId: null/, 'cancel-back must keep idempotency state so a retry dedupes');
+  const verifyBlock = gcashSrc.slice(gcashSrc.indexOf('async function cancelAfterVerify'), gcashSrc.indexOf('async function cancelAfterVerify') + 2000);
+  assert.match(verifyBlock, /verifyCheckoutPayment/, 'cancel must confirm unpaid on the server before converting');
+  assert.match(verifyBlock, /if \(res\.paid === true\)/, 'a paid session must take the receipt path, never the conversion');
   assert.match(gcashSrc, /delete rest\.idempotencyKey/, 'price/expiry bounce clears the stale key so the next submit mints a fresh order');
   const checkoutSrc = readSrc('../../app/src/pages/kiosk/checkout.astro');
   assert.doesNotMatch(checkoutSrc, /No order was saved/);
