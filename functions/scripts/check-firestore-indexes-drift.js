@@ -38,14 +38,15 @@ function ttlSignature(override) {
 
 /**
  * Compares declared TTL fieldOverrides against the live field metadata
- * (from `collectionGroups/{group}/fields/{field}` responses, which report
- * `ttl: true` only when the override is deployed). Pure: the caller fetches
- * one metadata document per declared override.
+ * (from `collectionGroups/{group}/fields/{field}` responses). The Firestore
+ * Admin API reports a deployed override as `ttlConfig: { state: 'ACTIVE' }`
+ * (and an in-progress one as `CREATING`), not a boolean `ttl`. Pure: the
+ * caller fetches one metadata document per declared override.
  */
 function diffTtlOverrides(repoOverrides, liveFields) {
   const liveBySig = new Map();
   for (const live of liveFields || []) {
-    liveBySig.set(ttlSignature(live), live.ttl === true);
+    liveBySig.set(ttlSignature(live), live.ttl === true || live.ttlConfig?.state === 'ACTIVE');
   }
   const missing = [];
   for (const repo of repoOverrides || []) {
@@ -107,7 +108,7 @@ async function main() {
         `${API}/projects/${PROJECT_ID}/databases/(default)/collectionGroups/${encodeURIComponent(override.collectionGroup)}/fields/${encodeURIComponent(override.fieldPath)}`,
         token,
       );
-      liveTtlFields.push({ ...override, ttl: field?.ttl === true });
+      liveTtlFields.push({ ...override, ttl: field?.ttl === true, ttlConfig: field?.ttlConfig });
     } catch {
       liveTtlFields.push({ ...override, ttl: false });
     }
