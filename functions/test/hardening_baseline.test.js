@@ -386,6 +386,9 @@ test('canClaimDailyReport blocks duplicate sends and active claims', () => {
   assert.equal(canClaimDailyReport(undefined, now), true);
   assert.equal(canClaimDailyReport({ status: 'sent' }, now), false);
   assert.equal(canClaimDailyReport({ status: 'sending', claimedAt: now - 30_000 }, now), false);
+  // L2: pin the 180s lease boundary so reverting DAILY_REPORT_CLAIM_TTL_MS fails CI.
+  assert.equal(canClaimDailyReport({ status: 'sending', claimedAt: now - 179_999 }, now), false);
+  assert.equal(canClaimDailyReport({ status: 'sending', claimedAt: now - 180_001 }, now), true);
   assert.equal(canClaimDailyReport({ status: 'sending', claimedAt: now - 10 * 60_000 }, now), true);
   assert.equal(canClaimDailyReport({ status: 'failed' }, now), true);
 });
@@ -1159,7 +1162,7 @@ test('runManualSalesReport skips chats that already received a failed attempt, t
 
 test('a paid session that cannot be attached to an order is reported instead of dropped', () => {
   const { checkPaidSession } = require('../lib/payments/webhook');
-  const paidFor = (amount) => [{ attributes: { status: 'paid', amount } }];
+  const paidFor = (amount) => [{ attributes: { status: 'paid', amount, currency: 'PHP' } }];
 
   // No metadata.order_doc_id and no usable reference_number: nothing links the money to an order.
   assert.deepEqual(checkPaidSession({}, paidFor(5000)), {
@@ -1167,10 +1170,35 @@ test('a paid session that cannot be attached to an order is reported instead of 
     reason: 'has no order reference; nothing was marked PAID',
   });
   // The order resolves, but the paid payment carries no integer amount.
+  // With no currency either, the currency branch reports the amount as
+  // unknown rather than "no integer paid amount".
   assert.deepEqual(checkPaidSession({ metadata: { order_doc_id: 'ord123' } }, [{ attributes: { status: 'paid' } }]), {
     ok: false,
-    reason: 'for order ord123 reported no integer paid amount; it stays unpaid for review',
+    reason: 'for order ord123 reported paid amount unknown centavos in (missing) (not PHP); it stays unpaid for review',
   });
+  assert.deepEqual(
+    checkPaidSession({ metadata: { order_doc_id: 'ord123' } }, [{ attributes: { status: 'paid', currency: 'PHP' } }]),
+    {
+      ok: false,
+      reason: 'for order ord123 reported no integer paid amount; it stays unpaid for review',
+    },
+  );
+  // D3: a currency-rejected payment (integer amount, missing/non-PHP
+  // currency) must name the currency failure, not "no integer paid amount".
+  assert.deepEqual(
+    checkPaidSession({ metadata: { order_doc_id: 'ord123' } }, [{ attributes: { status: 'paid', amount: 15000 } }]),
+    {
+      ok: false,
+      reason: 'for order ord123 reported paid amount 15000 centavos in (missing) (not PHP); it stays unpaid for review',
+    },
+  );
+  assert.deepEqual(
+    checkPaidSession({ metadata: { order_doc_id: 'ord123' } }, [{ attributes: { status: 'paid', amount: 15000, currency: 'USD' } }]),
+    {
+      ok: false,
+      reason: 'for order ord123 reported paid amount 15000 centavos in USD (not PHP); it stays unpaid for review',
+    },
+  );
   assert.equal(checkPaidSession({ metadata: { order_doc_id: 'ord123' } }, []).ok, false);
   assert.equal(checkPaidSession({ metadata: { order_doc_id: 'ord123' } }, paidFor(26.5)).ok, false);
 
@@ -1484,7 +1512,10 @@ test('runManualSalesReport blocks concurrent in-flight sends and retries sent-st
 
   assert.equal(evaluateManualReportClaim(undefined, 10_000), 'claimed');
   assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 9_000 }, 10_000), 'in-flight');
-  assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 10_000 - 120_001 }, 10_000), 'claimed');
+  // L2: the manual lease is 180s (longer than the 120s function timeout), so a
+  // claim 120s old is still in-flight; it only becomes reclaimable past 180s.
+  assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 10_000 - 179_999 }, 10_000), 'in-flight');
+  assert.equal(evaluateManualReportClaim({ status: 'sending', claimedAt: 10_000 - 180_001 }, 10_000), 'claimed');
   assert.equal(evaluateManualReportClaim({ status: 'sent', claimedAt: 9_999 }, 10_000), 'claimed');
 
   const origChatIds = telegramChatIds.value;
@@ -1618,7 +1649,9 @@ test('a manual report with unpersistable sent state is not re-sent after the lea
     assert.equal(store.get(guardKey).status, 'sending', 'sent state never persisted');
     assert.deepEqual([...store.get(guardKey).deliveredChatIds].sort(), ['chat1', 'chat2']);
 
-    store.get(guardKey).claimedAt = Date.now() - 121_000;
+    // Past the 180s lease (L2): the retry reclaims the day but must skip the
+    // chats that already received it.
+    store.get(guardKey).claimedAt = Date.now() - 181_000;
     sends = [];
     const retry = await runManualSalesReport('2026-11-25', { db: fakeDb, aggregate, persistBackoffMs: [0, 0] });
     assert.equal(retry.sent, true);

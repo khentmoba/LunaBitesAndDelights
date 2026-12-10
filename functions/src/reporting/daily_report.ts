@@ -9,12 +9,13 @@ import { logger } from 'firebase-functions';
 
 const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
 // The lease must outlive one invocation (120s configured timeout) so a
-// concurrent retry cannot double-send, but expire soon after a killed
-// invocation so the scheduler's retries can reclaim the day instead of
-// exhausting inside a longer lease and losing the report for that date.
-// TTL and timeout are equal by design here: a killed invocation's lease is
-// immediately reclaimable by the next scheduled retry.
-const DAILY_REPORT_CLAIM_TTL_MS = 2 * 60 * 1000;
+// concurrent retry cannot double-send. The TTL (180s) is deliberately
+// longer than the function timeout: aggregation runs before the claim, so
+// the lease only covers the multi-chunk Telegram send, and a slow send
+// that approaches the timeout must not be reclaimable mid-flight by the
+// scheduler's next retry. (Once the derived-views backfill lands and
+// aggregation stops scanning orders, the pre-claim window shrinks further.)
+const DAILY_REPORT_CLAIM_TTL_MS = 3 * 60 * 1000;
 const DAILY_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SENT_CACHE_MAX_ENTRIES = 30;
 const sentDailyReportsByDb = new WeakMap<object, Map<string, number>>();
@@ -109,7 +110,7 @@ export async function runDailySalesReport(
   const guardRef = db.collection(DAILY_REPORTS_SENT_COLLECTION).doc(dateLabel);
 
   // Aggregate BEFORE claiming the lease (mirrors manual_report.ts): the lease
-  // TTL is 2 minutes, and a slow aggregation inside it let the scheduler's
+  // TTL is 180s, and a slow aggregation inside it let the scheduler's
   // retry reclaim the day and double-send. The claim timestamp is taken
   // after aggregating so claimedAt is fresh, not stale by the aggregation.
   logger.info(`Running daily report for ${dateLabel}`);
