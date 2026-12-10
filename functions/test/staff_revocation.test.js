@@ -1,0 +1,112 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const authMod = require('firebase-admin/auth');
+const {
+  requireStaffAsync,
+  isTokenRevokedError,
+  extractBearerToken,
+} = require('../lib/util/security');
+
+function fakeRequest({ auth, role = 'staff', authorization } = {}) {
+  return {
+    auth: auth === undefined ? { uid: 'staff_anna', token: { role } } : auth,
+    rawRequest: { headers: authorization === undefined ? {} : { authorization } },
+    data: {},
+  };
+}
+
+test('requireStaffAsync rejects a revoked token even with a valid staff claim', async () => {
+  const orig = authMod.getAuth;
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('revoked');
+      err.code = 'auth/id-token-revoked';
+      throw err;
+    },
+  });
+  try {
+    await assert.rejects(
+      () => requireStaffAsync(fakeRequest({ authorization: 'Bearer revoked-token' })),
+      (err) => err && err.code === 'permission-denied',
+    );
+  } finally {
+    authMod.getAuth = orig;
+  }
+});
+
+test('requireStaffAsync rejects a token whose user was deleted', async () => {
+  const orig = authMod.getAuth;
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('no user');
+      err.code = 'auth/user-not-found';
+      throw err;
+    },
+  });
+  try {
+    await assert.rejects(
+      () => requireStaffAsync(fakeRequest({ authorization: 'Bearer gone-token' })),
+      (err) => err && err.code === 'permission-denied',
+    );
+  } finally {
+    authMod.getAuth = orig;
+  }
+});
+
+test('requireStaffAsync passes a valid (unrevoked) token through', async () => {
+  const orig = authMod.getAuth;
+  let checked = null;
+  authMod.getAuth = () => ({
+    verifyIdToken: async (token, checkRevoked) => {
+      checked = { token, checkRevoked };
+      return { uid: 'staff_anna' };
+    },
+  });
+  try {
+    const uid = await requireStaffAsync(fakeRequest({ authorization: 'Bearer live-token' }));
+    assert.equal(uid, 'staff_anna');
+    assert.deepEqual(checked, { token: 'live-token', checkRevoked: true });
+  } finally {
+    authMod.getAuth = orig;
+  }
+});
+
+test('requireStaffAsync proceeds on verified claims when Auth is inconclusive', async () => {
+  const orig = authMod.getAuth;
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('blip');
+      err.code = 'auth/internal-error';
+      throw err;
+    },
+  });
+  try {
+    assert.equal(await requireStaffAsync(fakeRequest({ authorization: 'Bearer t' })), 'staff_anna');
+  } finally {
+    authMod.getAuth = orig;
+  }
+});
+
+test('requireStaffAsync falls back to claims when no bearer token is present (test seam)', async () => {
+  assert.equal(await requireStaffAsync(fakeRequest()), 'staff_anna');
+  await assert.rejects(
+    () => requireStaffAsync(fakeRequest({ auth: { token: { role: 'staff' } }, authorization: 'Bearer t' })),
+    (err) => err && err.code === 'unauthenticated',
+  );
+  await assert.rejects(
+    () => requireStaffAsync(fakeRequest({ role: 'customer', authorization: 'Bearer t' })),
+    (err) => err && err.code === 'permission-denied',
+  );
+});
+
+test('isTokenRevokedError and extractBearerToken helpers', () => {
+  assert.equal(isTokenRevokedError({ code: 'auth/id-token-revoked' }), true);
+  assert.equal(isTokenRevokedError({ code: 'auth/user-not-found' }), true);
+  assert.equal(isTokenRevokedError({ code: 'auth/internal-error' }), false);
+  assert.equal(isTokenRevokedError(null), false);
+  assert.equal(extractBearerToken(undefined), '');
+  assert.equal(extractBearerToken({ headers: {} }), '');
+  assert.equal(extractBearerToken({ headers: { authorization: 'Basic abc' } }), '');
+  assert.equal(extractBearerToken({ headers: { authorization: 'bearer  abc.def  ' } }), 'abc.def');
+  assert.equal(extractBearerToken({ headers: { authorization: ['Bearer arr.1', 'Bearer arr.2'] } }), 'arr.1');
+});

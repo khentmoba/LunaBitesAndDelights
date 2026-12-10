@@ -10,7 +10,7 @@ import {
   cleanStr,
   optStr,
   validDocId,
-  requireStaff,
+  requireStaffAsync,
   clientIpFromRequest,
   enforceFixedWindowRateLimit,
   releaseWindowSlot,
@@ -659,7 +659,7 @@ export const submitFeedback = onCall(
 // client outlives the server by an RTT margin, so a slow-but-completing
 // response is not discarded. The list scan stays bounded either way.
 export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (request) => {
-  requireStaff(request);
+  await requireStaffAsync(request);
   const rawStatus = typeof request.data?.status === 'string'
     ? request.data.status.trim().toLowerCase()
     : 'all';
@@ -720,7 +720,7 @@ export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (reques
 
 // 120s: pairs with the 60s client deadline (notes.ts) like every hardened sibling.
 export const updateFeedbackStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const uid = requireStaff(request);
+  const uid = await requireStaffAsync(request);
   const noteId = validDocId(request.data?.noteId, 'noteId');
   const status = cleanStr(request.data?.status, 16, 'status').toLowerCase();
   if (!STATUS_SET.has(status)) {

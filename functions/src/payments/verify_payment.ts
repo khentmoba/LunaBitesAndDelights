@@ -56,6 +56,7 @@ export const verifyCheckoutPayment = onCall(
     requireOrderAccess(role, !!request.auth?.uid, orderDocId, orderData, {
       orderId: d.orderId,
       idempotencyKey: d.idempotencyKey,
+      statusToken: typeof d.statusToken === 'string' ? d.statusToken : undefined,
     });
     if (orderData.paymentStatus === 'PAID') {
       // A paid order reports PAID without the session ever being re-checked:

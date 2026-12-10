@@ -2,7 +2,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldPath, Query, QueryDocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { phtDateLabel } from '../util';
-import { requireStaff } from '../util/security';
+import { requireStaffAsync } from '../util/security';
 import {
   DayStats, applyToDay, contributionOf, dayFromDoc, emptyDay,
   isDailyStatsBackfilled, lifetimeReportFromDays, STATS_META_DOC,
@@ -65,7 +65,7 @@ export function ensureLifetimeReportNotTruncated(docCount: number): void {
 
 // 120s: outlives the 60s client deadline so a slow-but-finite scan completes.
 export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (request) => {
-  requireStaff(request);
+  await requireStaffAsync(request);
   const db = getFirestore();
   try {
     const params = (request.data || {}) as LifeTimeReportParams;

@@ -7,13 +7,15 @@
 // invalidates every refresh token for the staff UID immediately, so the
 // client cannot mint new ID tokens once the current one expires and its
 // next getIdTokenResult() refresh fails (the session module then logs out).
-// Honest limit (review R1 D2): this repo does NOT check `auth_time` or token
-// revocation anywhere — firestore.rules `isStaff()` and `requireStaff` in
-// functions/src/util/security.ts check only uid + role claim — so an
-// already-minted ID token remains accepted by those checks until it expires
-// (about an hour) even after revocation. Immediate rejection would need
-// real enforcement (an `auth_time` check in the rules and a revocation
-// check in requireStaff); that is a separate owner decision.
+// Enforcement (P1-3, 2026-12-11): `requireStaffAsync` in
+// functions/src/util/security.ts now re-verifies the raw ID token with the
+// revocation check enabled on every staff callable, so an already-minted
+// token is rejected immediately after this script runs — not at ~1h
+// expiry. Remaining honest limit: the `firestore.rules` half (the
+// `kds_orders` live listener via `isStaff()`) still checks only uid + role
+// until a coordinated rules deploy adds an `auth_time`/revocation guard
+// (docs/DEPLOYMENT_STATE.md §8 A5) — a revoked tablet keeps its KDS read
+// until token expiry, but every staff callable rejects it at once.
 //
 // Usage (dry run first, then apply):
 //   cd functions && npm run build

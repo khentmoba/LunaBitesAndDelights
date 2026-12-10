@@ -6,7 +6,7 @@ import * as crypto from 'crypto';
 import {
   cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts,
   checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlotIfCurrent, releaseWindowSlot,
-  hashPasswordAsync, verifyPasswordAsync, requireStaff,
+  hashPasswordAsync, verifyPasswordAsync, requireStaffAsync,
 } from '../util/security';
 
 const GENERIC_FAIL = 'Invalid username or password';
@@ -691,7 +691,7 @@ export const updateStaffPin = onCall(
   // No STAFF_PIN_PEPPER binding yet — see the note on verifyStaff above.
   { memory: '512MiB', concurrency: 10, timeoutSeconds: 120 },
   async (request) => {
-  const uid = requireStaff(request);
+  const uid = await requireStaffAsync(request);
   const updateRateKey = `staff:pin_update:${uid}`;
   await enforceFixedWindowRateLimit(
     `staff:pin_update_window:${uid}`,

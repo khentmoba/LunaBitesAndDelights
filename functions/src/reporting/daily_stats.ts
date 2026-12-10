@@ -1,4 +1,4 @@
-import { FieldValue, Firestore, Query, QueryDocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, Firestore, Query, QueryDocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { itemKey, isCountableOrder, finiteNumber, phtDateLabel, ChannelBucket } from '../util';
 
@@ -36,12 +36,22 @@ function backfillCacheFor(db: object): BackfillCacheEntry {
  * Bounded cursor-paginated scan of one day's orders, used only by the legacy
  * fallback while dailyStats is not backfilled. Caps both memory and Firestore
  * reads so a busy day (or a repeated staff analytics call) cannot grow without limit.
+ *
+ * Scans in document-ID order and keeps the docs whose derived day
+ * (`orderDateLabel`, which falls back to the PHT day of `timestamp` when
+ * `dateLabel` is absent/malformed) equals `dateLabel` (P2-1), preserving
+ * the old behaviour of returning every order of the day (countability is
+ * the callers' filter). A `where('dateLabel', '==', ...)` query silently
+ * missed legacy orders with no stored dateLabel, understating analytics
+ * and the daily Telegram report while the lifetime fallback counted them.
+ * Mirrors lifetime_report.ts's bounded doc-ID scan; the derived-views
+ * backfill retires this path entirely.
  */
 export async function scanOrdersForDate(
   db: Firestore,
   dateLabel: string,
 ): Promise<QueryDocumentSnapshot[]> {
-  const base: Query = db.collection('orders').where('dateLabel', '==', dateLabel);
+  const base: Query = db.collection('orders').orderBy(FieldPath.documentId());
   const docs: QueryDocumentSnapshot[] = [];
   let lastDoc: QueryDocumentSnapshot | null = null;
   for (let page = 0; page < MAX_FALLBACK_PAGES; page++) {
@@ -49,7 +59,9 @@ export async function scanOrdersForDate(
       ? base.startAfter(lastDoc).limit(FALLBACK_PAGE_SIZE)
       : base.limit(FALLBACK_PAGE_SIZE);
     const snap: QuerySnapshot = await pageQuery.get();
-    docs.push(...snap.docs);
+    for (const doc of snap.docs) {
+      if (orderDateLabel(doc.data()) === dateLabel) docs.push(doc);
+    }
     if (snap.size < FALLBACK_PAGE_SIZE) return docs;
     lastDoc = snap.docs[snap.docs.length - 1];
   }
@@ -195,6 +207,17 @@ function getOrCreateItemSlot(
   return slot;
 }
 
+/**
+ * The PHT day an order belongs to: its stored `dateLabel` when valid, else
+ * the day derived from `timestamp`. Single source of truth shared by the
+ * contribution counter, the pre-backfill date scan, and the backfill.
+ */
+export function orderDateLabel(data: Record<string, any> | undefined): string {
+  if (!data) return 'unknown';
+  const raw = safeDateLabel(data.dateLabel);
+  return raw === 'unknown' ? dateLabelFromTimestamp(data.timestamp) : raw;
+}
+
 /** Same counting rules the lifetime report has always used. */
 export function contributionOf(data: Record<string, any> | undefined): Contribution | null {
   if (!data || !isCountableOrder(data)) return null;
@@ -214,9 +237,8 @@ export function contributionOf(data: Record<string, any> | undefined): Contribut
     slot.revenue += finiteNumber(item.price) * qty;
   }
   const type = data.type || 'Pickup';
-  const rawDate = safeDateLabel(data.dateLabel);
   return {
-    date: rawDate === 'unknown' ? dateLabelFromTimestamp(data.timestamp) : rawDate,
+    date: orderDateLabel(data),
     amount: finiteNumber(data.totalAmount),
     itemsSold,
     channel: type === 'Walk-In' ? 'walkIn' : type === 'Delivery' ? 'delivery' : type === 'Others' ? 'others' : 'pickup',

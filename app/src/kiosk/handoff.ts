@@ -64,6 +64,10 @@ export interface PendingPayment {
   customerName: string;
   customerPhone: string;
   receipt: Receipt;
+  /** 192-bit per-order status token minted by placeOrder; the checkout
+   * callables require it (or the placing client's idempotency key) instead
+   * of the printed display number (P2-3). Absent on pre-upgrade handoffs. */
+  statusToken?: string;
 }
 
 export const DRAFT = 'luna.checkout';
@@ -225,6 +229,7 @@ export function validPending(value: unknown): value is PendingPayment {
     && typeof p.amount === 'number' && Number.isFinite(p.amount) && p.amount > 0
     && typeof p.customerName === 'string'
     && typeof p.customerPhone === 'string'
+    && (p.statusToken === undefined || (typeof p.statusToken === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(p.statusToken)))
     && Array.isArray(p.items) && p.items.length > 0 && p.items.every(validItem)
     && validReceipt(p.receipt);
 }

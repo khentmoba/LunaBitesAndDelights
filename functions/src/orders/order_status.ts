@@ -16,6 +16,21 @@ export function probeRateKey(ip: string): string {
   return `${STATUS_PROBE_KEY_PREFIX}${ip || 'unknown'}`;
 }
 
+export const STATUS_DOC_KEY_PREFIX = 'order_status:doc:';
+
+/**
+ * Rate-limit bucket key for one token-valid poll against `docId` (pure,
+ * testable). Keyed per order, not per IP (P2-2): receipt polls arrive
+ * 15 s per tab, so 240/min per IP locks out only ~60 tabs sharing one
+ * carrier-NAT/school/office address and breaks live status for everyone
+ * on that IP. The doc id itself is not secret, but per-doc buckets bound
+ * polling of one order without punishing neighbours; the pre-auth probe
+ * ceiling above still bounds forged reads per IP.
+ */
+export function orderStatusRateKey(docId: string): string {
+  return `${STATUS_DOC_KEY_PREFIX}${docId || 'unknown'}`;
+}
+
 const ALLOWED_STATUSES = new Set(['Pending', 'Preparing', 'Ready', 'Completed', 'Cancelled']);
 
 export interface PublicOrderStatus {
@@ -107,6 +122,9 @@ export const getOrderStatus = onCall(async (request) => {
   // Verify the 192-bit status token before charging the success limiter: an
   // invalid-token flood must not burn writes or share the post-token bucket
   // with legitimate receipt polls (every 15s). The token check is constant-time.
+  // The post-token bucket is keyed per order (P2-2), not per IP: shoppers
+  // behind one carrier NAT share an IP, and 240/min ÷ 4 polls/min/tab locks
+  // out ~60 legitimate tabs before `resource-exhausted` breaks the tracker.
   const snap = await getFirestore().collection('orders').doc(docId).get();
   if (!snap.exists) {
     throw new HttpsError('not-found', 'Order status not available');
@@ -117,8 +135,7 @@ export const getOrderStatus = onCall(async (request) => {
     throw new HttpsError('not-found', 'Order status not available');
   }
 
-  const ip = clientIpFromRequest(request.rawRequest) || 'unknown';
-  await enforceFixedWindowRateLimit(`order_status:${ip}`, STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
+  await enforceFixedWindowRateLimit(orderStatusRateKey(docId), STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
 
   return {
     success: true,

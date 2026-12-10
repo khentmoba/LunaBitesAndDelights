@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { requireStaff, validDocId, enforceFixedWindowRateLimit, stripLoneSurrogates } from '../util/security';
+import { requireStaffAsync, validDocId, enforceFixedWindowRateLimit, stripLoneSurrogates } from '../util/security';
 import { finiteNumber } from '../util';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 
@@ -187,7 +187,7 @@ export function normalizeStoredFees(raw: unknown): OrderFee[] {
  */
 // 120s: pairs with the 60s client deadline (kds.ts) like every hardened sibling.
 export const updateOrderFees = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const uid = requireStaff(request);
+  const uid = await requireStaffAsync(request);
   await enforceFixedWindowRateLimit(
     `staff:fees:${uid}`,
     60,

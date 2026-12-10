@@ -1,7 +1,7 @@
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
-import { requireStaff } from '../util/security';
+import { requireStaffAsync } from '../util/security';
 import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';
 import { FieldValue } from 'firebase-admin/firestore';
 
@@ -136,7 +136,7 @@ export function normalizePaymentExceptionDoc(id: string, data: Record<string, an
 // 120s: the fallback pages up to 1000 docs on a cold instance; the staff
 // clients allow 60s (payments.ts, dashboard.ts), so the server outlives them.
 export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (request) => {
-  requireStaff(request);
+  await requireStaffAsync(request);
   const rawStatus = typeof request.data?.status === 'string' ? request.data.status.trim().toUpperCase() : 'OPEN';
   const status = rawStatus === 'RESOLVED' || rawStatus === 'ALL' ? rawStatus : 'OPEN';
   const rawLimit = request.data?.limit;
@@ -462,7 +462,7 @@ export async function countOpenPaymentExceptions(
 
 /** Marks one OPEN exception RESOLVED (staff only); RESOLVED is terminal for the writer. */
 export const resolvePaymentException = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const uid = requireStaff(request);
+  const uid = await requireStaffAsync(request);
   const sessionId = typeof request.data?.sessionId === 'string' ? request.data.sessionId.trim().slice(0, 128) : '';
   if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
   const count = Number(request.data?.count);

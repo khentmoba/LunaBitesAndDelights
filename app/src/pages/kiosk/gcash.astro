@@ -103,6 +103,11 @@ import { parseCheckoutSessionResponse } from '../../kiosk/payment-host';
 
 const pending = load<PendingPayment>(PENDING);
 
+/** Proof for the checkout callables (P2-3): the status token minted at
+ * placement. Pre-upgrade handoffs carry it only inside the receipt (the
+ * top-level field is new), so fall back to that. */
+const proofToken = (p: PendingPayment): string | undefined => p.statusToken ?? p.receipt.statusToken;
+
 let checkoutUrl: string | null = null;
 let sessionId: string | null = null;
 let verifying = false;
@@ -185,6 +190,9 @@ async function start(p: PendingPayment) {
     const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
+      // Server requires proof tied to this order (P2-3): the status token
+      // minted at placement, preferred over the printed display number.
+      ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
       amount: p.amount,
       items: p.items,
       customerName: p.customerName,
@@ -269,7 +277,12 @@ async function verify(p: PendingPayment) {
   setVerifying(true);
   setVerifyError(null);
   try {
-    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', { orderDocId: p.orderDocId, orderId: p.orderId, checkoutSessionId: sessionId }, 45);
+    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', {
+      orderDocId: p.orderDocId,
+      orderId: p.orderId,
+      ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
+      checkoutSessionId: sessionId,
+    }, 45);
     if (res.paid === true) {
       cart.clear();
       save(DRAFT, null);

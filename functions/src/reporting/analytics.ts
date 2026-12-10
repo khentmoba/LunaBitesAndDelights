@@ -2,12 +2,12 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { phtDateLabel, emptyChannel, addToChannel, isCountableOrder, itemKey, finiteNumber } from '../util';
-import { requireStaff } from '../util/security';
+import { requireStaffAsync } from '../util/security';
 import { dayFromDoc, emptyDay, isDailyStatsBackfilled, salesAnalyticsFromDay, scanOrdersForDate } from './daily_stats';
 
 // 120s: outlives the 60s client deadline so a slow-but-finite scan completes.
 export const getSalesAnalytics = onCall({ timeoutSeconds: 120 }, async (request) => {
-  requireStaff(request);
+  await requireStaffAsync(request);
   const db = getFirestore();
   try {
     const dateLabel = phtDateLabel();
