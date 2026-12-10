@@ -562,6 +562,7 @@ export const createCheckoutSession = onCall(
     requireOrderAccess(role, !!request.auth?.uid, orderDocId, orderData, {
       orderId,
       idempotencyKey: d.idempotencyKey,
+      statusToken: typeof d.statusToken === 'string' ? d.statusToken : undefined,
     });
     // Already paid (e.g. the customer paid, then returned after the
     // 45-minute session-reuse window): report success so the GCash page can

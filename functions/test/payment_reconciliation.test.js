@@ -69,9 +69,21 @@ test('prefers the order document id from metadata', () => {
 test('order callables require a proof tied to the stored order', () => {
   const key = 'a'.repeat(32);
   const docId = idempotentOrderDocId(key);
-  const orderData = { orderId: 'LU-260101-000000-ABC' };
-  assert.doesNotThrow(() => requireOrderAccess(undefined, false, docId, orderData, { orderId: orderData.orderId }));
+  const statusToken = 'A'.repeat(32);
+  const orderData = { orderId: 'LU-260101-000000-ABC', statusToken };
+  // The printed display number alone is not proof (P2-3): it rides on
+  // receipts/KDS/Telegram and is far less secret than the doc id. The
+  // 192-bit status token minted at placement (or the idempotency-key proof
+  // only the placing client holds) is.
+  assert.throws(
+    () => requireOrderAccess(undefined, false, docId, orderData, { orderId: orderData.orderId }),
+    /Order reference mismatch/,
+  );
+  assert.doesNotThrow(() => requireOrderAccess(undefined, false, docId, orderData, { statusToken }));
   assert.doesNotThrow(() => requireOrderAccess(undefined, false, docId, orderData, { idempotencyKey: key }));
+  // Legacy orders without a stored statusToken: the display-number proof is
+  // the only one they can present, so it still admits (pre-backfill window).
+  assert.doesNotThrow(() => requireOrderAccess(undefined, false, docId, { orderId: orderData.orderId }, { orderId: orderData.orderId }));
   assert.doesNotThrow(() => requireOrderAccess('staff', true, 'other-doc', orderData, {}));
   assert.doesNotThrow(() => requireOrderAccess('admin', true, 'other-doc', orderData, {}));
   assert.throws(
@@ -80,6 +92,10 @@ test('order callables require a proof tied to the stored order', () => {
   );
   assert.throws(
     () => requireOrderAccess(undefined, false, docId, orderData, {}),
+    /Order reference mismatch/,
+  );
+  assert.throws(
+    () => requireOrderAccess(undefined, false, docId, orderData, { statusToken: 'b'.repeat(32) }),
     /Order reference mismatch/,
   );
   assert.throws(
@@ -1057,6 +1073,17 @@ test('fetchCheckoutSessionDetailed distinguishes 404 from transient 5xx errors',
     global.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
     const transient = await fetchCheckoutSessionDetailed('cs_err', 'auth');
     assert.strictEqual(transient.status, 'transient_error');
+
+    // 401/403 (rotated/revoked PAYMONGO_SECRET_KEY) is permanent config rot,
+    // not a transient blip (P2-4): webhook retries must not bounce forever
+    // with no reconciliation record.
+    global.fetch = async () => ({ ok: false, status: 401, json: async () => ({}) });
+    const auth = await fetchCheckoutSessionDetailed('cs_rotated', 'auth');
+    assert.strictEqual(auth.status, 'auth_error');
+
+    global.fetch = async () => ({ ok: false, status: 403, json: async () => ({}) });
+    const forbidden = await fetchCheckoutSessionDetailed('cs_forbidden', 'auth');
+    assert.strictEqual(forbidden.status, 'auth_error');
   } finally {
     global.fetch = origFetch;
   }

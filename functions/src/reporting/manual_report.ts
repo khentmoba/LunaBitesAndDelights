@@ -4,7 +4,7 @@ import { aggregateDailySales, salesReportMessage } from './aggregator';
 import { sendToAll } from '../telegram_api';
 import { telegramToken, telegramChatIds } from '../secrets';
 import { phtDateLabel } from '../util';
-import { requireStaff, enforceFixedWindowRateLimit } from '../util/security';
+import { requireStaffAsync, enforceFixedWindowRateLimit } from '../util/security';
 import { logger } from 'firebase-functions';
 
 const MANUAL_REPORT_WINDOW_MS = 5 * 60 * 1000;
@@ -50,9 +50,13 @@ function deliveredIds(raw: unknown): string[] {
 }
 
 /**
- * Sends today's sales summary to every Telegram chat. Claims an atomic lease so
+ * Sends one day's sales summary to every Telegram chat. Claims an atomic lease so
  * concurrent triggers cannot double-send, and persists partial deliveries so
  * retrying after a transient failure only reaches the chats that missed it.
+ *
+ * `dateLabel` defaults to today, but staff may resend a missed day (P2-5):
+ * a daily report that exhausts its scheduled retries is otherwise
+ * unrecoverable, while its data sits intact in `dailyStats`.
  */
 export async function runManualSalesReport(
   dateLabel = phtDateLabel(),
@@ -168,16 +172,20 @@ export const triggerManualReport = onCall(
   // 150s so the client always outlives the server by an RTT margin.
   { secrets: [telegramToken, telegramChatIds], timeoutSeconds: 120 },
   async (request) => {
-    const uid = requireStaff(request);
+    const uid = await requireStaffAsync(request);
     await enforceFixedWindowRateLimit(
       `report:manual:${uid}`,
       MANUAL_REPORT_MAX,
       MANUAL_REPORT_WINDOW_MS,
       'Manual report was just sent. Please wait a few minutes before sending again.',
     );
-    logger.info('Manual report triggered');
+    // Optional resend of a missed day (P2-5): staff-only and rate-limited as
+    // above; the atomic claim/dedupe in runManualSalesReport is unchanged.
+    const requestedDate = typeof request.data?.dateLabel === 'string' ? request.data.dateLabel.trim() : '';
+    const dateLabel = requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : phtDateLabel();
+    logger.info(`Manual report triggered for ${dateLabel}`);
     try {
-      const result = await runManualSalesReport();
+      const result = await runManualSalesReport(dateLabel);
       if (!result.sent) {
         return {
           success: false,

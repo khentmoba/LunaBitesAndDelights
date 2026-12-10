@@ -4,7 +4,7 @@ import { getFirestore, Timestamp, Firestore } from 'firebase-admin/firestore';
 import { sendToAll, sendPhotoToAll, isPermanentTelegramError, hasTelegramConfig, telegramWorstCaseSendMs } from '../telegram_api';
 import { telegramToken, telegramChatIds, googleMapsApiKey } from '../secrets';
 import { logger } from 'firebase-functions';
-import { ALNUM_DOC_ID, cleanStr, requireStaff } from '../util/security';
+import { ALNUM_DOC_ID, cleanStr, requireStaffAsync } from '../util/security';
 import { finiteNumber } from '../util';
 import { isOrderVisibleInKds } from './kds';
 import { matchesIdempotentOrderDocId } from './idempotency';
@@ -1013,7 +1013,7 @@ export const sendOrderNotification = onCall(
   // delivery send (~86s budget); see TELEGRAM_DELIVERY_BUDGET_MS.
   { secrets: [telegramToken, telegramChatIds, googleMapsApiKey], timeoutSeconds: TELEGRAM_SEND_TIMEOUT_SECONDS },
   async (request) => {
-    requireStaff(request);
+    await requireStaffAsync(request);
 
     const d = request.data || {};
     const orderDocId =

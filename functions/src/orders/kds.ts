@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { requireStaff, validDocId, cleanStr, optStr } from '../util/security';
+import { requireStaffAsync, validDocId, cleanStr, optStr } from '../util/security';
 import { finiteNumber, isMissingIndexError } from '../util';
 import { isDailyStatsBackfilled } from '../reporting/daily_stats';
 
@@ -568,7 +568,7 @@ export async function fetchActiveOrders(
 // outlive it — a slow-but-finite scan that completes and caches beats a
 // client timeout at the exact moment the platform kills the invocation.
 export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) => {
-  requireStaff(request); // #6 + #7
+  await requireStaffAsync(request); // #6 + #7 (+ live-session revocation, P1-3)
   const db = getFirestore();
   const includeCompleted = request.data?.includeCompleted === true;
   const summaryOnly = request.data?.summaryOnly === true;
@@ -595,7 +595,7 @@ export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) =
 // 120s: the client allows 60s (kds.ts), so the server outlives it — a cold
 // instance that commits at ~60s must not read as "failed" to staff.
 export const updateOrderStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
-  requireStaff(request); // #6 + #7
+  await requireStaffAsync(request); // #6 + #7 (+ live-session revocation, P1-3)
   const orderId = validDocId(request.data?.orderId, 'orderId'); // #13
   const status = cleanStr(request.data?.status, 32, 'status'); // #14
   if (!VALID_STATUSES.includes(status)) throw new HttpsError('invalid-argument', 'Invalid status'); // #8

@@ -334,8 +334,15 @@ test('the GCash handoff rejects a stale or hand-edited pending order', () => {
   assert.match(page, /if \(!validPending\(pending\)\) \{[\s\S]*?save\(PENDING, null\);[\s\S]*?location\.replace\('\/kiosk\/checkout\/'\);/);
   assert.match(
     page,
-    /verifyCheckoutPayment',\s*\{\s*orderDocId:\s*p\.orderDocId,\s*orderId:\s*p\.orderId,\s*checkoutSessionId:\s*sessionId\s*\},\s*45\)/,
-    'anonymous payment verification must send the order proof returned by placeOrder within 45s',
+    /verifyCheckoutPayment',\s*\{[\s\S]*?orderDocId:\s*p\.orderDocId,\s*orderId:\s*p\.orderId,\s*\.\.\.\(proofToken\(p\) \? \{ statusToken: proofToken\(p\) \} : \{\}\),\s*checkoutSessionId:\s*sessionId,\s*\},\s*45\)/,
+    'anonymous payment verification must send the order proof returned by placeOrder (status token when present, P2-3) within 45s',
+  );
+  // Pre-upgrade handoffs carry the token only in the receipt (top-level
+  // field is new) — the page must fall back to it (review D1).
+  assert.match(
+    page,
+    /p\.statusToken \?\? p\.receipt\.statusToken/,
+    'pre-upgrade pending handoffs must fall back to the receipt status token',
   );
   assert.match(
     page,

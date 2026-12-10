@@ -1,5 +1,6 @@
 import { HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getAuth } from 'firebase-admin/auth';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import { promisify } from 'util';
@@ -44,6 +45,57 @@ export function requireStaff(request: CallableRequest): string {
   if (!uid) throw new HttpsError('unauthenticated', 'Sign in required');
   if (role !== 'staff' && role !== 'admin') {
     throw new HttpsError('permission-denied', 'Staff access required');
+  }
+  return uid;
+}
+
+/** True when an Admin SDK auth error means this session must stop working now. */
+export function isTokenRevokedError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'auth/id-token-revoked' || code === 'auth/user-not-found';
+}
+
+/** Extracts the raw callable bearer token from `Authorization: Bearer …`, '' when absent. */
+export function extractBearerToken(
+  rawRequest?: { headers?: Record<string, unknown> },
+): string {
+  const header = rawRequest?.headers?.authorization;
+  const value = Array.isArray(header) ? header[0] : header;
+  if (typeof value !== 'string') return '';
+  const match = /^Bearer\s+(.+)$/i.exec(value.trim());
+  return match ? match[1].trim() : '';
+}
+
+/**
+ * `requireStaff` plus live-session revocation (P1-3/A5): after the claim
+ * check, re-verifies the raw ID token with the revocation check enabled,
+ * so `revokeRefreshTokens` (functions/scripts/revoke-staff-session.js)
+ * kills an already-minted token immediately instead of at ~1h expiry when
+ * a staffer is demoted/deleted mid-shift on a shared tablet.
+ *
+ * Fallbacks, deliberately narrow:
+ * - No bearer token on the request (unit-test `.run()` seams, where the
+ *   framework's claim verification is simulated): claims already passed,
+ *   proceed. Production callable traffic always carries the header.
+ * - A non-revocation verify error (Auth blip): warn and proceed on the
+ *   already-verified claims rather than locking the whole shop out of
+ *   staff callables during an Auth outage. Revocation errors
+ *   (`auth/id-token-revoked`, deleted user) always reject.
+ *
+ * The `firestore.rules` half (the `kds_orders` live listener) needs a
+ * coordinated rules deploy — see docs/DEPLOYMENT_STATE.md §8 A5.
+ */
+export async function requireStaffAsync(request: CallableRequest): Promise<string> {
+  const uid = requireStaff(request);
+  const rawToken = extractBearerToken(request.rawRequest);
+  if (!rawToken) return uid;
+  try {
+    await getAuth().verifyIdToken(rawToken, true);
+  } catch (err) {
+    if (isTokenRevokedError(err)) {
+      throw new HttpsError('permission-denied', 'Session revoked. Sign in again.');
+    }
+    logger.warn('Staff token revocation check inconclusive; proceeding on verified claims', err);
   }
   return uid;
 }

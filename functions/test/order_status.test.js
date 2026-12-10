@@ -5,6 +5,7 @@ const {
   verifyStatusToken,
   serializeOrderStatus,
   probeRateKey,
+  orderStatusRateKey,
   STATUS_PROBE_RATE_MAX,
 } = require('../lib/orders/order_status');
 const { buildKdsMirrorWrite } = require('../lib/orders/kds');
@@ -77,6 +78,16 @@ test('pre-auth probe limiter keys into its own bucket above the success limit (A
   assert.equal(probeRateKey('203.0.113.7'), 'order_status_probe:203.0.113.7');
   assert.equal(probeRateKey(''), 'order_status_probe:unknown');
   assert.ok(STATUS_PROBE_RATE_MAX >= 600, 'probe ceiling bounds forged reads without throttling polls');
+});
+
+test('post-token limiter is keyed per order, not per IP (shared-NAT receipt polling)', () => {
+  // One carrier-NAT/school IP behind 60+ shoppers must not exhaust the
+  // 240/min bucket for everyone: valid polls charge against their own order.
+  const a = orderStatusRateKey('docA');
+  const b = orderStatusRateKey('docB');
+  assert.notStrictEqual(a, b);
+  assert.match(a, /^order_status:doc:/);
+  assert.ok(!a.includes('delete-me'), 'docId is used verbatim');
 });
 
 test('buildKdsMirrorWrite never copies statusToken into the staff kds_orders mirror', () => {

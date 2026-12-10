@@ -307,6 +307,10 @@ export async function submitCheckoutOrder(
       customerName: receiptCustomerName,
       customerPhone: receiptCustomerPhone,
       receipt,
+      // The server's checkout callables require this token (P2-3) — the
+      // receipt object above carries it too, but keep the handoff explicit
+      // so the GCash page never has to dig into the receipt shape.
+      ...(statusToken ? { statusToken } : {}),
     };
     return { kind: 'needs-payment', docId, orderNumber, cartKey: input.cartKey, pending };
   }

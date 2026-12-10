@@ -152,6 +152,31 @@ export const paymongoWebhook = onRequest(
           res.status(500).send('Retry');
           return;
         }
+        if (fetched.status === 'auth_error') {
+          // Rotated/revoked PAYMONGO_SECRET_KEY (401/403): permanent config
+          // rot, not a transient blip (P2-4). Retrying forever leaves
+          // verified money with no reconciliation record, so persist an
+          // exception row (session known, amount unknown) and ack — the
+          // staff Payments screen is the ops queue for it.
+          logger.error(`PayMongo auth rejected (401/403) fetching paid session ${sessionId}; PAYMONGO_SECRET_KEY may be rotated/revoked`);
+          let persistFailed = false;
+          try {
+            await recordPaymentException(getFirestore(), {
+              sessionId,
+              reason: 'PayMongo secret rejected (401/403) on paid webhook fetch; amount unknown, needs staff review',
+              source: 'webhook',
+            });
+          } catch (err) {
+            persistFailed = true;
+            logger.error(`Failed to persist auth-error payment exception for session ${sessionId}`, err);
+          }
+          if (persistFailed) {
+            res.status(500).send('Retry');
+            return;
+          }
+          res.status(200).send('OK');
+          return;
+        }
         if (fetched.status !== 'ok') {
           logger.error(`Transient failure fetching PayMongo session ${sessionId}`);
           res.status(500).send('Retry');
@@ -229,6 +254,15 @@ export const paymongoWebhook = onRequest(
           // until the 24h expiry sweep.
           logger.warn(`PayMongo session ${sessionId} not found on payment.failed webhook — asking for redelivery`);
           res.status(500).send('Retry');
+          return;
+        }
+        if (fetched.status === 'auth_error') {
+          // Permanent config rot (P2-4): log loudly and ack — there is no
+          // verified money at stake on a failed-payment event, and the
+          // unpaid order still expires on its own. (The paid path above
+          // records a paymentExceptions row instead.)
+          logger.error(`PayMongo auth rejected (401/403) fetching failed session ${sessionId}; PAYMONGO_SECRET_KEY may be rotated/revoked`);
+          res.status(200).send('OK');
           return;
         }
         if (fetched.status !== 'ok') {

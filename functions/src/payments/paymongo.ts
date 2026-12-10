@@ -5,6 +5,7 @@ import { paymongoSecret } from '../secrets';
 import { ALNUM_DOC_ID } from '../util/security';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from '../orders/kds';
 import { matchesIdempotentOrderDocId } from '../orders/idempotency';
+import { verifyStatusToken } from '../orders/order_status';
 import { invalidateMissingStatusCount } from './payment_exceptions';
 
 export interface VerifiedCheckoutSession {
@@ -44,16 +45,32 @@ export function hasMatchingCheckoutSession(
   return Array.isArray(list) && list.some((id) => typeof id === 'string' && id.trim() === sessionId);
 }
 
-/** Requires an order proof the holder obtained from `placeOrder` or a staff session. */
+/**
+ * Requires an order proof the holder obtained from `placeOrder` or a staff
+ * session. Anonymous proof, strongest first (P2-3):
+ *  1. the 192-bit `statusToken` minted at placement and carried only on the
+ *     customer's receipt — constant-time compared (same discipline as
+ *     `getOrderStatus`);
+ *  2. the idempotency-key proof (only the placing client generates it);
+ *  3. the printed display number — accepted only for legacy orders that
+ *     predate stored `statusToken`s, which could never present (1).
+ * Accepting the display number for token-bearing orders let anyone holding
+ * both the doc id (less secret than it looks: localStorage, PayMongo
+ * metadata) and the number printed on receipts/KDS/Telegram mint checkout
+ * sessions for someone else's unpaid order.
+ */
 export function requireOrderAccess(
   role: unknown,
   hasAuth: boolean,
   orderDocId: string,
   orderData: Record<string, any>,
-  proof: { orderId?: unknown; idempotencyKey?: unknown },
+  proof: { orderId?: unknown; idempotencyKey?: unknown; statusToken?: unknown },
 ): void {
   if (hasAuth && (role === 'staff' || role === 'admin')) return;
-  if (typeof proof.orderId === 'string' && proof.orderId.length > 0 && proof.orderId === orderData.orderId) {
+  const storedToken = typeof orderData.statusToken === 'string' ? orderData.statusToken : '';
+  if (storedToken.length > 0) {
+    if (verifyStatusToken(storedToken, proof.statusToken)) return;
+  } else if (typeof proof.orderId === 'string' && proof.orderId.length > 0 && proof.orderId === orderData.orderId) {
     return;
   }
   if (matchesIdempotentOrderDocId(orderDocId, proof.idempotencyKey)) {
@@ -151,11 +168,15 @@ export async function markOrderPaymentFailed(
 export type CheckoutSessionFetchResult =
   | { status: 'ok'; session: VerifiedCheckoutSession }
   | { status: 'not_found' }
+  | { status: 'auth_error' }
   | { status: 'transient_error' };
 
 /**
  * Fetches the authoritative checkout session from PayMongo, distinguishing
  * permanent 400/404 responses from transient 429/5xx/network errors.
+ * 401/403 (rotated/revoked PAYMONGO_SECRET_KEY) is permanent config rot,
+ * surfaced as `auth_error` so the webhook can record a reconciliation
+ * entry and ack instead of bouncing 500 forever (P2-4).
  */
 export async function fetchCheckoutSessionDetailed(
   sessionId: string,
@@ -169,6 +190,7 @@ export async function fetchCheckoutSessionDetailed(
     if (!res.ok) {
       logger.warn(`PayMongo checkout session fetch failed (HTTP ${res.status})`, { sessionId, status: res.status });
       if (res.status === 400 || res.status === 404) return { status: 'not_found' };
+      if (res.status === 401 || res.status === 403) return { status: 'auth_error' };
       return { status: 'transient_error' };
     }
     const json: any = await res.json();
@@ -195,6 +217,7 @@ export async function fetchCheckoutSessionDetailed(
  */
 export function isCheckoutSessionReusable(result: CheckoutSessionFetchResult): boolean {
   if (result.status === 'not_found') return false;
+  if (result.status === 'auth_error') return false;
   if (result.status === 'transient_error') return true;
   const sessionStatus = String(result.session.attributes?.status || '').toLowerCase();
   if (sessionStatus === 'expired') return false;

@@ -167,9 +167,11 @@ function ttlCollectionsFromSources(sources) {
 
 function fakeOrdersDb(pageSize) {
   let gets = 0;
-  const rows = Array.from({ length: pageSize }, (_, i) => ({ id: `o${i}`, data: () => ({}) }));
+  // Rows carry the target day so the derived-day filter keeps them (P2-1).
+  const rows = Array.from({ length: pageSize }, (_, i) => ({ id: `o${i}`, data: () => ({ dateLabel: '2026-11-23' }) }));
   const query = {
     where: () => query,
+    orderBy: () => query,
     limit: () => query,
     startAfter: () => query,
     get: async () => {
@@ -179,6 +181,17 @@ function fakeOrdersDb(pageSize) {
   };
   return { db: { collection: () => query }, gets: () => gets };
 }
+
+test('triggerManualReport accepts an optional dateLabel for missed-day resend (P2-5)', async () => {
+  const { triggerManualReport } = require('../lib/reporting/manual_report');
+  const manualSrc = fs.readFileSync(path.resolve(__dirname, '../src/reporting/manual_report.ts'), 'utf8');
+  // Callable plumbing: a validated YYYY-MM-DD dateLabel passes through to
+  // runManualSalesReport; absence keeps today's default. (The send itself
+  // is covered by the manual-report claim tests above.)
+  assert.match(manualSrc, /request\.data\?\.dateLabel/);
+  assert.match(manualSrc, /runManualSalesReport\(dateLabel\)/);
+  assert.equal(typeof triggerManualReport, 'function');
+});
 
 test('scheduled daily reports use the scheduled PHT day rather than the late retry day', () => {
   const scheduleTime = '2026-11-23T14:00:00.000Z'; // 22:00 PHT on Nov 23
@@ -263,6 +276,25 @@ test('scanOrdersForDate returns one short page and stops', async () => {
   const docs = await scanOrdersForDate(db, '2026-11-23');
   assert.strictEqual(docs.length, 3);
   assert.strictEqual(gets(), 1);
+});
+
+test('scanOrdersForDate includes orders whose day must be derived from timestamp', async () => {
+  // Pre-backfill fallback (P2-1): a legacy order with no dateLabel derives
+  // its PHT day from `timestamp` (contributionOf), so the scan must not
+  // restrict itself to dateLabel == target or analytics/the daily report
+  // silently understate the day while lifetime includes the order.
+  const legacy = { id: 'legacy1', data: () => ({ totalAmount: 100, status: 'Completed', timestamp: '2026-11-23T10:00:00.000Z' }) };
+  const otherDay = { id: 'other1', data: () => ({ totalAmount: 50, status: 'Completed', dateLabel: '2026-11-22' }) };
+  const query = {
+    where: () => query,
+    orderBy: () => query,
+    limit: () => query,
+    startAfter: () => query,
+    get: async () => ({ size: 2, docs: [legacy, otherDay], empty: false }),
+  };
+  const db = { collection: () => query };
+  const docs = await scanOrdersForDate(db, '2026-11-23');
+  assert.deepStrictEqual(docs.map((d) => d.id), ['legacy1']);
 });
 
 test('shouldNotifyPaymentConfirmed fires once on GCash transition to PAID (including Cancelled)', () => {
