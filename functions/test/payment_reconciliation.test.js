@@ -967,7 +967,7 @@ test('clampOrdersLimit bounds caller limits to [1, 200] with default 200', () =>
 });
 
 test('hasPaidPaymentForAmount rejects partial or missing payment amounts', () => {
-  const paid500 = [{ id: 'pay_1', attributes: { status: 'paid', amount: 50000 } }];
+  const paid500 = [{ id: 'pay_1', attributes: { status: 'paid', amount: 50000, currency: 'PHP' } }];
   assert.strictEqual(paidPaymentAmountCentavos(paid500), 50000);
   assert.strictEqual(hasPaidPaymentForAmount(paid500, 500), true);
   assert.strictEqual(hasPaidPaymentForAmount(paid500, 501), false);
@@ -2643,7 +2643,7 @@ test('recordPaymentException and resolveException invalidate the memoized missin
   assert.ok(scans > scansAfterRecord, 'resolveException invalidated the memo');
 });
 
-test('paidPaymentAmountCentavos accepts PHP or omitted currency and rejects non-PHP currencies', () => {
+test('paidPaymentAmountCentavos requires PHP currency and rejects empty/missing/non-PHP currencies', () => {
   assert.strictEqual(
     paidPaymentAmountCentavos([{ id: 'p1', attributes: { status: 'paid', amount: 15000, currency: 'PHP' } }]),
     15000,
@@ -2652,17 +2652,18 @@ test('paidPaymentAmountCentavos accepts PHP or omitted currency and rejects non-
     paidPaymentAmountCentavos([{ id: 'p2', attributes: { status: 'paid', amount: 15000, currency: ' php ' } }]),
     15000,
   );
+  // L3: an absent/blank currency is a malformed payload, not a PHP payment.
   assert.strictEqual(
     paidPaymentAmountCentavos([{ id: 'p3', attributes: { status: 'paid', amount: 15000 } }]),
-    15000,
+    null,
   );
   assert.strictEqual(
     paidPaymentAmountCentavos([{ id: 'p3b', attributes: { status: 'paid', amount: 15000, currency: '' } }]),
-    15000,
+    null,
   );
   assert.strictEqual(
     paidPaymentAmountCentavos([{ id: 'p3c', attributes: { status: 'paid', amount: 15000, currency: '   ' } }]),
-    15000,
+    null,
   );
   assert.strictEqual(
     paidPaymentAmountCentavos([{ id: 'p4', attributes: { status: 'paid', amount: 15000, currency: 'USD' } }]),
@@ -2671,6 +2672,30 @@ test('paidPaymentAmountCentavos accepts PHP or omitted currency and rejects non-
   assert.strictEqual(
     hasPaidPaymentForAmount([{ id: 'p5', attributes: { status: 'paid', amount: 15000, currency: 'USD' } }], 150),
     false,
+  );
+  assert.strictEqual(
+    hasPaidPaymentForAmount([{ id: 'p6', attributes: { status: 'paid', amount: 15000 } }], 150),
+    false,
+  );
+});
+
+test('paidPaymentRejectionDetail distinguishes currency rejection (amount kept) from amount-less payments', () => {
+  const { paidPaymentRejectionDetail } = require('../lib/payments/paymongo');
+  assert.deepStrictEqual(
+    paidPaymentRejectionDetail([{ id: 'p1', attributes: { status: 'paid', amount: 15000 } }]),
+    { kind: 'currency', currency: '(missing)', amountCentavos: 15000 },
+  );
+  assert.deepStrictEqual(
+    paidPaymentRejectionDetail([{ id: 'p2', attributes: { status: 'paid', amount: 15000, currency: 'USD' } }]),
+    { kind: 'currency', currency: 'USD', amountCentavos: 15000 },
+  );
+  assert.deepStrictEqual(
+    paidPaymentRejectionDetail([{ id: 'p3', attributes: { status: 'paid', currency: 'PHP' } }]),
+    { kind: 'no-amount' },
+  );
+  assert.deepStrictEqual(
+    paidPaymentRejectionDetail([{ id: 'p4', attributes: { status: 'paid', amount: 15000, currency: 'PHP' } }]),
+    { kind: 'no-amount' },
   );
 });
 
@@ -3006,6 +3031,26 @@ test('settleVerifiedPaidSession flags exceptionPersistFailed when the durable wr
   );
   assert.strictEqual(invalid.status, 'invalid_amount');
   assert.strictEqual(invalid.exceptionPersistFailed, true);
+
+  // D3: a currency-rejected payment keeps its paid amount and names the
+  // currency failure in the recorded exception (not "no integer paid amount").
+  let captured = null;
+  const currencyRejected = await settleVerifiedPaidSession(
+    {
+      orderRef, orderDocId: 'ord_settle_4', sessionId: 'cs_3',
+      payments: [{ id: 'pay_2', attributes: { status: 'paid', amount: 15000 } }],
+      referenceNumber: 'LU-4', source: 'webhook',
+    },
+    {
+      db: {},
+      markPaid: async () => ({ transitioned: true, alreadyPaid: false }),
+      recordException: async (_database, entry) => { captured = entry; },
+    },
+  );
+  assert.strictEqual(currencyRejected.status, 'invalid_amount');
+  assert.strictEqual(currencyRejected.paidCentavos, null);
+  assert.strictEqual(captured.paidCentavos, 15000, 'raw paid amount stays visible to staff');
+  assert.match(captured.reason, /15000 centavos in \(missing\) \(not PHP\)/);
 });
 
 test('markOrderPaidOnce settles a session rotated out of the retention list only when bindings are verified', async () => {

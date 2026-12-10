@@ -10,6 +10,7 @@ import {
   resolveOrderDocId,
   hasPaidPayment,
   paidPaymentAmountCentavos,
+  paidPaymentRejectionDetail,
   hasFailedPayment,
   firstPaymentId,
   markOrderPaymentFailed,
@@ -86,7 +87,14 @@ export function checkPaidSession(attrs: any, payments: any[] | null): PaidSessio
   if (!docId) return { ok: false, reason: 'has no order reference; nothing was marked PAID' };
   const paidCentavos = paidPaymentAmountCentavos(payments);
   if (paidCentavos === null) {
-    return { ok: false, reason: `for order ${docId} reported no integer paid amount; it stays unpaid for review` };
+    // D3: a currency-rejected payment (integer amount present, currency
+    // missing/non-PHP) must not read as "no integer paid amount" — name the
+    // currency failure so the recorded reason keeps the paid amount visible.
+    const detail = paidPaymentRejectionDetail(payments);
+    const reason = detail.kind === 'currency'
+      ? `for order ${docId} reported paid amount ${detail.amountCentavos ?? 'unknown'} centavos in ${detail.currency} (not PHP); it stays unpaid for review`
+      : `for order ${docId} reported no integer paid amount; it stays unpaid for review`;
+    return { ok: false, reason };
   }
   return { ok: true, docId, paidCentavos };
 }
@@ -197,11 +205,15 @@ export const paymongoWebhook = onRequest(
           logger.error(`Paid PayMongo session ${sessionId} (ref ${refNumber || 'none'}) ${paid.reason}`);
           let persistFailed = false;
           try {
+            // D3: keep the raw integer amount of a currency-rejected payment
+            // visible to staff (only the settled PHP value stays null on the
+            // "no order reference" / amount-less paths).
+            const rejectDetail = paidPaymentRejectionDetail(session.payments);
             await recordPaymentException(getFirestore(), {
               sessionId,
               paymentId: firstPaymentId(session.payments),
               referenceNumber: refNumber,
-              paidCentavos: paidPaymentAmountCentavos(session.payments),
+              paidCentavos: rejectDetail.kind === 'currency' ? rejectDetail.amountCentavos : paidPaymentAmountCentavos(session.payments),
               reason: paid.reason,
               source: 'webhook',
             });

@@ -134,6 +134,9 @@ export async function applyOrderFees(
     if (String(current.status ?? '') === 'Cancelled') {
       throw new HttpsError('failed-precondition', 'Cannot change the fees of a cancelled order');
     }
+    if (String(current.status ?? '') === 'Completed') {
+      throw new HttpsError('failed-precondition', 'Cannot change the fees of a completed order');
+    }
     if (
       String(current.paymentMethod ?? '').toLowerCase() === 'gcash' &&
       String(current.paymentStatus ?? '') !== 'PAID'

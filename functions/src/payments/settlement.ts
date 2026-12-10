@@ -8,6 +8,7 @@ import {
   hasPaidPaymentForAmount,
   markOrderPaidOnce,
   paidPaymentAmountCentavos,
+  paidPaymentRejectionDetail,
   recordPaymentException,
   type PaymentExceptionRecord,
 } from './paymongo';
@@ -82,13 +83,19 @@ export async function settleVerifiedPaidSession(
   };
 
   if (paidCentavos === null) {
-    const reason = `for order ${orderDocId} reported no integer paid amount; it stays unpaid for review`;
+    // D3: a currency-rejected payment (integer amount present, currency
+    // missing/non-PHP) must not read as "no integer paid amount" — name the
+    // currency failure and keep the paid amount visible to staff.
+    const detail = paidPaymentRejectionDetail(payments);
+    const reason = detail.kind === 'currency'
+      ? `for order ${orderDocId} reported paid amount ${detail.amountCentavos ?? 'unknown'} centavos in ${detail.currency} (not PHP); it stays unpaid for review`
+      : `for order ${orderDocId} reported no integer paid amount; it stays unpaid for review`;
     const exceptionPersistFailed = await recordOrFlag({
       sessionId,
       paymentId,
       orderDocId,
       referenceNumber,
-      paidCentavos: null,
+      paidCentavos: detail.kind === 'currency' ? detail.amountCentavos : null,
       reason,
       source,
     });

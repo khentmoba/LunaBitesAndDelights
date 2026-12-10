@@ -245,14 +245,42 @@ export function firstPaymentId(payments: any[] | null): string {
   return String(paid?.id || payments?.[0]?.id || '');
 }
 
-/** Returns the integer PHP amount in centavos of the paid PayMongo payment, or null if absent/invalid. */
+/**
+ * Returns the integer PHP amount in centavos of the paid PayMongo payment, or
+ * null if absent/invalid. Currency must be present and PHP: an empty/missing
+ * currency is a malformed payment payload, not a PHP payment, so settlement
+ * refuses it (fail-safe toward the exception queue).
+ */
 export function paidPaymentAmountCentavos(payments: any[] | null): number | null {
   const paid = payments?.find((p: any) => p?.attributes?.status === 'paid');
   const currency = paid?.attributes?.currency;
   const normalizedCurrency = String(currency ?? '').trim().toUpperCase();
-  if (normalizedCurrency && normalizedCurrency !== 'PHP') return null;
+  if (normalizedCurrency !== 'PHP') return null;
   const amt = paid?.attributes?.amount;
   return typeof amt === 'number' && Number.isInteger(amt) && amt > 0 ? amt : null;
+}
+
+/**
+ * Diagnostic for the `paidPaymentAmountCentavos(...) === null` branch: tells a
+ * currency-rejected payment (integer amount present, currency missing/non-PHP)
+ * apart from a truly amount-less one, so the recorded exception reason can
+ * name the actual failure and still surface the paid amount to staff.
+ */
+export function paidPaymentRejectionDetail(
+  payments: any[] | null,
+): { kind: 'currency'; currency: string; amountCentavos: number | null } | { kind: 'no-amount' } {
+  const paid = payments?.find((p: any) => p?.attributes?.status === 'paid');
+  if (!paid) return { kind: 'no-amount' };
+  const currency = String(paid?.attributes?.currency ?? '').trim().toUpperCase();
+  if (currency !== 'PHP') {
+    const amt = paid?.attributes?.amount;
+    return {
+      kind: 'currency',
+      currency: currency || '(missing)',
+      amountCentavos: typeof amt === 'number' && Number.isInteger(amt) && amt > 0 ? amt : null,
+    };
+  }
+  return { kind: 'no-amount' };
 }
 
 /** Returns true only when a paid payment matches the expected PHP order total in centavos. */

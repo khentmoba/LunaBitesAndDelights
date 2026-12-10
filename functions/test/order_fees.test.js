@@ -143,13 +143,22 @@ describe('applyOrderFees', () => {
     assert.equal(outcome.totals.totalAmount, 185);
   });
 
-  test('refuses a cancelled order and a missing one', async () => {
+  test('refuses a cancelled order, a completed order, and a missing one', async () => {
     const cancelled = fakeDb({ status: 'Cancelled', items, totalAmount: 185 });
     await assert.rejects(
       applyOrderFees(cancelled, orderRef, [{ label: 'Lunch box', amount: 20 }], 'staff_1'),
       (err) => err.code === 'failed-precondition',
     );
     assert.deepEqual(cancelled.writes, []);
+
+    // M5: a fee edit on a Completed order restates that day's closed totals via
+    // onOrderWritten dayDeltas, so the callable must refuse it like Cancelled.
+    const completed = fakeDb({ status: 'Completed', items, totalAmount: 185 });
+    await assert.rejects(
+      applyOrderFees(completed, orderRef, [{ label: 'Lunch box', amount: 20 }], 'staff_1'),
+      (err) => err.code === 'failed-precondition' && /completed/i.test(err.message),
+    );
+    assert.deepEqual(completed.writes, []);
 
     const missing = fakeDb(undefined);
     await assert.rejects(
