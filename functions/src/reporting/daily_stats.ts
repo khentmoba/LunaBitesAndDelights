@@ -5,6 +5,13 @@ import { itemKey, isCountableOrder, finiteNumber, phtDateLabel, ChannelBucket } 
 export const STATS_META_DOC = 'stats_meta/dailyStats';
 export const BACKFILL_CACHE_TTL_MS = 5 * 60 * 1000;
 export const FALLBACK_PAGE_SIZE = 1000;
+/**
+ * Pages one pre-backfill fallback scan may read. 20 was the original ceiling
+ * (20,000 orders); the lifetime report keeps its own 20-page bound because a
+ * single staff click must stay inside the 120s callable timeout. Daily scans
+ * run on the same bounded per-call budget and fail loud past it rather than
+ * silently understating a day.
+ */
 export const MAX_FALLBACK_PAGES = 20;
 
 // Keyed by Firestore handle: a flag learned from one database must not be

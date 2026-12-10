@@ -18,24 +18,31 @@ export interface DailySales {
   openPaymentExceptionsCapped?: boolean;
 }
 
-export async function aggregateDailySales(dateLabel: string): Promise<DailySales | null> {
-  const db = getFirestore();
-
-  // R2 observability: read the OPEN payment-exception backlog alongside the
-  // sales numbers so the daily report surfaces verified-but-unattached money.
-  // Best-effort: a failed count logs and leaves the field undefined (line
-  // omitted) rather than failing the whole report (D5).
-  let openPaymentExceptions: number | undefined;
-  let openPaymentExceptionsCapped = false;
+/**
+ * The OPEN payment-exception backlog for one report body, counted only once a
+ * body will actually be produced. Best-effort (R2/D5): a failed count logs
+ * and yields `undefined` so the backlog line is omitted rather than failing
+ * the whole report. Zero-order days return `null` from
+ * {@link aggregateDailySales} before this runs, so quiet days pay no count
+ * at all (A2); the scheduled daily report counts once itself on that path.
+ */
+export async function readOpenPaymentBacklog(
+  db: Parameters<typeof countOpenPaymentExceptions>[0],
+): Promise<{ openPaymentExceptions?: number; openPaymentExceptionsCapped: boolean }> {
   try {
     const backlog = await countOpenPaymentExceptions(db);
-    openPaymentExceptions = backlog.count;
-    openPaymentExceptionsCapped = backlog.capped;
+    return {
+      openPaymentExceptions: backlog.count,
+      openPaymentExceptionsCapped: backlog.capped,
+    };
   } catch (err) {
     logger.warn('Failed to count OPEN payment exceptions for the sales report; omitting the backlog line', err);
-    openPaymentExceptions = undefined;
-    openPaymentExceptionsCapped = false;
+    return { openPaymentExceptionsCapped: false };
   }
+}
+
+export async function aggregateDailySales(dateLabel: string): Promise<DailySales | null> {
+  const db = getFirestore();
 
   const [backfilled, daySnap] = await Promise.all([
     isDailyStatsBackfilled(db),
@@ -49,6 +56,7 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
       .filter((it) => it.qty > 0)
       .map((it) => ({ name: itemKey(it.name || 'Unknown', it.variant), qty: it.qty }))
       .sort((a, b) => b.qty - a.qty);
+    const backlog = await readOpenPaymentBacklog(db);
     return {
       date: dateLabel,
       totalSales: day.revenue,
@@ -56,8 +64,8 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
       staffSales: day.entryType.staff.revenue,
       totalOrders: day.orders,
       topItems,
-      ...(openPaymentExceptions !== undefined ? { openPaymentExceptions } : {}),
-      ...(openPaymentExceptionsCapped ? { openPaymentExceptionsCapped: true } : {}),
+      ...(backlog.openPaymentExceptions !== undefined ? { openPaymentExceptions: backlog.openPaymentExceptions } : {}),
+      ...(backlog.openPaymentExceptionsCapped ? { openPaymentExceptionsCapped: true } : {}),
     };
   }
 
@@ -92,6 +100,7 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
 
   if (totalOrders === 0) return null;
 
+  const backlog = await readOpenPaymentBacklog(db);
   const result: DailySales = {
     date: dateLabel,
     totalSales,
@@ -102,8 +111,8 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
       .map(([name, qty]) => ({ name, qty }))
       .sort((a, b) => b.qty - a.qty)
   };
-  if (openPaymentExceptions !== undefined) result.openPaymentExceptions = openPaymentExceptions;
-  if (openPaymentExceptionsCapped) result.openPaymentExceptionsCapped = true;
+  if (backlog.openPaymentExceptions !== undefined) result.openPaymentExceptions = backlog.openPaymentExceptions;
+  if (backlog.openPaymentExceptionsCapped) result.openPaymentExceptionsCapped = true;
   return result;
 }
 

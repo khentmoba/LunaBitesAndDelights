@@ -2,6 +2,13 @@
 // good copy of each staff page for when the kitchen tablet drops off Wi-Fi.
 // HTML navigations always come from the network first so deploys show up on
 // the next load; immutable hashed bundles and fonts are served cache-first.
+//
+// CACHE DISCIPLINE (A9): bump CACHE in the same PR that changes anything
+// under /kiosk/fonts/, /kiosk/images/, or /img/. Those paths are unhashed
+// (fonts are stale-while-revalidate), so a changed font or menu image
+// without a bump serves the old bytes on returning devices until background
+// revalidation lands. Reviewers: flag a fonts/images/img change with no
+// CACHE bump.
 const CACHE = 'luna-staff-v4';
 const MAX_ASTRO_ENTRIES = 40;
 const MAX_NAVIGATION_ENTRIES = 8;

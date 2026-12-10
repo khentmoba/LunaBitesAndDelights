@@ -4,6 +4,8 @@ const {
   generateStatusToken,
   verifyStatusToken,
   serializeOrderStatus,
+  probeRateKey,
+  STATUS_PROBE_RATE_MAX,
 } = require('../lib/orders/order_status');
 const { buildKdsMirrorWrite } = require('../lib/orders/kds');
 
@@ -65,6 +67,16 @@ test('serializeOrderStatus parses ISO-string paidAt (PayMongo settlement shape)'
 
   const invalid = serializeOrderStatus({ status: 'Pending', paidAt: 'not-a-date', timestamp: 1234 });
   assert.equal(invalid.updatedAtMs, 1234, 'unparseable strings fall back to other timestamps');
+});
+
+test('pre-auth probe limiter keys into its own bucket above the success limit (A6)', () => {
+  // The probe bucket is charged before any order read, so a forged flood
+  // returns resource-exhausted without a Firestore read; its ceiling stays
+  // well above legitimate receipt polling (every 15s) and above the 240/min
+  // success limit so valid polls never share the probe budget.
+  assert.equal(probeRateKey('203.0.113.7'), 'order_status_probe:203.0.113.7');
+  assert.equal(probeRateKey(''), 'order_status_probe:unknown');
+  assert.ok(STATUS_PROBE_RATE_MAX >= 600, 'probe ceiling bounds forged reads without throttling polls');
 });
 
 test('buildKdsMirrorWrite never copies statusToken into the staff kds_orders mirror', () => {

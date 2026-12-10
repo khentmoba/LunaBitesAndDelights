@@ -7,6 +7,14 @@ const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const STATUS_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const STATUS_RATE_WINDOW_MS = 60 * 1000;
 const STATUS_RATE_MAX = 240;
+/** Pre-auth ceiling: charges one slot per shape-valid probe before any order read. */
+export const STATUS_PROBE_RATE_MAX = 600;
+export const STATUS_PROBE_KEY_PREFIX = 'order_status_probe:';
+
+/** Rate-limit bucket key for one pre-auth probe from `ip` (pure, testable). */
+export function probeRateKey(ip: string): string {
+  return `${STATUS_PROBE_KEY_PREFIX}${ip || 'unknown'}`;
+}
 
 const ALLOWED_STATUSES = new Set(['Pending', 'Preparing', 'Ready', 'Completed', 'Cancelled']);
 
@@ -85,10 +93,20 @@ export const getOrderStatus = onCall(async (request) => {
     throw new HttpsError('invalid-argument', 'Valid order reference and status token are required');
   }
 
-  // Verify the 192-bit status token before charging the rate limiter: an
-  // invalid-token flood must not burn writes or share the per-IP bucket with
-  // legitimate receipt polls (every 15s). The token check is constant-time
-  // and this order read is the only cost an unauthenticated probe can force.
+  // Charge a high-ceiling pre-auth limiter before any order read, so an
+  // invalid-token flood (guessed docIds, no token needed) returns
+  // resource-exhausted without forcing Firestore reads at Cloud Functions
+  // speed. Every shape-valid request charges this unconditional 600/min
+  // per-IP ceiling, valid tokens included; it sits far above legitimate
+  // receipt polling (every 15s per customer) yet bounds forged-probe reads.
+  // The post-token limiter below (240/min) is the additional cap on
+  // token-valid polls only (A6, review R1 D4).
+  const probeIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+  await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
+
+  // Verify the 192-bit status token before charging the success limiter: an
+  // invalid-token flood must not burn writes or share the post-token bucket
+  // with legitimate receipt polls (every 15s). The token check is constant-time.
   const snap = await getFirestore().collection('orders').doc(docId).get();
   if (!snap.exists) {
     throw new HttpsError('not-found', 'Order status not available');

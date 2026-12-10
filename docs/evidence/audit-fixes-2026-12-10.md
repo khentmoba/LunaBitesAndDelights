@@ -1,50 +1,48 @@
-# Audit fixes — 2026-12-10
+# Audit fixes validation (2026-12-10)
 
-Eight findings from a read-only audit (same-model, max-thinking subagent), fixed and verified end-to-end. No critical pricing/auth bypass found; these are narrow edges.
+End-to-end validation evidence for the backend/API changes in this PR.
+Each item was exercised against ephemeral Firebase emulators (no production
+data) unless noted as unit-tested.
 
-## F1 (bug, high) — Split-mode Telegram delivery lost itemized text
+## Commands run
 
-`sendDeliveryNotification` in `functions/src/orders/send_notification.ts`: when the photo leg succeeded but the text leg failed, photo-only chats were merged into `deliveredChatIds`, so the retry (`photoAlreadySent` branch) skipped them and the itemized text never arrived. Split mode (`message.length > 1024`) now: (a) persists `photoSent` in the partial-photo-error path too, and (b) rethrows text-leg errors untouched so photo-only chats stay undelivered-but-photo-persisted and the retry sends them text only.
+| Command | Result |
+| --- | --- |
+| `npm run ci -- --job=site --fast` | PASS: 4 executed steps (Astro type check, lint, build, storefront tests). 5 skipped (fast mode / PR-context). |
+| `npm --prefix functions test` | PASS: 344/344 tests, 0 fail. Includes new `revoke_staff_session_script.test.js` (4 tests) and the `order_status` probe-limiter test. |
+| `npm --prefix functions run lint` | PASS: eslint clean. |
+| `npm run e2e:order` (ephemeral emulators, `PUBLIC_FIREBASE_EMULATORS=1` build) | PASS: script exited 0. Covers kiosk order placement to receipt against emulators. |
+| `npm run e2e:staff` (ephemeral emulators) | PASS: script exited 0. Covers staff login, KDS, dashboard/analytics, payments, logout. |
 
-Tests: `LU-SPLIT-2` (photo success + text failure → retry text arrives, photo not resent), `LU-SPLIT-3` (partial photo error persists `photoSent`, photo-only chat out of `deliveredChatIds`).
+## What each change was verified against
 
-## F2 (reliability, high; GCash dormant) — Webhook dropped paid events on 404 lookup
+- **B1 prerender receipt wipe (app):** speculation rules no longer list
+  `/kiosk/` on either storefront page, and the splash receipt clear is
+  guarded by `document.prerendering`. Verified by site CI (type check +
+  build + storefront tests) and `e2e:order` (receipt reached and rendered).
+  Chrome prerender execution itself was not manually reproduced; the guard
+  plus rule removal close both paths.
+- **A4 snapshot expiry (app):** `cachedStaff()` behavior tests cover fresh,
+  legacy (no `at`), and past-TTL snapshots; the offline-defer paint test
+  seeds the new envelope. `e2e:staff` confirms login/logout flows.
+- **A6 pre-auth limiter (functions):** `probeRateKey` unit test pins the
+  bucket key and 600/min ceiling. The callable now charges the probe bucket
+  before any order read; `e2e:order` confirms legitimate receipt polling
+  still succeeds against the emulator.
+- **A2 count-once (functions):** `aggregateDailySales` counts OPEN payment
+  exceptions only after a report body is confirmed; the scheduled daily
+  report counts once on the zero-order path. Covered by the functions
+  suite (daily report / payment reconciliation tests) and `e2e:staff`
+  (dashboard + payments flows).
+- **A5 revocation script (functions/scripts):** unit tests cover username→UID
+  mapping, non-staff refusal, dry-run no-op, and single revoke call with a
+  fake Auth object. No production revocation was run.
+- **A9 SW CACHE discipline, C a11y nits, A8 test batch (app):** site CI
+  green; `e2e:staff` renders the KDS board with the new labels/panels.
 
-`paymongoWebhook`: a verified `payment.paid` (and `payment.failed`) event whose session lookup returned 400/404 acked 200, permanently dropping verified money under PayMongo replication lag. Both branches now return 500 so PayMongo redelivers; settlement/`markOrderPaymentFailed` are idempotent. Tests mirror the paid twin for both event types (`csrf_lagging_failed` case included).
+## Owner-gated (not executed here)
 
-## F3 (reliability, medium; prod-gated deploy) — Prod-config asserts declared indexes/TTL
-
-`functions/scripts/check-prod-config.js` now loads `firestore.indexes.json` and flags missing/not-READY composite indexes and non-live TTL overrides in `evaluateProdConfigHealth` (fails closed if the declared file is unreadable). Live indexes have the API-appended `__name__` field stripped on both sides so signatures match. The actual `firebase deploy --only firestore:indexes` remains an owner-coordinated prod step (see `docs/DEPLOYMENT_STATE.md` §8); `--strict` now surfaces it.
-
-## F4 (perf, medium) — Slim menu 404 re-downloaded the full photo doc
-
-`fetchMenuConfig` negative-caches a missing doc (404) for 60s per endpoint, so an unseeded `config/menuPublic` no longer re-downloads + re-parses the ~900KB full doc on every cold load. `bypassCache` callers still re-probe immediately. Server-side seeding of `menuPublic` remains an owner prod step (§8 P3); the code now degrades gracefully until then.
-
-## F5 (reliability, medium) — Staff bind-retry ladder exhausted permanently
-
-`bindWithRetry` in `app/src/staff/session.ts`: on ladder exhaustion the attempt counter now resets, so a later mount retries the bind instead of reading an undefined delay forever. Test drives the real ladder with fake timers (attempts 1→4 exhausted → remount = 5).
-
-## F6 (bug, low) — Inactivity watcher died on `showModal()`
-
-`watchInactivity` now catches `InvalidStateError` (another modal open) and re-arms a 1s retry; the reset prompt appears once the other dialog closes. Test: blocked modal → no throw, dialog opens after unblock.
-
-## F7 (reliability, low) — Silent `.catch(() => {})` on best-effort refunds/deletes
-
-Warn-logged with context at `place_order.ts` (rate-slot refund), `feedback/notes.ts` (rate-slot refund), `expire_unpaid.ts` (sweep-cursor delete), `create_checkout.ts` (lease release), `daily_report.ts` (guard persist). Semantics unchanged (still best-effort).
-
-## F8 (bug, low) — Unescaped date values in lifetime range dialog
-
-`reports.ts`: `start`/`end`/`today` are now passed through `esc()` per `CODING_STANDARDS.md`.
-
-## Verification
-
-- `npm run ci` — all 14 executed steps pass (functions build/lint/unit, site build + 282 site tests, rules + derived-views emulator suites, e2e order/staff/fees/nav).
-- New/changed tests: telegram LU-SPLIT-2/3, webhook paid+failed 404→500, prod-config index/TTL health (incl. `__name__` fixture), menu negative-cache, session ladder reset, inactivity modal retry; hardening baseline tightened to exactly 3 `onPhotoSent` persist sites.
-- Review: two-round review-loop (SHIP round 2; D1 blocker + D2–D4 nits fixed, D5/D6 ignored with triage, D7/D9 nits fixed after triage, D8 ignored).
-
-## Not in this PR (owner/prod steps, unchanged)
-
-- `firebase deploy --only firestore:indexes` (composites + TTL) — §8 REL-01/02/03, PERF.
-- Seed `config/menuPublic` (§8 P3) — F4 negative-cache covers until then.
-- GCash enable/retire decision (§8) — F2 lands before enablement.
-- Staff `ui.ts` `showDialog` unguarded `showModal()` (review D5, deferred follow-up).
+- Derived-views backfill and payment-exception status backfill in
+  production (see `docs/DEPLOYMENT_STATE.md` §8).
+- H1 index deploy, then the client KDS status filter.
+- App Check enforcement, PIN pepper binding, GCash enable/retire.
