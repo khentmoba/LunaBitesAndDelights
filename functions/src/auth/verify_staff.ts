@@ -52,6 +52,10 @@ const GLOBAL_PIN_ATTEMPT_KEY = 'staff:pin_login:global_attempts';
 // whole team out of PIN sign-in partway through a busy shift.
 const GLOBAL_PIN_ATTEMPT_MAX = 120;
 const GLOBAL_PIN_WINDOW_MS = 15 * 60 * 1000;
+export const GLOBAL_PIN_BUDGETS = {
+  failMax: GLOBAL_PIN_FAIL_MAX,
+  attemptMax: GLOBAL_PIN_ATTEMPT_MAX,
+};
 const PASSWORD_IP_RATE_MAX = 30;
 const PASSWORD_IP_WINDOW_MS = 15 * 60 * 1000;
 // Per-account failure budget across all IPs. At 20, anyone could lock a known

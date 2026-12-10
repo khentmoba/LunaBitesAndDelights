@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { shouldNotifyPaymentConfirmed, isKdsMirrorUnchanged } = require('../lib/orders/derived');
+const { shouldNotifyPaymentConfirmed, isKdsMirrorUnchanged, isMirrorNewerThanEvent, kdsMirrorWatermarkMs, kdsMirrorDoc } = require('../lib/orders/derived');
 const { Timestamp, FieldValue } = require('firebase-admin/firestore');
 const {
   evaluatePaymentNotificationClaim,
@@ -16,7 +16,7 @@ const {
   previousPhtDateLabel,
 } = require('../lib/reporting/daily_report');
 const { isStaleUnpaidOrder, expireUnpaidUpdate, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
-const { projectOrderSummary, getLegacyItemCounts } = require('../lib/orders/kds');
+const { projectOrderSummary, getLegacyItemCounts, SUMMARY_ORDER_FIELDS } = require('../lib/orders/kds');
 const { clientIpFromRequest } = require('../lib/util/security');
 const { isValidPhMobile } = require('../lib/orders/place_order');
 const {
@@ -183,13 +183,18 @@ function fakeOrdersDb(pageSize) {
 }
 
 test('triggerManualReport accepts an optional dateLabel for missed-day resend (P2-5)', async () => {
-  const { triggerManualReport } = require('../lib/reporting/manual_report');
-  const manualSrc = fs.readFileSync(path.resolve(__dirname, '../src/reporting/manual_report.ts'), 'utf8');
-  // Callable plumbing: a validated YYYY-MM-DD dateLabel passes through to
-  // runManualSalesReport; absence keeps today's default. (The send itself
-  // is covered by the manual-report claim tests above.)
-  assert.match(manualSrc, /request\.data\?\.dateLabel/);
-  assert.match(manualSrc, /runManualSalesReport\(dateLabel\)/);
+  const { triggerManualReport, resolveManualReportDateLabel } = require('../lib/reporting/manual_report');
+  // Behavior (CODING_STANDARDS.md): a validated YYYY-MM-DD dateLabel passes
+  // through to runManualSalesReport; absence/malformed keeps today's
+  // default. The send itself is covered by the manual-report claim tests.
+  assert.equal(resolveManualReportDateLabel('2026-11-23'), '2026-11-23');
+  assert.equal(resolveManualReportDateLabel(' 2026-11-23 '), '2026-11-23');
+  assert.equal(resolveManualReportDateLabel(undefined, '2026-11-24'), '2026-11-24');
+  assert.equal(resolveManualReportDateLabel(null, '2026-11-24'), '2026-11-24');
+  assert.equal(resolveManualReportDateLabel('', '2026-11-24'), '2026-11-24');
+  assert.equal(resolveManualReportDateLabel('2026/11/23', '2026-11-24'), '2026-11-24');
+  assert.equal(resolveManualReportDateLabel('2026-11-23T00:00:00Z', '2026-11-24'), '2026-11-24');
+  assert.equal(resolveManualReportDateLabel(20261123, '2026-11-24'), '2026-11-24');
   assert.equal(typeof triggerManualReport, 'function');
 });
 
@@ -213,12 +218,17 @@ test('the 00:05 PHT run reports the previous complete day, including month and y
 });
 
 test('summary-only KDS queries use persisted counts and retain a legacy item-count path', async () => {
-  const src = fs.readFileSync(path.resolve(__dirname, '../src/orders/kds.ts'), 'utf8');
-  const fields = src.match(/const SUMMARY_ORDER_FIELDS = \[([\s\S]*?)\] as const/);
-  assert.ok(fields);
-  assert.match(fields[1], /'itemsCount'/);
-  assert.doesNotMatch(fields[1], /'items'/);
-  assert.match(src, /db\.getAll\([\s\S]*fieldMask:\s*\['items'\]/);
+  // Behavior (CODING_STANDARDS.md): the summary projection prefers the
+  // persisted count and falls back to summing `items` only when the count
+  // is absent, and the legacy path still fetches `items` with a field mask
+  // when the persisted count is absent — both asserted through the exported
+  // helpers below.
+  assert.equal(projectOrderSummary('x', { itemsCount: 7 }).itemsCount, 7);
+  assert.equal(projectOrderSummary('x', { items: [{ quantity: 3 }] }).itemsCount, 3);
+  // Structural invariant (scan budget): the field list summary queries
+  // SELECT must carry itemsCount but never the heavy items array itself.
+  assert.ok(SUMMARY_ORDER_FIELDS.includes('itemsCount'));
+  assert.ok(!SUMMARY_ORDER_FIELDS.includes('items'));
 
   const legacyRef = { id: 'legacy-ref' };
   const db = {
@@ -242,13 +252,18 @@ test('summary-only KDS queries use persisted counts and retain a legacy item-cou
   assert.equal(projectOrderSummary('legacy', { itemsCount: undefined }, counts.get('legacy')).itemsCount, 3);
   assert.equal(projectOrderSummary('old', { items: [{ quantity: 2 }] }).itemsCount, 2);
 
-  const placeOrder = fs.readFileSync(path.resolve(__dirname, '../src/orders/place_order.ts'), 'utf8');
-  assert.match(placeOrder, /itemsCount:\s*items\.reduce/);
+  // Structural pin: new orders must persist the count the summary path
+  // trusts (place_order payload has no exported behavior handle).
+  const placeOrderSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/place_order.ts'), 'utf8');
+  assert.match(placeOrderSrc, /itemsCount:\s*items\.reduce/);
 });
 
 test('payment-only notification records do not qualify as order notification claims', () => {
   assert.equal(hasOrderNotificationState({ paymentNotifSent: true, paymentNotifStatus: 'sent' }), false);
   assert.equal(hasOrderNotificationState({ telegramSent: false, telegramStatus: 'failed' }), true);
+  // Terminal orders with only payment rows still need the order notification;
+  // the reconciler gate is `terminal && !hasOrderNotificationState(...)`
+  // (structural pin — the claim behavior itself is covered above).
   const notifSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
   assert.match(notifSrc, /terminal && !hasOrderNotificationState\(notifData\)/);
 });
@@ -373,12 +388,32 @@ test('stale KDS mirrors are rewritten even when the order projection did not cha
   };
   const staleMirror = { ...next, stale: true, sourceEventMs: 1_700_000_000_000 };
   assert.equal(isKdsMirrorUnchanged(staleMirror, next), false);
+  // Behavior (CODING_STANDARDS.md): the stale guard's polarity — skip only
+  // when the stored mirror is NEWER than the incoming event, so a first
+  // write (no mirror) or a stale mirror always proceeds. Built from real
+  // kdsMirrorDoc writes carrying the event watermark, not fabricated shapes.
+  const order = {
+    orderId: 'LU-1', orderNumber: 'LU-1', customerName: 'Ana', customerPhone: '0917',
+    items: [{ name: 'Shawarma Wrap', price: 99, quantity: 1 }], totalAmount: 99,
+    type: 'Pickup', status: 'Pending', paymentMethod: 'Cash', paymentStatus: 'NOT PAID',
+    timestamp: Timestamp.fromMillis(1_700_000_000_000),
+  };
+  const olderMirror = { ...kdsMirrorDoc('ord_1', order), sourceEventMs: 1_600_000_000_000 };
+  const newerMirror = { ...kdsMirrorDoc('ord_1', order), sourceEventMs: 1_700_000_000_000 };
+  assert.equal(kdsMirrorWatermarkMs(olderMirror), 1_600_000_000_000);
+  assert.equal(isMirrorNewerThanEvent(newerMirror, 1_600_000_000_000), true, 'newer stored mirror: incoming stale event must skip');
+  assert.equal(isMirrorNewerThanEvent(olderMirror, 1_700_000_000_000), false, 'stale stored mirror: fresh event must proceed');
+  assert.equal(isMirrorNewerThanEvent(newerMirror, 1_700_000_000_000), false, 'equal watermark proceeds (original > guard, not >=)');
+  assert.equal(isMirrorNewerThanEvent(undefined, 1_700_000_000_000), false, 'no mirror yet: first write must proceed');
+  assert.equal(kdsMirrorWatermarkMs(undefined), 0);
+  // Structural pin: the handler's stale guard must stay FIRST in the
+  // transaction, before the unchanged-projection return, or the fresh
+  // write is skipped even though the mirror is stale.
   const derivedSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/derived.ts'), 'utf8');
-  assert.equal(
-    /JSON\.stringify\(kdsMirrorDoc\([^)]*\)\) === JSON\.stringify\(next\)/.test(derivedSrc),
-    false,
-    'the pre-transaction projection short-circuit must not skip stale mirrors',
-  );
+  const guardAt = derivedSrc.indexOf('if (isMirrorNewerThanEvent(existing, eventTimeMs)) return;');
+  const unchangedAt = derivedSrc.indexOf('if (isKdsMirrorUnchanged(existing, next)) return;');
+  assert.ok(guardAt >= 0 && unchangedAt >= 0 && guardAt < unchangedAt,
+    'the stale-mirror guard must run before the unchanged-projection return');
 });
 
 test('canClaimDailyReport blocks duplicate sends and active claims', () => {
@@ -512,19 +547,29 @@ test('every process.env read in functions/src is declared via defineSecret or ex
   }
   assert.deepEqual(unbound, [], `Unbound process.env secret reads:\n${unbound.join('\n')}`);
 
-  // HMAC is mandatory, but the PayMongo API verification remains a second
-  // check after the signature passes.
+  // Behavior (CODING_STANDARDS.md): HMAC is mandatory — an unset webhook
+  // secret must never validate — and a stale-but-authentic signature reads
+  // 'stale-timestamp' so the webhook persists a durable reconciliation row
+  // (F7) while still rejecting it. The full behavior lives in
+  // payment_reconciliation.test.js; here we pin the verdict contract. Only
+  // the wiring (second-check call + stale-row gate) stays a source pin —
+  // no harness wraps the onRequest handler.
+  const crypto = require('node:crypto');
+  const { verifyPaymongoSignatureDetailed } = require('../lib/payments/webhook');
+  const secret = 'whsec_test_123';
+  const rawBody = JSON.stringify({ data: { id: 'cs_1' } });
+  const t = '1700000000';
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+  assert.equal(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, undefined, 1700000050), 'invalid');
+  assert.equal(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, secret, 1700000050), 'valid');
+  assert.equal(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, secret, 1700000400), 'stale-timestamp');
+
   const webhookSrc = fs.readFileSync(path.join(srcRoot, 'payments', 'webhook.ts'), 'utf8');
   assert.equal(
     webhookSrc.includes('fetchCheckoutSessionDetailed'),
     true,
     'webhook.ts must preserve PayMongo API verification after HMAC validation',
   );
-  // HMAC is mandatory: an unset webhook secret must never validate, and a
-  // stale-but-authentic PAID delivery must persist a durable reconciliation
-  // row (F7) while still being rejected — never silently dropped. Non-paid
-  // stale events stay log-only so the queue holds verified money only.
-  assert.match(webhookSrc, /if \(!webhookSecret\) return 'invalid';/);
   assert.match(webhookSrc, /verdict === 'stale-timestamp'/);
   assert.match(webhookSrc, /const isPaidEvent = staleEvent\?\.type === 'checkout_session\.payment\.paid';/);
   assert.match(webhookSrc, /if \(isPaidEvent && staleSessionId\) \{/);
@@ -1296,9 +1341,25 @@ test('isDailyStatsBackfilled enforces bounded TTL on module-level cache', async 
 });
 
 test('verify_staff mitigates username timing side-channel and create_checkout maps upstream failures', () => {
+  // Behavior (CODING_STANDARDS.md): the checkout response parser rejects
+  // non-PayMongo hosts / non-https / malformed ids — the gate that keeps a
+  // provider error body from being stored as a session. The 429/5xx →
+  // 'unavailable' mapping lives in the callable's fetch branch (no harness
+  // wraps onCall here), so that one stays a source pin.
+  const { parsePaymongoCheckoutResponse } = require('../lib/payments/create_checkout');
+  const good = { data: { id: 'cs_test123', attributes: { checkout_url: 'https://checkout.paymongo.com/cs_test123' } } };
+  assert.deepEqual(parsePaymongoCheckoutResponse(good), {
+    sessionId: 'cs_test123',
+    checkoutUrl: 'https://checkout.paymongo.com/cs_test123',
+  });
+  assert.equal(parsePaymongoCheckoutResponse({ data: { id: 'cs_test123', attributes: { checkout_url: 'https://evil.example/phish' } } }), null);
+  assert.equal(parsePaymongoCheckoutResponse({ data: { id: 'cs_test123', attributes: { checkout_url: 'http://checkout.paymongo.com/x' } } }), null);
+  assert.equal(parsePaymongoCheckoutResponse({ data: { id: 'bad id!', attributes: { checkout_url: 'https://checkout.paymongo.com/x' } } }), null);
+  assert.equal(parsePaymongoCheckoutResponse({}), null);
+  assert.equal(parsePaymongoCheckoutResponse(null), null);
+
   const checkoutSrc = fs.readFileSync(path.resolve(__dirname, '../src/payments/create_checkout.ts'), 'utf8');
-  assert.match(checkoutSrc, /response\.status === 429 \|\| response\.status >= 500/);
-  assert.match(checkoutSrc, /parsePaymongoCheckoutResponse\(json\)/);
+  assert.match(checkoutSrc, /if \(response\.status === 429 \|\| response\.status >= 500\) \{\s*throw new HttpsError\('unavailable'/);
 });
 
 test('multi-chunk Telegram failure forces a full resend for every chat', async () => {
@@ -1341,10 +1402,23 @@ test('multi-chunk Telegram failure forces a full resend for every chat', async (
 });
 
 test('report retries, photo idempotency, cache TTLs and reconciler headroom are guarded', () => {
+  // Behavior first (CODING_STANDARDS.md): the values the runtime depends on
+  // are asserted on the compiled exports. The remaining source pins cover
+  // deployment/config wiring with no exported handle (scheduler retryCount
+  // is now exported; the seed-check cache and photo persist sites still are
+  // structural invariants of the trigger wiring, not behavior).
+  const { DAILY_REPORT_RETRY_COUNT } = require('../lib/reporting/daily_report');
+  assert.equal(DAILY_REPORT_RETRY_COUNT, 5);
+  assert.equal(previousPhtDateLabel(scheduledReportDate('2026-11-23T16:05:00.000Z')), '2026-11-23');
+  const { RECONCILE_BATCH_LIMIT } = require('../lib/orders/send_notification');
+  assert.equal(RECONCILE_BATCH_LIMIT, 200);
+  const { GLOBAL_PIN_BUDGETS } = require('../lib/auth/verify_staff');
+  assert.equal(GLOBAL_PIN_BUDGETS.failMax, 20);
+  assert.equal(GLOBAL_PIN_BUDGETS.attemptMax, 120);
+
   const reportSrc = fs.readFileSync(path.resolve(__dirname, '../src/reporting/daily_report.ts'), 'utf8');
-  assert.match(reportSrc, /retryCount: 5/);
+  assert.match(reportSrc, /retryCount: DAILY_REPORT_RETRY_COUNT/);
   assert.match(reportSrc, /previousPhtDateLabel\(scheduledReportDate\(event\.scheduleTime\)\)/);
-  assert.match(reportSrc, /function scheduledReportDate\([\s\S]*phtDateLabel\(parsed\)/);
 
   const notifSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
   const photoPersists = notifSrc.match(/onPhotoSent\(\)\.catch/g) || [];
@@ -1352,7 +1426,6 @@ test('report retries, photo idempotency, cache TTLs and reconciler headroom are 
   // partial-photo-error path (split mode) that persists photoSent so a
   // retry can send text only to chats already holding the summary photo.
   assert.strictEqual(photoPersists.length, 3, 'all three photo paths must persist photoSent');
-  assert.match(notifSrc, /const RECONCILE_BATCH_LIMIT = 200/);
   assert.match(notifSrc, /terminal && !hasOrderNotificationState\(notifData\)/);
 
   const telegramSrc = fs.readFileSync(path.resolve(__dirname, '../src/telegram_api.ts'), 'utf8');
@@ -1368,6 +1441,8 @@ test('report retries, photo idempotency, cache TTLs and reconciler headroom are 
 });
 
 test('notification reconciler runs serially and keeps structured delivery diagnostics', () => {
+  // Structural invariants (no exported handle for trigger options): serial
+  // execution and the attempt counter must stay wired in the trigger config.
   const src = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
   assert.match(src, /timeoutSeconds: 540/);
   assert.match(src, /maxInstances: 1/);
@@ -1375,6 +1450,7 @@ test('notification reconciler runs serially and keeps structured delivery diagno
 });
 
 test('every checkout session write backfills the original session id for legacy orders', () => {
+  // Structural: both persist branches must carry the prior session id.
   const checkoutSrc = fs.readFileSync(path.resolve(__dirname, '../src/payments/create_checkout.ts'), 'utf8');
   const backfills = checkoutSrc.match(/initialCheckoutSessionId: current\.checkoutSessionId/g) || [];
   assert.strictEqual(backfills.length, 2, 'both the reuse and fresh-session branches preserve the prior primary session');
@@ -1385,6 +1461,9 @@ test('kiosk board scan budget, staff PIN budget and mirror TTL stay inside their
   // The constant value is a structural invariant; the scan-budget *behavior*
   // is asserted against the compiled helpers below (CODING_STANDARDS.md:
   // behavior over regexes), not against source text.
+  // Behavior (CODING_STANDARDS.md): the budget value is asserted on the
+  // compiled export below; the source pin only guards the literal staying
+  // exported (structural), not the behavior.
   assert.match(kdsSrc, /export const MAX_SCAN_DOCS = 2000/);
   const { MAX_SCAN_DOCS, pageSizeForActiveOrders } = require('../lib/orders/kds');
   assert.strictEqual(MAX_SCAN_DOCS, 2000);
@@ -1397,20 +1476,22 @@ test('kiosk board scan budget, staff PIN budget and mirror TTL stay inside their
   // The old fixed 3-page cap is what silently dropped active orders.
   assert.doesNotMatch(kdsSrc, /const maxPages = 3/);
 
-  const verifySrc = fs.readFileSync(path.resolve(__dirname, '../src/auth/verify_staff.ts'), 'utf8');
-  const attemptMax = Number((verifySrc.match(/const GLOBAL_PIN_ATTEMPT_MAX = (\d+);/) || [])[1]);
-  const failMax = Number((verifySrc.match(/const GLOBAL_PIN_FAIL_MAX = (\d+);/) || [])[1]);
-  assert.ok(Number.isInteger(attemptMax) && Number.isInteger(failMax), 'both PIN budgets must be numeric literals');
+  // Behavior (CODING_STANDARDS.md): the budgets and TTLs are asserted on the
+  // compiled exports; a literal change fails here with the actual value.
+  const { GLOBAL_PIN_BUDGETS } = require('../lib/auth/verify_staff');
+  assert.equal(GLOBAL_PIN_BUDGETS.failMax, 20);
+  assert.equal(GLOBAL_PIN_BUDGETS.attemptMax, 120);
   assert.ok(
-    attemptMax >= failMax * 4,
+    GLOBAL_PIN_BUDGETS.attemptMax >= GLOBAL_PIN_BUDGETS.failMax * 4,
     'the global PIN attempt ceiling must leave headroom for successful sign-ins, or a busy shift locks the team out',
   );
-
-  const derivedSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/derived.ts'), 'utf8');
-  assert.match(derivedSrc, /export const KDS_MIRROR_TTL_MS = 10 \* 24 \* 60 \* 60 \* 1000/);
+  const { KDS_MIRROR_TTL_MS, GUARD_TTL_MS } = require('../lib/orders/derived');
+  assert.equal(KDS_MIRROR_TTL_MS, 10 * 24 * 60 * 60 * 1000);
   // The stats_events guard must outlive Eventarc's ~7-day redelivery window
   // (measured from event time) or a late redelivery double-counts dailyStats.
-  assert.match(derivedSrc, /export const GUARD_TTL_MS = 14 \* 24 \* 60 \* 60 \* 1000/);
+  assert.equal(GUARD_TTL_MS, 14 * 24 * 60 * 60 * 1000);
+  assert.ok(GUARD_TTL_MS > 7 * 24 * 60 * 60 * 1000);
+  const derivedSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/derived.ts'), 'utf8');
   assert.match(derivedSrc, /Timestamp\.fromMillis\(eventTimeMs \+ GUARD_TTL_MS\)/);
   const backfillSrc = fs.readFileSync(path.resolve(__dirname, '../scripts/backfill-derived-views.js'), 'utf8');
   assert.match(backfillSrc, /const \{ kdsMirrorDoc, KDS_MIRROR_TTL_MS \} = require\('\.\.\/lib\/orders\/derived'\);/);
@@ -1423,13 +1504,14 @@ test('kiosk board scan budget, staff PIN budget and mirror TTL stay inside their
 
 test('clientIpFromRequest reports a missing client IP instead of silently sharing one bucket', () => {
   const { clientIpFromRequest: fresh, resetMissingClientIpWarning } = require('../lib/util/security');
-  const src = fs.readFileSync(path.resolve(__dirname, '../src/util/security.ts'), 'utf8');
-  assert.match(src, /function warnMissingClientIp\(\): void/);
-  assert.match(src, /warnMissingClientIp\(\);\n  return '';/);
   resetMissingClientIpWarning();
   assert.equal(fresh({}), '');
   assert.equal(fresh({ headers: { 'x-forwarded-for': '203.0.113.9' } }), '203.0.113.9');
   resetMissingClientIpWarning();
+  // Structural pin: the empty-IP path must keep warning (shared bucket),
+  // not silently return — ops visibility has no exported behavior handle.
+  const securitySrc = fs.readFileSync(path.resolve(__dirname, '../src/util/security.ts'), 'utf8');
+  assert.match(securitySrc, /warnMissingClientIp\(\);\n  return '';/);
 });
 
 test('STAFF_PIN_PEPPER stays declared-but-unbound until provisioned (deploy-time validation guard)', () => {

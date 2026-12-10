@@ -5,10 +5,25 @@ const {
   evaluateSecretManagerHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
+  isTtlLive,
   missingRequiredReferrers,
 } = require('../scripts/check-prod-config');
 
 const SA = '379163254734-compute@developer.gserviceaccount.com';
+
+test('isTtlLive reads the Admin API ttlConfig shape, not just the boolean ttl (audit 2026-12-11)', () => {
+  // Regression: main() read only `field?.ttl === true`, so a deployed TTL
+  // override (reported as ttlConfig: { state: 'ACTIVE' }) read "not live"
+  // forever and the strict gate could never pass (M-2). Mirrors the
+  // check-firestore-indexes-drift.js fix from PR #187.
+  assert.equal(isTtlLive({ ttlConfig: { state: 'ACTIVE' } }), true);
+  assert.equal(isTtlLive({ ttl: true }), true);
+  assert.equal(isTtlLive({ ttlConfig: { state: 'CREATING' } }), false);
+  assert.equal(isTtlLive({ ttlConfig: { state: 'DELETING' } }), false);
+  assert.equal(isTtlLive({}), false);
+  assert.equal(isTtlLive(null), false);
+  assert.equal(isTtlLive(undefined), false);
+});
 
 test('hasTokenCreatorRole returns false when neither SA nor project policy grants it', () => {
   const saPolicy = {

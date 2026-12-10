@@ -17,6 +17,11 @@ const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
 // aggregation stops scanning orders, the pre-claim window shrinks further.)
 const DAILY_REPORT_CLAIM_TTL_MS = 3 * 60 * 1000;
 const DAILY_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Scheduled retries: a transient Telegram failure marks the guard
+ *  `failed` (aggregation runs before the claim and writes nothing on
+ *  failure); the next attempt reclaims it. Without retries, that day's
+ *  report is never sent. */
+export const DAILY_REPORT_RETRY_COUNT = 5;
 const SENT_CACHE_MAX_ENTRIES = 30;
 const sentDailyReportsByDb = new WeakMap<object, Map<string, number>>();
 
@@ -251,10 +256,7 @@ export const dailySalesReport = onSchedule({
   memory: '256MiB',
   timeoutSeconds: 120,
   secrets: [telegramToken, telegramChatIds],
-  // A transient Telegram failure marks the guard `failed` (aggregation runs
-  // before the claim and writes nothing on failure); the next attempt
-  // reclaims it. Without retries, that day's report is never sent.
-  retryCount: 5,
+  retryCount: DAILY_REPORT_RETRY_COUNT,
 }, async (event) => {
   // The 00:05 run reports the just-completed PHT day. A retry must stay
   // anchored to the scheduled fire time, not drift to the retry's date.

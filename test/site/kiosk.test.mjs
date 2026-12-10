@@ -510,7 +510,13 @@ test('locate-me explains a denied location instead of failing silently', () => {
 
 test('GCash cancellation clears the pending handoff, not just the draft flag', () => {
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
-  assert.match(src, /function cancel\(\)[\s\S]*?save\(PENDING, null\)/);
+  // Structural pin only: the client cancel wiring has no behavior harness
+  // (the Astro script runs no module), so the verify-first flow is pinned
+  // structurally — functions/test/payment_reconciliation.test.js covers
+  // only the server callable/helpers, not this page's branches.
+  assert.match(src, /async function cancelAfterVerify\(p: PendingPayment\)[\s\S]*?verifyCheckoutPayment/);
+  assert.match(src, /function proceedToCancel\(\)[\s\S]*?save\(PENDING, null\)/);
+  assert.match(src, /querySelectorAll\('\[data-cancel\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', \(\) => void cancelAfterVerify\(pending\)\)\)/);
 });
 
 test('GCash paid-but-unattached keeps the pending handoff instead of bouncing to checkout', () => {

@@ -34,6 +34,13 @@ async function postJson(url, token, body = {}) {
   return res.json();
 }
 
+/** True when a Firestore field-metadata document reports a live TTL
+ * override: the Admin API uses `ttlConfig: { state: 'ACTIVE' }`, while
+ * older fixtures use the boolean `ttl`. Mirrors check-firestore-indexes-drift.js. */
+function isTtlLive(field) {
+  return field?.ttl === true || field?.ttlConfig?.state === 'ACTIVE';
+}
+
 function hasTokenCreatorRole(serviceAccountEmail, saPolicy, projectPolicy) {
   if (!serviceAccountEmail) return false;
   const member = `serviceAccount:${serviceAccountEmail}`;
@@ -154,7 +161,7 @@ async function main() {
         `${FIRESTORE_API}/projects/${PROJECT_ID}/databases/(default)/collectionGroups/${encodeURIComponent(collectionGroup)}/fields/expireAt`,
         token,
       );
-      ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: field?.ttl === true });
+      ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: isTtlLive(field) });
     } catch {
       ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: false });
     }
@@ -373,5 +380,6 @@ module.exports = {
   evaluateSecretManagerHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
+  isTtlLive,
   missingRequiredReferrers,
 };

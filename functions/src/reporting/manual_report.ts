@@ -167,6 +167,14 @@ export async function runManualSalesReport(
   return { sent: true, message: 'SUCCESS', skippedChats: alreadyDelivered.length };
 }
 
+/** Resolves the staff-requested resend date (P2-5): a valid YYYY-MM-DD
+ *  passes through, anything else (missing, malformed, non-string) falls
+ *  back to today's PHT label. Pure so the callable plumbing stays testable. */
+export function resolveManualReportDateLabel(requested: unknown, today = phtDateLabel()): string {
+  const trimmed = typeof requested === 'string' ? requested.trim() : '';
+  return trimmed && /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : today;
+}
+
 export const triggerManualReport = onCall(
   // 120s: aggregation + a multi-chunk Telegram send can outlast the 60s
   // default (see the claim-TTL note above); the staff client deadline is
@@ -182,8 +190,7 @@ export const triggerManualReport = onCall(
     );
     // Optional resend of a missed day (P2-5): staff-only and rate-limited as
     // above; the atomic claim/dedupe in runManualSalesReport is unchanged.
-    const requestedDate = typeof request.data?.dateLabel === 'string' ? request.data.dateLabel.trim() : '';
-    const dateLabel = requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : phtDateLabel();
+    const dateLabel = resolveManualReportDateLabel(request.data?.dateLabel);
     logger.info(`Manual report triggered for ${dateLabel}`);
     try {
       const result = await runManualSalesReport(dateLabel);

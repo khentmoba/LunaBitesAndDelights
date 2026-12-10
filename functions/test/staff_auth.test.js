@@ -46,7 +46,8 @@ describe('staff auth: scrypt PIN and password verification', () => {
     // must be the first statement inside the callback, or a lost first
     // attempt leaves applied=true and the caller logs an upgrade that
     // never landed when the retry early-returns on a rotation. Mirrors the
-    // D10 pattern in payments/payment_exceptions.ts.
+    // D10 pattern in payments/payment_exceptions.ts. Structural pin only:
+    // the retry is a Firestore-runtime behavior no unit harness covers here.
     const fs = require('node:fs');
     const path = require('node:path');
     const src = fs.readFileSync(path.join(__dirname, '../src/auth/verify_staff.ts'), 'utf8');

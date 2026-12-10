@@ -579,7 +579,7 @@ export async function notifyOrderOnce(
 // recent orders visible to a sweep, not the number it will retry. Keep it well
 // above the busiest 2-hour window so unresolved orders are not starved by newer
 // ones being returned first.
-const RECONCILE_BATCH_LIMIT = 200;
+export const RECONCILE_BATCH_LIMIT = 200;
 // Cursor-page cap for the lookback scan: on a >200-order/6h day the newest-200
 // cut would starve older missed alerts, so paging reads cheap docs until this
 // scanned-doc bound (the send budget below still bounds Telegram work).

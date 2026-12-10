@@ -46,6 +46,17 @@ export function kdsMirrorWatermarkMs(existing: FirebaseFirestore.DocumentData | 
   return Number.isFinite(numericMs) ? numericMs : 0;
 }
 
+/** True when the stored mirror is NEWER than the incoming event (its
+ *  watermark exceeds the event time): the incoming write is stale and
+ *  must be skipped. An absent/older mirror is never newer, so a first
+ *  write or a fresh event always proceeds. */
+export function isMirrorNewerThanEvent(
+  existing: FirebaseFirestore.DocumentData | undefined,
+  eventTimeMs: number,
+): boolean {
+  return kdsMirrorWatermarkMs(existing) > eventTimeMs;
+}
+
 /**
  * Returns true when an existing `kds_orders/{id}` mirror doc already matches
  * `next` (ignoring event watermark and TTL metadata, and key insertion order).
@@ -198,8 +209,9 @@ export const onOrderWritten = onDocumentWritten(
         await db.runTransaction(async (tx) => {
           const snap = await tx.get(mirrorRef);
           const existing = snap.exists ? snap.data() : undefined;
-          const prevMs = kdsMirrorWatermarkMs(existing);
-          if (prevMs > eventTimeMs) return;
+          // Stale guard first: a newer mirror than this event skips the
+          // write; only then may the unchanged-projection check return.
+          if (isMirrorNewerThanEvent(existing, eventTimeMs)) return;
           if (isKdsMirrorUnchanged(existing, next)) return;
           tx.set(mirrorRef, {
             ...next,

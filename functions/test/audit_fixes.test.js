@@ -22,7 +22,7 @@ const {
 const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
 const { isGcashEnabled } = require('../lib/util/gcash');
 const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
-const { isValidPhMobile, phoneRateKeyPart } = require('../lib/orders/place_order');
+const { isValidPhMobile, phonePlaceRateKey, phoneRateKeyPart } = require('../lib/orders/place_order');
 const { evaluateProdConfigHealth } = require('../scripts/check-prod-config');
 
 test('GCash kill switch: off by default, on only for the explicit true value (audit 2026-12-10)', () => {
@@ -51,9 +51,14 @@ test('GCash kill switch: off by default, on only for the explicit true value (au
 });
 
 test('REL-2: the per-person budget key is scoped to IP+phone (D1)', () => {
-  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/orders/place_order.ts'), 'utf8');
-  assert.match(src, /orders:place:phone:\$\{clientIp\}:\$\{phoneRateKeyPart\(customerPhone\)\}/);
-  assert.doesNotMatch(src, /orders:place:phone:\$\{phoneRateKeyPart\(customerPhone\)\}/);
+  // Behavior (CODING_STANDARDS.md): the exported key builder must carry the
+  // IP, so a key built for one network never equals another network's key
+  // for the same phone, and every accepted spelling shares one budget.
+  const key = phonePlaceRateKey('203.0.113.5', '09171234567');
+  assert.equal(key, 'orders:place:phone:203.0.113.5:639171234567');
+  assert.equal(phonePlaceRateKey('203.0.113.5', '+63 917-123-4567'), key);
+  assert.notEqual(phonePlaceRateKey('198.51.100.7', '09171234567'), key);
+  assert.notEqual(phonePlaceRateKey('203.0.113.5', '09181234567'), key);
 });
 
 test('REL-2: phoneRateKeyPart normalizes every accepted PH mobile spelling to one budget', () => {
