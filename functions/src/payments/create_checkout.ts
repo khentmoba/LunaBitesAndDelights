@@ -2,6 +2,7 @@ import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https
 import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
+import { isGcashEnabled } from '../util/gcash';
 import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
 import {
   GENERATED_MENU_CATALOG,
@@ -574,6 +575,15 @@ export const createCheckoutSession = onCall(
       };
     }
     assertOrderCheckoutEligible(orderData);
+
+    // GCash kill switch (audit 2026-12-10, D1): GCash is dormant (UI tile
+    // disabled pending the owner's enable/retire decision), so refuse new
+    // checkout sessions here — after the alreadyPaid return above, so a
+    // customer who paid while the switch was on still reaches the receipt.
+    // Webhook/verify settlement is unaffected either way.
+    if (!isGcashEnabled()) {
+      throw new HttpsError('failed-precondition', 'GCash payment is not available yet. Please pay with cash.');
+    }
 
     // Price strictly from the authoritative persisted order items, never client-supplied items.
     const overridesByName = buildOverridesByName(menuConfig.items);

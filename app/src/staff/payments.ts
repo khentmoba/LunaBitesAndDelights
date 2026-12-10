@@ -89,8 +89,8 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
   const bodyEl = $('[data-payments-body]', root);
 
   function render() {
-    const filterBar = `<div class="spay__filters" role="tablist" aria-label="Filter payment exceptions">
-      ${FILTERS.map((f) => `<button type="button" role="tab" class="spay__tab${filter === f ? ' is-active' : ''}" aria-selected="${filter === f}" data-filter="${f}">${f === 'OPEN' ? 'Open' : f === 'RESOLVED' ? 'Resolved' : 'All'}${filter === f && exceptions.length ? ` <span class="spay__count">${exceptions.length}</span>` : ''}</button>`).join('')}
+    const filterBar = `<div class="spay__filters" role="group" aria-label="Filter payment exceptions">
+      ${FILTERS.map((f) => `<button type="button" class="spay__tab${filter === f ? ' is-active' : ''}" aria-pressed="${filter === f}" data-filter="${f}">${f === 'OPEN' ? 'Open' : f === 'RESOLVED' ? 'Resolved' : 'All'}${filter === f && exceptions.length ? ` <span class="spay__count">${exceptions.length}</span>` : ''}</button>`).join('')}
     </div>`;
 
     if (loading && exceptions.length === 0) {

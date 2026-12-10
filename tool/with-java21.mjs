@@ -5,6 +5,7 @@
 //
 //   node tool/with-java21.mjs <command> [args...]
 //   node tool/with-java21.mjs --ephemeral-emulators <command> [args...]
+//   node tool/with-java21.mjs --env KEY=VALUE ... <command> [args...]
 //
 // One-time setup without an installer or admin rights: extract the Temurin 21
 // zip (https://adoptium.net/temurin/releases/?version=21) to ~/.jdks/temurin-21.
@@ -118,9 +119,21 @@ async function main() {
     process.exit(1);
   }
 
-  const rawArgs = process.argv.slice(2);
+  const rawArgs = [...process.argv.slice(2)];
   const ephemeral = rawArgs[0] === '--ephemeral-emulators';
-  const [cmd, ...restArgs] = ephemeral ? rawArgs.slice(1) : rawArgs;
+  if (ephemeral) rawArgs.shift();
+  const extraEnv = {};
+  while (rawArgs[0] === '--env') {
+    const pair = rawArgs[1] ?? '';
+    const eq = pair.indexOf('=');
+    if (eq <= 0) {
+      console.error(`--env expects KEY=VALUE, got "${pair}"`);
+      process.exit(2);
+    }
+    extraEnv[pair.slice(0, eq)] = pair.slice(eq + 1);
+    rawArgs.splice(0, 2);
+  }
+  const [cmd, ...restArgs] = rawArgs;
   if (!cmd) {
     console.log(found);
     process.exit(0);
@@ -128,7 +141,7 @@ async function main() {
 
   // Windows names it Path; set whichever key exists so the child sees one PATH.
   const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
-  const env = { ...process.env, [pathKey]: `${found}${delimiter}${process.env[pathKey] ?? ''}`, JAVA_HOME: join(found, '..') };
+  const env = { ...process.env, ...extraEnv, [pathKey]: `${found}${delimiter}${process.env[pathKey] ?? ''}`, JAVA_HOME: join(found, '..') };
 
   let finalArgs = restArgs;
   let tmpConfig = null;

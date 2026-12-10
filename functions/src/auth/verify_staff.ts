@@ -483,6 +483,10 @@ async function verifyPinLoginReserved(
     const upgraded = await hashPasswordAsync(pin);
     let applied = false;
     await db.runTransaction(async (tx) => {
+      // Reset per attempt: a contended commit retries this callback, and a
+      // stale `applied = true` from a lost attempt would claim an upgrade
+      // that never landed when the retry early-returns on a rotation.
+      applied = false;
       const fresh = await tx.get(matchedUser.docRef);
       if (!fresh.exists) return;
       if (fresh.data()?.pinHash !== matchedUser.data.pinHash) return;

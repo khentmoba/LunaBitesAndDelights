@@ -15,6 +15,7 @@ import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds'
 import { assertOrderTotalWithinCeiling, feesTotalOf, normalizeFees, normalizeStoredFees } from './fees';
 import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
 import { generateStatusToken } from './order_status';
+import { isGcashEnabled } from '../util/gcash';
 
 export { idempotentOrderDocId } from './idempotency';
 export { parseIdempotencyKey } from './idempotency';
@@ -710,6 +711,14 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     }
     // Do not reject yet: custom items resolved by menuItemId may canonicalize
     // their name during validateAndPriceItems; let the transactional check decide.
+  }
+  // GCash kill switch (audit 2026-12-10, D1): GCash is dormant (UI tile
+  // disabled pending the owner's enable/retire decision), so refuse new
+  // GCash orders here — after the idempotent dedupe above. A retry of an
+  // order minted while the switch was on still dedupes instead of being
+  // rejected; only genuinely new GCash orders stop. Cash is unaffected.
+  if (paymentMethod === 'GCash' && !isGcashEnabled()) {
+    throw new HttpsError('failed-precondition', 'GCash payment is not available yet. Please pay with cash.');
   }
   const overridesByName = buildOverridesByName(menuConfig.items);
   const customItemsByName = buildCustomItemsByName(menuConfig.customItems);

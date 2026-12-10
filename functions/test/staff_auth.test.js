@@ -41,6 +41,18 @@ describe('staff auth: scrypt PIN and password verification', () => {
     assert.equal(await verifyPasswordAsync('9999', hash), 'bad');
   });
 
+  test('legacy PIN upgrade resets the applied flag per transaction attempt (audit 2026-12-10)', () => {
+    // Firestore re-runs the transaction callback on contention. The reset
+    // must be the first statement inside the callback, or a lost first
+    // attempt leaves applied=true and the caller logs an upgrade that
+    // never landed when the retry early-returns on a rotation. Mirrors the
+    // D10 pattern in payments/payment_exceptions.ts.
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src = fs.readFileSync(path.join(__dirname, '../src/auth/verify_staff.ts'), 'utf8');
+    assert.match(src, /let applied = false;\s*await db\.runTransaction\(async \(tx\) => \{\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*applied = false;/);
+  });
+
   test('isCountableOrder excludes cancelled and unpaid/failed GCash orders', () => {
     assert.equal(isCountableOrder({ status: 'Pending', paymentMethod: 'Cash', paymentStatus: 'NOT PAID' }), true);
     assert.equal(isCountableOrder({ status: 'Completed', paymentMethod: 'GCash', paymentStatus: 'PAID' }), true);
