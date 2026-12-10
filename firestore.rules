@@ -30,9 +30,13 @@ service cloud.firestore {
 
     // dailyStats, stats_events and stats_meta are server-only (default deny).
 
-    // Config: public read-only.
+    // Config: public read of the two menu projections only — enumeration is
+    // denied. Every client fetches `config/menuOverrides` / `config/menuPublic`
+    // by path (kiosk + storefront JS), never by listing the collection, so a
+    // future config doc carrying anything sensitive cannot leak by default.
     match /config/{docId} {
-      allow read: if true;
+      allow get: if docId in ['menuOverrides', 'menuPublic'];
+      allow list: if false;
       allow write: if false;
     }
 
@@ -46,115 +50,9 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // ──── Pasugo errands: public bulletin board by design ────
-    // PII note: the board shows names/phones publicly (needed for riders to
-    // contact customers). Mitigation: clients display masked phones; full
-    // contact is revealed only inside an active session.
-    match /pasugo_errands/{errandId} {
-      allow get: if resource.data.status == 'available'
-        || resource.data.status == 'cancelled';
-      allow list: if true;
-      allow create: if request.resource.data.keys().hasOnly([
-          'customerName', 'customerPhone', 'phoneHash', 'pinHash',
-          'message', 'locationPin', 'status', 'createdAt', 'expiresAt'
-        ])
-        && request.resource.data.customerName is string
-        && request.resource.data.customerName.size() >= 1
-        && request.resource.data.customerName.size() <= 100
-        && request.resource.data.customerPhone is string
-        && request.resource.data.customerPhone.size() >= 7
-        && request.resource.data.customerPhone.size() <= 32
-        && request.resource.data.pinHash is string
-        && request.resource.data.pinHash.size() <= 128
-        && request.resource.data.message is string
-        && request.resource.data.message.size() >= 1
-        && request.resource.data.message.size() <= 1000
-        && request.resource.data.status == 'available';
-      // Status machine: only `status` may change, and only along legal edges.
-      // available→cancelled: approved rider or staff;
-      // available→accepted: approved rider; accepted→completed: rider/staff.
-      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && request.auth != null
-        && (
-          (resource.data.status == 'available'
-            && request.resource.data.status == 'cancelled'
-            && (request.auth.token.riderStatus == 'approved' || isStaff()))
-          || (resource.data.status == 'available'
-            && request.resource.data.status == 'accepted'
-            && request.auth.token.riderStatus == 'approved')
-          || (resource.data.status == 'accepted'
-            && request.resource.data.status == 'completed'
-            && (request.auth.token.riderStatus == 'approved' || isStaff()))
-        );
-      allow delete: if false;
-    }
-
-    // ──── Riders: self + staff; no privilege self-escalation (#8) ────
-    match /riders/{riderId} {
-      allow read: if request.auth != null
-        && (request.auth.uid == riderId || isStaff());
-      // New riders must start as pending/active — fixed values, no escalation.
-      allow create: if request.auth != null && request.auth.uid == riderId
-        && request.resource.data.status == 'pending'
-        && request.resource.data.isActive == true
-        && !('role' in request.resource.data)
-        && request.resource.data.name is string
-        && request.resource.data.phone is string;
-      allow update: if request.auth != null
-        && (request.auth.uid == riderId || isStaff())
-        && (
-          isAdmin()
-          // Non-admins can't touch privilege fields.
-          || (
-            (!('status' in request.resource.data) || request.resource.data.status == resource.data.status)
-            && (!('isActive' in request.resource.data) || request.resource.data.isActive == resource.data.isActive)
-            && !('role' in request.resource.data)
-          )
-        );
-      allow delete: if false;
-    }
-
-    // ──── Sessions + chat ────
-    match /pasugo_sessions/{sessionId} {
-      allow read: if request.auth != null
-        && (request.auth.uid == resource.data.riderId || isStaff());
-      allow create: if request.auth != null
-        && request.auth.token.riderStatus == 'approved'
-        && request.resource.data.keys().hasOnly([
-          'errandId', 'riderId', 'customerPhone', 'status', 'acceptedAt'
-        ])
-        && request.resource.data.riderId == request.auth.uid
-        && request.resource.data.status == 'active';
-      allow update: if request.auth != null
-        && (request.auth.uid == resource.data.riderId || isStaff())
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'completedAt']);
-      allow delete: if false;
-
-      match /messages/{messageId} {
-        // Only session participants read (was: any signed-in user).
-        allow read: if request.auth != null
-          && (
-            request.auth.uid == get(/databases/$(database)/documents/pasugo_sessions/$(sessionId)).data.riderId
-            || isStaff()
-          );
-        allow create: if request.auth != null
-          && (
-            request.auth.uid == get(/databases/$(database)/documents/pasugo_sessions/$(sessionId)).data.riderId
-            || isStaff()
-          )
-          && request.resource.data.keys().hasOnly([
-            'sender', 'text', 'timestamp', 'type'
-          ])
-          && (request.resource.data.sender == 'rider'
-            || request.resource.data.sender == 'customer')
-          && request.resource.data.text is string
-          && request.resource.data.text.size() >= 1
-          && request.resource.data.text.size() <= 2000
-          && get(/databases/$(database)/documents/pasugo_sessions/$(sessionId)).data.status == 'active';
-        allow update, delete: if false;
-      }
-    }
+    // Pasugo errands / riders / sessions: feature removed (56daf4c); the collections are
+    // empty in production and no client uses them, so they fall through to the default
+    // deny below instead of keeping live public list/create rules (SEC-02).
 
     // Default deny.
     match /{document=**} {
