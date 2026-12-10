@@ -149,6 +149,24 @@ test('normalizeDraft repairs corrupt checkout drafts instead of wedging the map 
     pendingDocId: null, pendingNumber: null,
   }, 'invalid coordinates fall back to the store, not (0,0)');
 
+  // GCash stays dormant until deliberately enabled: a stored GCash draft
+  // with no in-flight payment (saved before the tile was disabled, or
+  // hand-edited) must NOT restore as GCash, or checkout reaches a live
+  // PayMongo session through the disabled tile (B2). A confirmed in-flight
+  // payment keeps GCash so the idempotency key stays attached.
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash' }).paymentMethod, 'Cash');
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', gcashCancelled: true }).paymentMethod, 'GCash');
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', pendingDocId: 'ord_1' }).paymentMethod, 'GCash');
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', pendingDocId: '' }).paymentMethod, 'Cash');
+  // The guard must use the validated pending id: a raw truthy value that
+  // `pending()` rejects (numeric, oversize, whitespace-only) must NOT keep
+  // GCash — otherwise the draft normalizes to GCash with no pending order
+  // and submits through the disabled tile (D1).
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', pendingDocId: 12345 }).paymentMethod, 'Cash');
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', pendingDocId: 'x'.repeat(200) }).paymentMethod, 'Cash');
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', pendingDocId: '   ' }).paymentMethod, 'Cash');
+  assert.equal(normalizeDraft({ paymentMethod: 'GCash', pendingDocId: 12345 }).pendingDocId, null);
+
   // Fees are normalized, optionals preserved only when well-formed.
   const withFees = normalizeDraft({
     fees: [{ label: 'Delivery fee', amount: 50 }, { label: '', amount: 0 }, 'junk'],

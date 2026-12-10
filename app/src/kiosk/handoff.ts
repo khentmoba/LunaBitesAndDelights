@@ -148,7 +148,8 @@ export function normalizeDraft(raw: unknown): CheckoutDraft | null {
   const lng = numOr(d.lng, NaN, -180, 180);
   const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
   const pending = (value: unknown): string | null =>
-    typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : null;
+    typeof value === 'string' && value.trim().length > 0 && value.length <= 128 ? value : null;
+  const pendingDocId = pending(d.pendingDocId);
   const out: CheckoutDraft = {
     name: strOr(d.name, '', 100),
     phone: strOr(d.phone, '', 32),
@@ -156,12 +157,18 @@ export function normalizeDraft(raw: unknown): CheckoutDraft | null {
     orderType: d.orderType === 'Pickup' || d.orderType === 'Delivery' || d.orderType === 'Walk-In' || d.orderType === 'Others'
       ? d.orderType
       : 'Pickup',
-    paymentMethod: d.paymentMethod === 'GCash' ? 'GCash' : 'Cash',
+    // The payment-loading status never resolves to 'Cash' from a stored enum:
+    // keep the GCash choice only for a confirmed in-flight payment (a pending
+    // order or a cancellation flag) so the idempotency key stays attached to
+    // the still-AWAITING_PAYMENT order. A stored GCash draft with neither —
+    // saved before the tile was disabled, or hand-edited — coerces to Cash,
+    // so the disabled "coming soon" tile can never reach checkout (B2).
+    paymentMethod: d.paymentMethod === 'GCash' && (pendingDocId !== null || d.gcashCancelled === true) ? 'GCash' : 'Cash',
     lat: hasCoords ? lat : STORE.lat,
     lng: hasCoords ? lng : STORE.lng,
     pinned: hasCoords && d.pinned === true,
     distance: numOr(d.distance, 0, 0, 500),
-    pendingDocId: pending(d.pendingDocId),
+    pendingDocId,
     pendingNumber: pending(d.pendingNumber),
     ...(typeof d.pendingCart === 'string' ? { pendingCart: d.pendingCart.slice(0, 4096) } : {}),
     ...(typeof d.idempotencyKey === 'string' && d.idempotencyKey.length <= 128 ? { idempotencyKey: d.idempotencyKey } : {}),

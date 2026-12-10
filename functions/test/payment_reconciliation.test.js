@@ -27,9 +27,11 @@ const {
   resolvePaymentException,
   normalizePaymentExceptionDoc,
   paymentExceptionListQuery,
+  countOpenPaymentExceptions,
   PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT,
 } = require('../lib/payments/payment_exceptions');
 const { isOrderVisibleInKds, toIsoTimestamp, clampOrdersLimit, isAllowedStatusTransition } = require('../lib/orders/kds');
+const { salesReportMessage } = require('../lib/reporting/aggregator');
 const { kdsMirrorDoc, shouldNotifyKitchen } = require('../lib/orders/derived');
 const {
   idempotentOrderDocId,
@@ -1804,6 +1806,398 @@ test('paymongoWebhook records a payment exception and returns 200 when a paid se
   }
 });
 
+test('paymongoWebhook answers 500 (not 200) when the payment-exception write fails, so PayMongo retries', async () => {
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret, paymongoSecret } = require('../lib/secrets');
+  const firestoreMod = require('firebase-admin/firestore');
+  const origSecret = paymongoWebhookSecret.value;
+  const origPaymongoSecret = paymongoSecret.value;
+  const origGetFirestore = firestoreMod.getFirestore;
+  const origFetch = global.fetch;
+  // Transient Firestore failure: every write rejects. The webhook must ask
+  // PayMongo to redeliver (500) instead of acking 200 and losing the
+  // verified money with no reconciliation record (B1).
+  const failingDb = {
+    collection() {
+      return {
+        doc(id) {
+          return {
+            id,
+            path: `paymentExceptions/${id}`,
+            async get() { throw new Error('firestore unavailable'); },
+            async set() { throw new Error('firestore unavailable'); },
+          };
+        },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async (ref) => ref.get(),
+        set: () => { throw new Error('firestore unavailable'); },
+        update: () => {},
+      });
+    },
+  };
+  firestoreMod.getFirestore = () => failingDb;
+  // Orphan paid session (no order reference): the exception write is the
+  // only persistence this event gets.
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      data: {
+        id: 'cs_orphan_retry',
+        attributes: {
+          status: 'paid',
+          reference_number: '',
+          metadata: {},
+          payments: [{ id: 'pay_orphan_retry', attributes: { status: 'paid', amount: 9900, currency: 'PHP' } }],
+          line_items: [{ amount: 9900, currency: 'PHP' }],
+        },
+      },
+    }),
+  });
+  const secret = 'whsec_test_secret';
+  const t = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({
+    data: {
+      attributes: {
+        type: 'checkout_session.payment.paid',
+        data: { id: 'cs_orphan_retry' },
+      },
+    },
+  });
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+  let statusCode = null;
+  let responseBody = null;
+  const req = {
+    method: 'POST',
+    headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+    rawBody: Buffer.from(body),
+    body: JSON.parse(body),
+    ip: '203.0.113.12',
+  };
+  const res = {
+    status(code) { statusCode = code; return this; },
+    send(msg) { responseBody = msg; return this; },
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    paymongoSecret.value = () => 'sk_test_123';
+    await paymongoWebhook(req, res);
+    assert.strictEqual(statusCode, 500, 'a failed exception write must not ack 200 — PayMongo would stop redelivering');
+    assert.strictEqual(responseBody, 'Retry');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    paymongoSecret.value = origPaymongoSecret;
+    firestoreMod.getFirestore = origGetFirestore;
+    global.fetch = origFetch;
+  }
+});
+
+test('countOpenPaymentExceptions counts OPEN via the indexed aggregate, with a bounded fallback scan', async () => {
+  // Indexed path: count() aggregate reports the backlog directly; the
+  // missing-status scan finds nothing (D4 population parity).
+  const indexedDb = {
+    collection() {
+      return {
+        where() {
+          return {
+            count() {
+              return {
+                async get() {
+                  return { data: () => ({ count: 3 }) };
+                },
+              };
+            },
+          };
+        },
+        orderBy() {
+          return {
+            limit: () => ({ async get() { return { docs: [] }; } }),
+            startAfter: () => ({ limit: () => ({ async get() { return { docs: [] }; } }) }),
+          };
+        },
+      };
+    },
+  };
+  assert.deepStrictEqual(await countOpenPaymentExceptions(indexedDb), { count: 3, capped: false });
+
+  // Indexed path includes missing-status rows (writer read-failure path)
+  // that the `status == 'OPEN'` aggregate misses (D4).
+  const withMissingDb = {
+    collection() {
+      const allDocs = [
+        { id: 'a', data: () => ({ status: 'OPEN' }) },
+        { id: 'b', data: () => ({}) },
+        { id: 'c', data: () => ({ status: 'RESOLVED' }) },
+        { id: 'd', data: () => ({ status: '' }) },
+      ];
+      return {
+        where() {
+          return {
+            count() {
+              return {
+                async get() {
+                  return { data: () => ({ count: 1 }) };
+                },
+              };
+            },
+          };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({ async get() { return { docs: allDocs.slice(0, n) }; } }),
+            startAfter: () => ({ limit: () => ({ async get() { return { docs: [] }; } }) }),
+          };
+        },
+      };
+    },
+  };
+  // 1 explicit OPEN (aggregate) + 2 missing-status (b, d) = 3.
+  assert.deepStrictEqual(await countOpenPaymentExceptions(withMissingDb), { count: 3, capped: false });
+
+  // Fallback path: the composite index is missing, so page newest-first;
+  // RESOLVED rows are skipped, legacy rows without a status count as OPEN.
+  const docs = [
+    { id: 'a', data: () => ({ status: 'OPEN' }) },
+    { id: 'b', data: () => ({ status: 'RESOLVED' }) },
+    { id: 'c', data: () => ({}) },
+    { id: 'd', data: () => ({ status: 'OPEN' }) },
+  ];
+  const fallbackDb = {
+    collection() {
+      const missingIndex = () => {
+        const err = new Error('The query requires an index');
+        err.code = 9;
+        throw err;
+      };
+      return {
+        where() {
+          return { count: () => ({ get: async () => missingIndex() }) };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                return { docs: docs.slice(0, n) };
+              },
+            }),
+            startAfter: () => ({
+              limit: (n) => ({
+                async get() {
+                  return { docs: [] };
+                },
+              }),
+            }),
+          };
+        },
+      };
+    },
+  };
+  assert.deepStrictEqual(await countOpenPaymentExceptions(fallbackDb), { count: 3, capped: false });
+
+  // Unexpected failures propagate so the caller can degrade (daily report
+  // omits the line) instead of silently reporting a false zero.
+  const brokenDb = {
+    collection() {
+      return {
+        where() {
+          return {
+            count() {
+              return {
+                async get() {
+                  const err = new Error('boom');
+                  err.code = 'unavailable';
+                  throw err;
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  await assert.rejects(() => countOpenPaymentExceptions(brokenDb), /boom/);
+});
+
+test('countOpenPaymentExceptions reports capped even when the scanned window holds zero OPEN (starved window, D3)', async () => {
+  // 2,500 docs newest-first: the first 2,000 (the scan cap) are all RESOLVED,
+  // older OPEN rows sit past the window. The fallback must report
+  // `capped: true` with count 0 so callers surface "check incomplete"
+  // instead of reading a clean queue.
+  const PAGE = 200;
+  const TOTAL = 2500;
+  const CAP = 2000;
+  const docAt = (i) => ({ id: `d${i}`, data: () => ({ status: i < CAP ? 'RESOLVED' : 'OPEN' }) });
+  const cappedDb = {
+    collection() {
+      return {
+        where() {
+          return {
+            count: () => ({
+              get: async () => {
+                const err = new Error('The query requires an index');
+                err.code = 9;
+                throw err;
+              },
+            }),
+          };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                return { docs: Array.from({ length: Math.min(n, TOTAL) }, (_, k) => docAt(k)) };
+              },
+            }),
+            startAfter: (cursor) => ({
+              limit: (n) => ({
+                async get() {
+                  const start = Number(String(cursor.id).slice(1)) + 1;
+                  const docs = [];
+                  for (let k = start; k < Math.min(start + n, TOTAL); k++) docs.push(docAt(k));
+                  return { docs };
+                },
+              }),
+            }),
+          };
+        },
+      };
+    },
+  };
+  const result = await countOpenPaymentExceptions(cappedDb);
+  assert.strictEqual(result.capped, true);
+  assert.strictEqual(result.count, 0, 'zero OPEN inside the newest window must still report capped, never a clean queue');
+  // Sanity: PAGE is only the fake's page size; the real cap is 2,000.
+  assert.strictEqual(PAGE, 200);
+});
+
+test('salesReportMessage surfaces the OPEN payment-exception backlog only when above zero', () => {
+  const base = {
+    date: '2026-12-10',
+    totalSales: 1000,
+    kioskSales: 600,
+    staffSales: 400,
+    totalOrders: 5,
+    topItems: [{ name: 'Wrap', qty: 2 }],
+  };
+  const withBacklog = salesReportMessage({ ...base, openPaymentExceptions: 2 }, { title: 'Daily Sales Report', footer: 'ok' });
+  assert.match(withBacklog, /2 payment exception\(s\) OPEN/);
+  const clean = salesReportMessage({ ...base, openPaymentExceptions: 0 }, { title: 'Daily Sales Report', footer: 'ok' });
+  assert.doesNotMatch(clean, /payment exception/);
+  const unread = salesReportMessage(base, { title: 'Daily Sales Report', footer: 'ok' });
+  assert.doesNotMatch(unread, /payment exception/);
+  // Capped pre-index scans surface even at count 0 (D3): zero OPEN inside the
+  // newest window must never read as a clean queue.
+  const cappedZero = salesReportMessage(
+    { ...base, openPaymentExceptions: 0, openPaymentExceptionsCapped: true },
+    { title: 'Daily Sales Report', footer: 'ok' },
+  );
+  assert.match(cappedZero, /backlog check incomplete/);
+  const cappedWithCount = salesReportMessage(
+    { ...base, openPaymentExceptions: 2, openPaymentExceptionsCapped: true },
+    { title: 'Daily Sales Report', footer: 'ok' },
+  );
+  assert.match(cappedWithCount, /2 payment exception\(s\) OPEN/);
+  // A capped count is a floor (D8): the line must say "at least", never
+  // present a window count as the exact backlog.
+  assert.match(cappedWithCount, /at least 2 payment exception\(s\) OPEN/);
+});
+
+test('countOpenPaymentExceptions stays uncapped when the scan lands exactly on the cap (probe-empty, D8/D10)', async () => {
+  const CAP = 2000;
+  const docAt = (i) => ({ id: `d${i}`, data: () => ({ status: 'RESOLVED' }) });
+  const page = (docs, afterId) => {
+    const start = afterId == null ? 0 : Number(String(afterId).slice(1)) + 1;
+    return { docs: docs.slice(start, start + docs.length) };
+  };
+  const allDocs = Array.from({ length: CAP }, (_, i) => docAt(i));
+
+  // Fallback path: exactly CAP docs, all RESOLVED → the probe finds nothing
+  // past the cap, so `capped` stays false and count is an exact 0.
+  const exactFallbackDb = {
+    collection() {
+      return {
+        where() {
+          return {
+            count: () => ({
+              get: async () => {
+                const err = new Error('The query requires an index');
+                err.code = 9;
+                throw err;
+              },
+            }),
+          };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                return { docs: allDocs.slice(0, n) };
+              },
+            }),
+            startAfter: (cursor) => ({
+              limit: (n) => ({
+                async get() {
+                  const start = Number(String(cursor.id).slice(1)) + 1;
+                  return { docs: allDocs.slice(start, start + n) };
+                },
+              }),
+            }),
+          };
+        },
+      };
+    },
+  };
+  assert.deepStrictEqual(
+    await countOpenPaymentExceptions(exactFallbackDb),
+    { count: 0, capped: false },
+    'an exact-cap scan of the whole collection must not read as incomplete',
+  );
+
+  // Indexed path: aggregate 0 + missing-status scan exactly at cap with the
+  // probe empty → uncapped, exact 0.
+  const exactIndexedDb = {
+    collection() {
+      return {
+        where() {
+          return {
+            count() {
+              return {
+                async get() {
+                  return { data: () => ({ count: 0 }) };
+                },
+              };
+            },
+          };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                return { docs: allDocs.slice(0, n) };
+              },
+            }),
+            startAfter: (cursor) => ({
+              limit: (n) => ({
+                async get() {
+                  const start = Number(String(cursor.id).slice(1)) + 1;
+                  return { docs: allDocs.slice(start, start + n) };
+                },
+              }),
+            }),
+          };
+        },
+      };
+    },
+  };
+  assert.deepStrictEqual(
+    await countOpenPaymentExceptions(exactIndexedDb),
+    { count: 0, capped: false },
+    'indexed exact-cap missing-status scan with an empty probe stays uncapped',
+  );
+});
+
 test('paidPaymentAmountCentavos accepts PHP or omitted currency and rejects non-PHP currencies', () => {
   assert.strictEqual(
     paidPaymentAmountCentavos([{ id: 'p1', attributes: { status: 'paid', amount: 15000, currency: 'PHP' } }]),
@@ -2119,6 +2513,54 @@ test('settleVerifiedPaidSession returns typed outcomes and records exceptions on
   assert.strictEqual(refused.status, 'refused');
   assert.strictEqual(refused.reason, 'session_mismatch');
   assert.strictEqual(exceptions.length, 2);
+  // Successful exception writes do not flag a persist failure (B1).
+  assert.strictEqual(mismatch.exceptionPersistFailed, false);
+  assert.strictEqual(refused.exceptionPersistFailed, false);
+});
+
+test('settleVerifiedPaidSession flags exceptionPersistFailed when the durable write fails (webhook must retry)', async () => {
+  const orderRef = { id: 'ord_settle_3' };
+  const payments = [{ id: 'pay_1', attributes: { status: 'paid', amount: 15000, currency: 'PHP' } }];
+  const failingRecord = async () => { throw new Error('firestore unavailable'); };
+
+  // Amount-mismatch branch (verify_callable / checkout_reuse sources).
+  const mismatch = await settleVerifiedPaidSession(
+    {
+      orderRef, orderDocId: 'ord_settle_3', sessionId: 'cs_2', payments,
+      referenceNumber: 'LU-3', source: 'verify_callable', expectedTotalPhp: 200,
+    },
+    { db: {}, markPaid: async () => { throw new Error('must not run'); }, recordException: failingRecord },
+  );
+  assert.strictEqual(mismatch.status, 'amount_mismatch');
+  assert.strictEqual(mismatch.exceptionPersistFailed, true);
+
+  // Refusal branch (webhook source): the outcome stays 'refused' so callers
+  // keep today's handling, but the webhook maps the flag to a 500 retry.
+  const refused = await settleVerifiedPaidSession(
+    { orderRef, orderDocId: 'ord_settle_3', sessionId: 'cs_2', payments, referenceNumber: 'LU-3', source: 'webhook' },
+    {
+      db: {},
+      markPaid: async (_ref, _pid, _refNo, _sid, _amt, opts) => {
+        opts?.onRefusal?.({ reason: 'paid_amount_mismatch' });
+        return { transitioned: false, alreadyPaid: false };
+      },
+      recordException: failingRecord,
+    },
+  );
+  assert.strictEqual(refused.status, 'refused');
+  assert.strictEqual(refused.exceptionPersistFailed, true);
+
+  // Invalid-amount branch: no integer paid amount at all.
+  const invalid = await settleVerifiedPaidSession(
+    {
+      orderRef, orderDocId: 'ord_settle_3', sessionId: 'cs_2',
+      payments: [{ id: 'pay_1', attributes: { status: 'paid', currency: 'PHP' } }],
+      referenceNumber: 'LU-3', source: 'webhook',
+    },
+    { db: {}, markPaid: async () => ({ transitioned: true, alreadyPaid: false }), recordException: failingRecord },
+  );
+  assert.strictEqual(invalid.status, 'invalid_amount');
+  assert.strictEqual(invalid.exceptionPersistFailed, true);
 });
 
 test('markOrderPaidOnce settles a session rotated out of the retention list only when bindings are verified', async () => {

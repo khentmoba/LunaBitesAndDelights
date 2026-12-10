@@ -171,6 +171,109 @@ test('syncCartWithOverrides keeps multi-select flavour surcharges', () => {
   assert.equal(synced.updated[0].price, 110);
 });
 
+test('syncCartWithOverrides drops multi-select lines with an empty variant instead of forcing a cart wipe', () => {
+  const multi = {
+    id: 'multi_1',
+    name: 'Mix and match',
+    price: 100,
+    allowMultiSelect: true,
+    maxSelect: 2,
+    variants: [
+      { label: 'Purple Taro', price: 10 },
+      { label: 'Cookies N Cream', price: 0 },
+    ],
+  };
+  // Hand-edited/legacy cart line: empty variant on a multi-select item. The
+  // server rejects it as an invalid variant and checkout recovery wipes the
+  // whole cart; sync must drop the single line with the removed message (B3).
+  const line = {
+    id: '1',
+    menuItemId: 'multi_1',
+    name: 'Mix and match',
+    emoji: '',
+    imageUrl: '',
+    variant: '',
+    price: 100,
+    quantity: 1,
+  };
+  const synced = syncCartWithOverrides([line], [multi], {});
+  assert.deepEqual(synced.removedNames, ['Mix and match']);
+  assert.equal(synced.updated.length, 0);
+});
+
+test('syncCartWithOverrides drops malformed multi-select variants the server rejects (trailing comma, duplicates, over-max)', () => {
+  const multi = {
+    id: 'multi_1',
+    name: 'Mix and match',
+    price: 100,
+    allowMultiSelect: true,
+    maxSelect: 2,
+    variants: [
+      { label: 'Purple Taro', price: 10 },
+      { label: 'Cookies N Cream', price: 0 },
+    ],
+  };
+  const cartLine = (variant, price) => ({
+    id: '1',
+    menuItemId: 'multi_1',
+    name: 'Mix and match',
+    emoji: '',
+    imageUrl: '',
+    variant,
+    price,
+    quantity: 1,
+  });
+  // Each shape below is rejected server-side as `Invalid variant`
+  // (create_checkout.ts validateAndPriceItems): empty segments, duplicates,
+  // over-maxSelect. Sync must drop the line, not reprice it (D2).
+  for (const [variant, price] of [
+    ['Purple Taro,', 110],
+    [',Purple Taro', 110],
+    ['Purple Taro, ,Cookies N Cream', 110],
+    ['Purple Taro, Purple Taro', 120],
+    ['Purple Taro, Cookies N Cream, Purple Taro', 120],
+  ]) {
+    const synced = syncCartWithOverrides([cartLine(variant, price)], [multi], {});
+    assert.deepEqual(synced.removedNames, ['Mix and match'], `variant "${variant}" must drop, not reprice`);
+    assert.equal(synced.updated.length, 0);
+  }
+  // A well-formed two-flavour line still reprices to base + surcharges.
+  const good = syncCartWithOverrides([cartLine('Purple Taro, Cookies N Cream', 100)], [multi], {});
+  assert.equal(good.updated.length, 1);
+  assert.equal(good.updated[0].price, 110);
+
+  // Missing `maxSelect` defaults to 1 server-side (catalog default), so a
+  // two-label line on an item without an explicit max must drop, not
+  // reprice — otherwise checkout rejects it and wipes the cart (D7).
+  const noMax = {
+    id: 'multi_2',
+    name: 'Large Fries',
+    price: 85,
+    allowMultiSelect: true,
+    variants: [
+      { label: 'Cheese', price: 10 },
+      { label: 'Sour Cream', price: 10 },
+    ],
+  };
+  const twoFlavour = {
+    id: '2',
+    menuItemId: 'multi_2',
+    name: 'Large Fries',
+    emoji: '',
+    imageUrl: '',
+    variant: 'Cheese, Sour Cream',
+    price: 105,
+    quantity: 1,
+  };
+  const droppedOverMax = syncCartWithOverrides([twoFlavour], [noMax], {});
+  assert.deepEqual(droppedOverMax.removedNames, ['Large Fries']);
+  assert.equal(droppedOverMax.updated.length, 0);
+  const oneFlavour = { ...twoFlavour, variant: 'Cheese', price: 95 };
+  const kept = syncCartWithOverrides([oneFlavour], [noMax], {});
+  assert.equal(kept.updated.length, 1);
+  assert.equal(kept.updated[0].price, 95);
+});
+
 test('syncCartWithOverrides drops lines whose variant no longer resolves (server would wipe the cart otherwise)', () => {
   const wrap = {
     id: 's1',

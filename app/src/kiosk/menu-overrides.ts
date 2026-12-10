@@ -335,19 +335,34 @@ export function syncCartWithOverrides(
     if (eff.variants?.length && eff.allowMultiSelect) {
       // Multi-select lines are priced as the sum of the chosen variant prices
       // plus the base price; re-pricing to the bare base silently drops every
-      // flavour surcharge the customer already saw.
-      const chosen = line.variant.split(',').map((s) => s.trim()).filter(Boolean);
+      // flavour surcharge the customer already saw. Mirror the server's
+      // `validateAndPriceItems` checks exactly (empty segments, duplicates,
+      // over-max, unknown labels all reject as `Invalid variant`): a looser
+      // client check reprices a line the server then rejects, and checkout
+      // recovery wipes the whole cart — the outcome B3 exists to prevent.
+      const parts = line.variant.split(',').map((s) => s.trim());
+      // Mirror the server catalog default: a missing `maxSelect` means 1
+      // (tool/sync-menu-catalog.mjs), not unlimited — a two-flavour Large
+      // Fries line must drop here instead of tripping the server's
+      // `Invalid variant` cart wipe (D7).
+      const maxSelect = typeof eff.maxSelect === 'number' && eff.maxSelect > 0 ? eff.maxSelect : 1;
       let sum = typeof eff.price === 'number' ? eff.price : 0;
       let matched = 0;
-      for (const label of chosen) {
+      for (const label of parts) {
         const v = eff.variants.find((x) => x.label === label);
         if (v) {
           sum += v.price;
           matched += 1;
         }
       }
-      if (chosen.length > 0 && matched === chosen.length) nextPrice = sum;
-      else if (chosen.length > 0) unresolvedVariant = true;
+      const wellFormed =
+        parts.length > 0 &&
+        parts.every((label) => label.length > 0) &&
+        parts.length <= maxSelect &&
+        new Set(parts).size === parts.length &&
+        matched === parts.length;
+      if (wellFormed) nextPrice = sum;
+      else unresolvedVariant = true;
     } else if (eff.variants?.length) {
       const v = eff.variants.find((x) => x.label === line.variant);
       if (v) nextPrice = v.price;

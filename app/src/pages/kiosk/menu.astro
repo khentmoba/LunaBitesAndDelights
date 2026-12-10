@@ -449,12 +449,19 @@ function writePhotosMirror(idsKey: string, customItems: MenuConfigData['customIt
 // transient failure recovers in place instead of requiring a reload.
 function fetchLiveConfig(): Promise<MenuConfigData | null> {
   // Slim public doc (no base64 photos): prices and stock paint fast. Custom-
-  // item photos still come from the full doc. Fetches are independent, so
-  // start the full-doc fetch alongside the slim one (F6): only a genuine
-  // slim failure paints the warn banner; photo bytes stay best-effort below.
-  const fullFetch = fetchMenuConfig(fetch, undefined, { throwOnError: true })
-    .then((full) => ({ full, error: null as unknown }))
-    .catch((error: unknown) => ({ full: null as MenuConfigData | null, error }));
+  // item photos still come from the full doc. The full-doc fetch starts only
+  // when the slim doc shows a photo this device lacks (P1): fetching it
+  // unconditionally paid the full ~900 KB photo doc on every menu load, even
+  // with zero custom items or a fresh photo mirror. Only a genuine slim
+  // failure paints the warn banner; photo bytes stay best-effort below.
+  type FullFetchResult = { full: MenuConfigData | null; error: unknown };
+  let fullFetch: Promise<FullFetchResult> | null = null;
+  const startFullFetch = (): Promise<FullFetchResult> => {
+    fullFetch ??= fetchMenuConfig(fetch, undefined, { throwOnError: true })
+      .then((full): FullFetchResult => ({ full, error: null as unknown }))
+      .catch((error: unknown): FullFetchResult => ({ full: null, error }));
+    return fullFetch;
+  };
   return fetchPublicMenuConfig(fetch, { throwOnError: true }).then(async (config) => {
     $<HTMLElement>('[data-config-warn]').hidden = true;
     if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
@@ -473,11 +480,11 @@ function fetchLiveConfig(): Promise<MenuConfigData | null> {
         const mirrored = readPhotosMirror();
         let full: MenuConfigData;
         if (mirrored && mirrored.idsKey === idsKey) {
-          // Mirror is fresh: the parallel full fetch is wasted bytes, but it
-          // has already started (shared cache makes it a no-op for paint).
+          // Mirror is fresh: the full doc was never fetched (P1), so the
+          // mirrored bytes are the only photo source needed.
           full = { items: {}, customItems: mirrored.customItems };
         } else {
-          const settled = await fullFetch;
+          const settled = await startFullFetch();
           if (settled.error) throw settled.error;
           full = settled.full ?? { items: {}, customItems: {} };
         }

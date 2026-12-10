@@ -1,43 +1,96 @@
-# Audit fixes validation (2026-12-10)
+# Audit fixes — verified money, cart sync, menu fetch, backlog visibility (2026-12-10)
 
-End-to-end validation evidence for the audit-fix branch (`t3/bugfix-audit-and-full-send`).
+A same-model (Muse Ember 1.1, max thinking) read-only audit of the repo
+found six code-fixable issues. This change fixes all six. The remaining
+production-gated items (composite index deploys, `config/menuPublic` seed,
+alert rules) are documented in `docs/DEPLOYMENT_STATE.md` section 8 and
+need explicit owner instruction plus a coordinated deploy.
 
-## What changed
+## Findings fixed
 
-- Daily sales report: on total sent-state persist failure, record `deliveredChatIds` on the guard doc (mirrors `manual_report.ts` and `send_notification.ts`), so a cold retry after lease expiry skips chats that already received the report instead of re-sending.
-- Retired legacy menu items (`LEGACY_MENU_PRICES`, 16 items) removed from the server price list in `create_checkout.ts`. Stale cached clients now hit the existing price-mismatch → cart-refresh path instead of ordering discontinued food at frozen prices.
-- Non-staff `Delivery` orders require pinned coordinates in `place_order.ts` (previously address text only). The kiosk already blocks confirm until pinned; staff POS keeps its exemption.
-- `submitFeedback` charges its fixed-window rate limit before validation and before the idempotency Firestore read, and refunds the slot when a fingerprint-matching duplicate returns the saved note. Malformed floods and idempotency probing now cost budget.
-- Storefront (`menu-overrides.js`, `home-overrides.js`): when the live config fetch fails on both endpoints (primary rejection, HTTP failure resolving to a null doc, or missing `fields`), unhide the new `data-config-warn` note in both storefront pages instead of silently showing stale prices. Primary-fetch rejection now also falls through to the fallback endpoint instead of skipping it.
-- CSP (`firebase.json`): `connect-src` gains `wss://*.googleapis.com wss://*.firebaseio.com` on both hosting header blocks, so Firestore's WebSocket transport is not CSP-blocked into silent long-polling.
-- Fee sheet (`fee-sheet.ts`): if `dialog.showModal()` throws, the singleton unwinds (`finish(null)`, dialog removed) instead of wedging every later `openFeeSheet()` on a never-settling promise.
-- Staff PIN (`verify_staff.ts`): `updateStaffPin` refuses to take over a PIN whose index owner has a `pinHash` but no `pinFingerprint` (closes the legacy index-steal race); `fetchAllStaffAccountDocs` logs an error when the 500-account scan bound is hit.
+- **B1 (bug):** a verified GCash payment that could not attach to an order
+  could vanish. The webhook and `settleVerifiedPaidSession` swallowed a
+  failed `paymentExceptions` write and still acked PayMongo with 200, so
+  PayMongo stopped redelivering and no reconciliation record existed.
+  `settlement.ts` now surfaces `exceptionPersistFailed` on the outcome
+  instead of swallowing the failure; the webhook answers 500 in that case
+  (the writer is idempotent by session-derived doc id, so the retry is
+  safe). The unattachable-session branch in `webhook.ts` gets the same
+  treatment directly. The verify callable and checkout reuse keep the
+  log-and-continue behavior, since their clients retry and re-record.
+  Proof: `functions/test/payment_reconciliation.test.js` — new webhook
+  test (500 + `Retry` on a failing write), settlement flag tests on all
+  three exception branches, and the clean-write path still reports `false`.
+- **B2 (bug):** a stored GCash checkout draft with no in-flight payment
+  restored as GCash and reached checkout through the disabled "coming
+  soon" tile. `normalizeDraft` tested the raw `pendingDocId` while the
+  output field was validated, so a numeric or oversized id kept GCash with
+  `pendingDocId: null`. The validated (trimmed) id is now computed once
+  and used for both the guard and the output. GCash survives only with a
+  real pending order or the cancellation flag, preserving the idempotency
+  key for confirmed in-flight payments.
+  Proof: `test/site/kiosk.test.mjs` — numeric, oversize, and
+  whitespace-only pending ids all coerce to Cash.
+- **B3/D2/D7 (bug):** multi-select cart lines that the server rejects as
+  `Invalid variant` wiped the whole cart at checkout. Sync now mirrors
+  `validateAndPriceItems` exactly: unfiltered trimmed parts, no empty
+  segments, distinct labels, at most `maxSelect`, all labels known. A
+  missing `maxSelect` defaults to 1 (the server catalog default) instead
+  of unlimited.
+  Proof: `test/site/menu-overrides.test.mjs` — trailing-comma,
+  leading-comma, empty-segment, duplicate, over-max, and no-`maxSelect`
+  fixtures drop the line; well-formed lines still reprice.
+- **P1 (performance):** the kiosk menu page downloaded the full ~900 KB
+  menu doc (base64 photos) on every load even when no photo bytes were
+  needed. `fetchLiveConfig` now starts the full fetch only when the slim
+  doc shows a custom photo this device lacks, mirroring the staff menu
+  manager. A fresh photo mirror makes the fetch a no-op for paint.
+  Verification: the menu page renders identically at 390px (screenshot
+  below, published to the `evidence` branch); typecheck, build, and site
+  tests pass.
+- **R1 (reliability):** best-effort staff writes swallowed errors
+  silently (`lastLoginAt` stamps, login-attempt clears, rate-limit budget
+  clears, slot refunds). They stay non-fatal but now log, so a Firestore
+  degradation window is visible instead of surfacing as confusing lockouts.
+- **R2/D3/D4/D8/D10/D11 (observability):** the daily sales report now
+  surfaces the OPEN payment-exception backlog. `countOpenPaymentExceptions`
+  counts the same population on both paths (indexed aggregate plus
+  missing-status rows from the writer's read-failure path), propagates the
+  capped flag, and probes one extra doc at the scan cap so an exact-cap
+  scan stays uncapped while a truncated one reads "at least N" or "check
+  incomplete", never a clean queue. Both the aggregator and the quiet-day
+  null-report path carry the line.
+  Proof: `functions/test/payment_reconciliation.test.js` (flagged/capped/
+  exact-cap cases) and `functions/test/hardening_baseline.test.js`
+  (quiet-day "at least" line).
+
+## Review loop
+
+Three rounds, same model at max thinking, fresh reviewers. Round 1:
+CHANGES (D1 blocker, D2/D3 should, D4–D6 nits) → all fixed, D6 ignored
+after triage. Round 2: CHANGES (D7 blocker on the `maxSelect` default,
+D8 carried-over nit) → fixed, D9 ignored after triage. Round 3
+(diff-only): SHIP, with two nits (D10 coverage, D11 exact-cap shortcut)
+fixed before filing. Final ledger: no open blocker or should.
 
 ## Validation
 
-- `npm run ci` (full): all 14 executed steps pass — TypeScript builds, Astro type check, promise lint, storefront build, function unit tests, surface audits, storefront tests, Firestore rules emulator suite, derived-views emulator suite, and the emulator-backed real-Chrome order/staff/fees/nav E2E suites. The gitleaks and PR-proof steps run in CI only.
-- The E2E ordering flow exercises the new coordinate gate and server-authoritative pricing end to end (order placed, paid via test flow, receipt rendered) against the ephemeral emulators.
-- Two-round review loop (fresh reader, Muse Ember 1.1 at max thinking): round 1 CHANGES (blocker: an `in` + `orderBy` KDS fast-path query needing the undeployed composite index — reverted; should: storefront warning missed the null-doc path — fixed), round 2 SHIP with one triage-ignored nit (coordinate gate ordering vs idempotency read; unreachable via the shipped kiosk).
-- Storefront screenshots below were captured from the built app (`build/app`) in headless Chrome with `firestore.googleapis.com` blocked, so both override endpoints fail and the warning note becomes visible. The DOM check `[data-config-warn]` unhidden passed on both pages at all three widths.
+- `npm run ci -- --verbose` — all 14 executed steps pass (site
+  typecheck/lint/build/tests, functions build/test/lint, Firestore rules
+  and derived-views emulator tests, E2E order/staff/fees/nav 53/53 in
+  real Chrome). Skipped: gitleaks (Linux-only, runs in CI).
+- `npm test` (functions): 323/323.
+- Menu screenshot at 390px verified by eye (see PR evidence image):
+  the page renders identically with the deferred full-doc fetch.
 
-## Storefront config-warning screenshots
+## Not done (production-gated)
 
-![menu-390.png](https://github.com/khentmoba/LunaBitesAndDelights/blob/evidence/docs/evidence/storefront-config-warn/menu-390.png?raw=true)
-
-![menu-768.png](https://github.com/khentmoba/LunaBitesAndDelights/blob/evidence/docs/evidence/storefront-config-warn/menu-768.png?raw=true)
-
-![menu-1440.png](https://github.com/khentmoba/LunaBitesAndDelights/blob/evidence/docs/evidence/storefront-config-warn/menu-1440.png?raw=true)
-
-![home-390.png](https://github.com/khentmoba/LunaBitesAndDelights/blob/evidence/docs/evidence/storefront-config-warn/home-390.png?raw=true)
-
-![home-768.png](https://github.com/khentmoba/LunaBitesAndDelights/blob/evidence/docs/evidence/storefront-config-warn/home-768.png?raw=true)
-
-![home-1440.png](https://github.com/khentmoba/LunaBitesAndDelights/blob/evidence/docs/evidence/storefront-config-warn/home-1440.png?raw=true)
-
-## Known follow-ups (production-gated, intentionally not in this PR)
-
-- SEC-02: delete legacy `pasugo_errands`/`pasugo_sessions`/`riders` rules blocks + orphaned indexes, then `firebase deploy --only firestore:rules,firestore:indexes` (`docs/DEPLOYMENT_STATE.md` §4/§8).
-- SEC-04: enable `enforceAppCheck: true` on the five public callables only after Console metrics confirm zero legitimate drops (§3).
-- `STAFF_PIN_PEPPER`: provision the secret, then bind `defineSecret('STAFF_PIN_PEPPER')` on `verifyStaff`/`updateStaffPin` and deploy functions (§1/§8).
-- REL-01/PERF-01/R-03: composite index rollouts (`(status, ts)`, `paymentExceptions` TTL override, `(paymentStatus, timestamp)`) with their coordinated query switches (§8).
-- Ordering flow note: regression-suite tests that assert behavior via source-text regexes (audit finding 10) and fixed-sleep E2E parity suites (finding 13) were left as-is; converting them is a separate test-infra change, not a runtime fix.
+- Deploy `firestore:indexes` (KDS status/ts, paymentExceptions
+  status/lastSeenAt, unpaid-expiry orderBy, TTL overrides) — `docs/DEPLOYMENT_STATE.md`
+  section 8 (REL-01, PERF, R-03, REL-02). The code already degrades
+  gracefully without them.
+- Seed `config/menuPublic` so fresh deploys skip the 404 + full-doc
+  fallback (P3, ops only, no code change).
+- Cloud Monitoring alert for a sustained OPEN backlog (R2 remainder;
+  the daily report now surfaces the count, so this is a paging gap, not
+  a visibility gap).
