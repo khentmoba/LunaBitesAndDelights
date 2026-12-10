@@ -221,13 +221,13 @@ test('the GCash handoff rejects a stale or hand-edited pending order', () => {
   assert.match(page, /if \(!validPending\(pending\)\) \{[\s\S]*?save\(PENDING, null\);[\s\S]*?location\.replace\('\/kiosk\/checkout\/'\);/);
   assert.match(
     page,
-    /verifyCheckoutPayment',\s*\{\s*orderDocId:\s*p\.orderDocId,\s*orderId:\s*p\.orderId,\s*checkoutSessionId:\s*sessionId\s*\},\s*30\)/,
-    'anonymous payment verification must send the order proof returned by placeOrder within 30s',
+    /verifyCheckoutPayment',\s*\{\s*orderDocId:\s*p\.orderDocId,\s*orderId:\s*p\.orderId,\s*checkoutSessionId:\s*sessionId\s*\},\s*45\)/,
+    'anonymous payment verification must send the order proof returned by placeOrder within 45s',
   );
   assert.match(
     page,
-    /createCheckoutSession',\s*\{[\s\S]*?customerPhone:\s*p\.customerPhone,?\s*\},\s*30\)/,
-    'checkout creation must allow 30s for the sequential stored-session re-check + POST',
+    /createCheckoutSession',\s*\{[\s\S]*?customerPhone:\s*p\.customerPhone,?\s*\},\s*60\)/,
+    'checkout creation must allow 60s for the sequential stored-session re-check + POST',
   );
 });
 

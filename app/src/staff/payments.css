@@ -200,6 +200,29 @@
   cursor: pointer;
 }
 
+.spay__resolve {
+  margin-top: 10px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius);
+  border: 1.5px solid var(--pink-ink);
+  background: #fff;
+  color: var(--pink-ink);
+  font: 700 14px/1 var(--print);
+  cursor: pointer;
+}
+
+.spay__resolve:hover:not(:disabled) {
+  border-color: var(--plate);
+  color: var(--plate);
+}
+
+.spay__resolve:disabled {
+  border-color: var(--rule);
+  color: var(--ink-muted);
+  cursor: default;
+}
+
 .spay__banner {
   margin: 0 0 12px;
   padding: 10px 12px;

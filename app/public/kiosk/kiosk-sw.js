@@ -1,7 +1,11 @@
 // Kiosk service worker: serves immutable bundles, fonts, and menu images
 // cache-first and kiosk HTML stale-while-revalidate for near-instant repeat
 // loads on slow mobile networks. Leaves luna-staff-* caches untouched.
-const CACHE = 'luna-kiosk-v3';
+// This worker shares the /kiosk/ scope with the Flutter retire script
+// (sw.js); bump CACHE to v4 so the retired Flutter caches are swept once on
+// activate (they can never be reached by sw.js again once this registration
+// replaces it).
+const CACHE = 'luna-kiosk-v4';
 const MAX_ASSET_ENTRIES = 260;
 const MAX_NAV_ENTRIES = 12;
 /** Offline fallback shells: an evicted page recovers to the splash instead of Response.error(). */
@@ -20,7 +24,15 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('luna-kiosk-') && k !== CACHE)
+            .filter(
+              (k) =>
+                !k.startsWith('luna-staff-') &&
+                k !== CACHE &&
+                // Legacy Flutter kiosk caches (flutter precache etc.): once
+                // this worker is registered, the retire script at /kiosk/sw.js
+                // can never install again, so sweep them here exactly once.
+                (k.startsWith('luna-kiosk-') || k.startsWith('flutter-') || k === 'flutter_service_worker.js'),
+            )
             .map((k) => caches.delete(k)),
         ),
       )

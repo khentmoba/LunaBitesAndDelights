@@ -378,6 +378,9 @@ export async function fetchActiveOrders(
   // 7-day lookback so yesterday's active and history orders are never cut off
   const lookbackThreshold = new Date(nowMs - 7 * 24 * 60 * 60 * 1000);
   const useMirror = opts.useMirror ?? await isDailyStatsBackfilled(db);
+  // Docs the fast path already read count against the fallthrough scan
+  // budget, so a truncation never reads a second MAX_SCAN_DOCS worth.
+  let prescanned = 0;
 
   // Fast path: active-only KDS queries use a single-field `status in [...]`
   // query (no composite index needed), reading only live tickets instead of
@@ -390,6 +393,7 @@ export async function fetchActiveOrders(
       q = q.select(...SUMMARY_KDS_FIELDS);
     }
     const snapshot = await q.get();
+    prescanned = snapshot.docs.length;
     const lookbackMs = lookbackThreshold.getTime();
     const truncated = snapshot.docs.length > MAX_SCAN_DOCS;
     if (!truncated) {
@@ -421,13 +425,20 @@ export async function fetchActiveOrders(
 
   const orders: Record<string, any>[] = [];
   let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
-  let scanned = 0;
-  let truncated = false;
+  let scanned = prescanned;
+  // The fast path only falls through when it truncated, so the scan below
+  // starts at (or just past) the budget. It may still make ONE page of reads:
+  // the page size is bounded by maxDocs, and serving the newest tickets (with
+  // truncated=true) beats blanking the board on every poll while the live
+  // window is oversized. Worst case is 2001 + pageSize reads, not 2001 + 2000.
+  let truncated = prescanned > MAX_SCAN_DOCS;
+  let fallthroughPages = 0;
 
   while (orders.length < maxDocs) {
     // Every iteration either stops or advances the cursor by a whole page, so
     // this budget is the only termination guard the scan needs.
-    if (scanned >= MAX_SCAN_DOCS) {
+    const overBudget = scanned >= MAX_SCAN_DOCS && fallthroughPages >= 1;
+    if (overBudget) {
       truncated = true;
       break;
     }
@@ -448,6 +459,7 @@ export async function fetchActiveOrders(
     const snapshot = await q.get();
     if (snapshot.empty) break;
     scanned += snapshot.docs.length;
+    fallthroughPages += 1;
 
     const eligibleDocs = snapshot.docs
       .filter((doc) => {

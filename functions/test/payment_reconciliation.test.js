@@ -206,6 +206,65 @@ test('getPaymentExceptions is staff-only and lists OPEN newest-first with bounds
   }
 });
 
+// H2: without the composite index the fallback must page past a newest-first
+// window full of RESOLVED rows instead of starving older OPEN exceptions.
+test('getPaymentExceptions fallback pages past RESOLVED rows to find OPEN', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mk = (id, status, day) => ({
+    id,
+    data: () => ({
+      sessionId: `cs_${id}`,
+      paymentId: `pay_${id}`,
+      orderDocId: `ord_${id}`,
+      referenceNumber: `LU-${id}`,
+      paidCentavos: 6000,
+      expectedCentavos: 6000,
+      reason: 'amount_mismatch',
+      source: 'webhook',
+      status,
+      lastSeenAt: `2026-12-${String(day).padStart(2, '0')}T05:00:00.000Z`,
+    }),
+  });
+  // 405 RESOLVED (days 1..28 reused with suffixes) newer than one old OPEN:
+  // the old single-window fallback (newest 400) would never surface it.
+  const resolved = [];
+  for (let i = 0; i < 405; i++) resolved.push(mk(`r${i}`, 'RESOLVED', 10 + (i % 18)));
+  const oldOpen = mk('ancient-open', 'OPEN', 1);
+  const all = [...resolved, oldOpen].sort((a, b) => (a.data().lastSeenAt < b.data().lastSeenAt ? 1 : -1));
+  const indexOf = (doc) => all.indexOf(doc);
+  const col = {
+    where() {
+      return { orderBy() { return { limit() { return { async get() { const e = new Error('requires an index'); e.code = 9; throw e; } }; } }; } };
+    },
+    orderBy(field, dir) {
+      assert.strictEqual(field, 'lastSeenAt');
+      assert.strictEqual(dir, 'desc');
+      let afterIdx = -1;
+      const query = {
+        startAfter(doc) { afterIdx = indexOf(doc); return query; },
+        limit(n) {
+          return {
+            async get() {
+              return { docs: all.slice(afterIdx + 1, afterIdx + 1 + n) };
+            },
+          };
+        },
+      };
+      return query;
+    },
+  };
+  firestoreMod.getFirestore = () => ({ collection: () => col });
+  const asStaff = (data) => ({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  try {
+    const res = await getPaymentExceptions.run(asStaff({ status: 'OPEN', limit: 5 }));
+    assert.strictEqual(res.success, true);
+    assert.deepStrictEqual(res.exceptions.map((e) => e.id), ['ancient-open'], 'paged fallback must reach the old OPEN beyond the newest-400 window');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('resolvePaymentException is staff-only, marks OPEN resolved, and leaves resolved docs terminal', async () => {
   const firestoreMod = require('firebase-admin/firestore');
   const origGetFirestore = firestoreMod.getFirestore;

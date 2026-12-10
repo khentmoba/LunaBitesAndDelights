@@ -260,6 +260,16 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       return;
     }
     exceptions = exceptions.filter((e) => e.id !== tile.id);
+    // The Payments queue caches each filter view (payments:{filter}); drop
+    // those entries so it does not repaint this item as OPEN until refresh.
+    for (const f of ['OPEN', 'RESOLVED', 'ALL'] as const) {
+      const cached = peekCache<{ exceptions: { id: string; status: string }[] }>(`payments:${f}`);
+      if (!cached) continue;
+      const next = cached.exceptions
+        .filter((e) => !(f === 'OPEN' && e.id === tile.id))
+        .map((e) => (e.id === tile.id ? { ...e, status: 'RESOLVED' } : e));
+      writeCache(`payments:${f}`, { exceptions: next });
+    }
     render();
     snack('Payment exception resolved.', { color: SUCCESS, square: true });
   }

@@ -1146,7 +1146,7 @@ test('every checkout session write backfills the original session id for legacy 
 test('kiosk board scan budget, staff PIN budget and mirror TTL stay inside their limits', () => {
   const kdsSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/kds.ts'), 'utf8');
   assert.match(kdsSrc, /export const MAX_SCAN_DOCS = 2000/);
-  assert.match(kdsSrc, /if \(scanned >= MAX_SCAN_DOCS\) \{\s*truncated = true;\s*break;/);
+  assert.match(kdsSrc, /if \(overBudget\) \{\s*truncated = true;\s*break;/);
   assert.match(kdsSrc, /scanned \+= snapshot\.docs\.length;/);
   assert.match(kdsSrc, /return \{ success: true, orders, scanned, truncated \};/);
   assert.match(kdsSrc, /getActiveOrders stopped after scanning/);

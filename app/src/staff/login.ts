@@ -114,7 +114,11 @@ export function mountLogin(root: HTMLElement): () => void {
     loading = true;
     render();
     try {
-      const data = await callFn<VerifyResult>('verifyStaff', params, 30);
+      // 60s: the server's fallback path for never-indexed PINs scans up to
+      // 500 hashes at low concurrency, which can exceed the 30s default on a
+      // cold instance even though the server would still succeed (and
+      // backfill the index, making the retry fast).
+      const data = await callFn<VerifyResult>('verifyStaff', params, 60);
       if (disposed) return;
       if (data.success !== true) {
         error = data.message ?? failure;

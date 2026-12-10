@@ -34,7 +34,7 @@ import { glyph } from '../../kiosk/icons';
         <p class="gc-body" data-summary></p>
         <button type="button" class="btn-filled gc-icon-btn gc-open" data-open><span class="icon" aria-hidden="true">{glyph('open_in_new_rounded')}</span>OPEN PAYMENT PAGE</button>
         <button type="button" class="btn-filled gc-icon-btn gc-open" data-retry-payment hidden><span class="icon" aria-hidden="true">{glyph('refresh_rounded')}</span>RETRY PAYMENT</button>
-        <p class="gc-verify-error" data-verify-error hidden><span class="icon" aria-hidden="true">{glyph('error_outline_rounded')}</span><span data-verify-text></span></p>
+        <p class="gc-verify-error" data-verify-error role="alert" hidden><span class="icon" aria-hidden="true">{glyph('error_outline_rounded')}</span><span data-verify-text></span></p>
         <button type="button" class="btn-filled gc-icon-btn" data-paid><span class="icon" aria-hidden="true" data-paid-icon>{glyph('check_circle_outline_rounded')}</span><span data-paid-label>I HAVE PAID — VIEW RECEIPT</span></button>
         <button type="button" class="gc-outlined" data-cancel data-cancel-pay>CANCEL PAYMENT</button>
       </div>
@@ -53,6 +53,7 @@ body { overflow: hidden; }
 .gc-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .gc-state[hidden] { display: none; }
 .gc-spinner { width: 36px; height: 36px; border: 4px solid var(--plate); border-right-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .gc-spinner { animation-duration: 2.4s; } }
 .gc-wait { margin: 16px 0 0; font-size: 14px; color: var(--ink-soft); letter-spacing: .25px; }
 
 .gc-card { width: 100%; max-width: calc(460px + 48px); margin: auto; padding: 24px; display: flex; flex-direction: column; align-items: center; text-align: center; }
@@ -164,7 +165,10 @@ async function start(p: PendingPayment) {
   show('loading');
   $<HTMLButtonElement>('[data-retry]').disabled = true;
   try {
-    // 30s: creation can re-check a stored session (10s) then POST (10s) sequentially.
+    // 60s: worst case is cold start + order/config reads + a stored-session
+    // re-check (10s) then the PayMongo POST (10s) sequentially; 30s could
+    // abort the client while the server still creates/reuses the session
+    // (retry recovers via reuse, but the first attempt would spuriously fail).
     const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean }>('createCheckoutSession', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
@@ -172,7 +176,7 @@ async function start(p: PendingPayment) {
       items: p.items,
       customerName: p.customerName,
       customerPhone: p.customerPhone,
-    }, 30);
+    }, 60);
     if (data.alreadyPaid === true) {
       cart.clear();
       save(DRAFT, null);
@@ -215,7 +219,7 @@ async function verify(p: PendingPayment) {
   setVerifying(true);
   setVerifyError(null);
   try {
-    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', { orderDocId: p.orderDocId, orderId: p.orderId, checkoutSessionId: sessionId }, 30);
+    const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', { orderDocId: p.orderDocId, orderId: p.orderId, checkoutSessionId: sessionId }, 45);
     if (res.paid === true) {
       cart.clear();
       save(DRAFT, null);

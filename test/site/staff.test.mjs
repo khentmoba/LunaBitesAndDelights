@@ -88,6 +88,24 @@ function createFakeClock(start = 1_700_000_000_000) {
 // Screen caches live in module state, so one test's board would seed the next.
 test.beforeEach(() => clearStaffCaches());
 
+test('staff cache treats future-dated entries (device clock moved back) as expired', async () => {
+  const { peekCache, writeCache } = await import('../../app/src/staff/cache.ts');
+  const realNow = Date.now;
+  try {
+    writeCache('__future_probe__', { v: 1 });
+    assert.deepEqual(peekCache('__future_probe__'), { v: 1 });
+    // Device clock moved backward an hour: the entry now looks future-dated.
+    // Negative age must read as expired, not as fresh forever.
+    Date.now = () => realNow() - 60 * 60 * 1000;
+    assert.equal(peekCache('__future_probe__'), null, 'negative age must not read as fresh');
+    // And the entry was dropped, so restoring the clock does not resurrect it.
+    Date.now = realNow;
+    assert.equal(peekCache('__future_probe__'), null);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 /// These cases were ported from the Flutter staff screens (removed in the
 /// cutover), so the kitchen and report rules stay the same.
 

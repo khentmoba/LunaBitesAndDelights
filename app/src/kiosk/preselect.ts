@@ -73,8 +73,32 @@ export function resolvePicks(
     sectionId ??= itemSection ?? null;
 
     const variants = item.variants ?? [];
-    const variant = label !== null && !item.allowMultiSelect ? variants.find((v) => v.label === label) : undefined;
-    if (!variant && variants.length > 0) {
+    // Multi-select picks encode the choices as `label1,label2` (cart lines
+    // carry them comma-joined, matching syncCartWithOverrides). Resolve
+    // them to a ready line at the summed price instead of discarding the
+    // choice; unparseable or over-limit subsets fall to needsChoice.
+    let variantLabel = '';
+    let variantPrice: number | null = null;
+    if (item.allowMultiSelect) {
+      if (label !== null) {
+        const chosen = [...new Set(label.split(',').map((s) => s.trim()).filter(Boolean))];
+        const maxSelect = typeof item.maxSelect === 'number' ? item.maxSelect : variants.length;
+        const resolved = chosen.map((l) => variants.find((v) => v.label === l));
+        if (chosen.length > 0 && chosen.length <= maxSelect && !resolved.some((v) => !v)) {
+          variantLabel = chosen.join(',');
+          variantPrice = (item.price ?? 0) + resolved.reduce((sum, v) => sum + v!.price, 0);
+        }
+      }
+    } else if (label !== null) {
+      const variant = variants.find((v) => v.label === label);
+      if (variant) {
+        variantLabel = variant.label;
+        variantPrice = variant.price;
+      }
+    }
+    const hasVariantChoices = variants.length > 0;
+    const resolved = variantPrice !== null;
+    if (hasVariantChoices && !resolved) {
       if (!needsChoice.some((m) => m.id === item.id)) needsChoice.push(item);
       continue;
     }
@@ -84,8 +108,8 @@ export function resolvePicks(
       name: item.name,
       emoji: item.emoji,
       imageUrl: item.imageUrl ?? '',
-      variant: variant?.label ?? '',
-      price: variant?.price ?? item.price ?? 0,
+      variant: variantLabel,
+      price: variantPrice ?? item.price ?? 0,
       quantity: 1,
     });
   }

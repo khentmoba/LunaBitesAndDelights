@@ -10,6 +10,33 @@ import { menuSections, priceOf } from '../../app/src/data/menu.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
+test('preselect resolves labelled multi-select picks to ready cart lines (L3)', async () => {
+  const { resolvePicks } = await import('../../app/src/kiosk/preselect.ts');
+  // f4 = Buy 1 Take 1 French Fries, allowMultiSelect, maxSelect 2, base ₱50.
+  const ready = resolvePicks(['f4#Cheese,BBQ'], Date.now());
+  assert.equal(ready.needsChoice.length, 0, 'valid multi label must not fall to needsChoice');
+  assert.equal(ready.ready.length, 1);
+  assert.equal(ready.ready[0].variant, 'Cheese,BBQ');
+  assert.equal(ready.ready[0].price, 50, 'variant prices are 0, so price = base + sum');
+
+  const dupes = resolvePicks(['f4#Cheese,Cheese'], Date.now());
+  assert.equal(dupes.ready.length, 1, 'duplicates collapse');
+  assert.equal(dupes.ready[0].variant, 'Cheese');
+
+  const overLimit = resolvePicks(['f4#Cheese,BBQ,Sour Cream'], Date.now());
+  assert.equal(overLimit.ready.length, 0, 'over maxSelect falls to needsChoice');
+  assert.equal(overLimit.needsChoice.length, 1);
+
+  const bogus = resolvePicks(['f4#Nope'], Date.now());
+  assert.equal(bogus.ready.length, 0);
+  assert.equal(bogus.needsChoice.length, 1);
+
+  // Unlabelled multi-select still needs a choice (unchanged behaviour).
+  const unlabelled = resolvePicks(['f4'], Date.now());
+  assert.equal(unlabelled.ready.length, 0);
+  assert.equal(unlabelled.needsChoice.length, 1);
+});
+
 test('every menu item has a unique id, a price, and a photo that ships', () => {
   const ids = new Set();
   for (const section of menuSections) {
