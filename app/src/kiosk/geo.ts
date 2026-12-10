@@ -67,15 +67,37 @@ export function combineSignal(
 }
 
 const MAX_GEO_CACHE = 100;
-const reverseCache = new Map<string, { full: string; short: string }>();
-const searchCache = new Map<string, Place[]>();
+/** Entries older than this are re-fetched (mirrors the staff cache TTL
+ * pattern): a corrected result must not serve stale indefinitely in a long
+ * map-page session. */
+export const GEO_CACHE_TTL_MS = 10 * 60 * 1000;
+interface GeoCacheEntry<V> {
+  value: V;
+  expiresAt: number;
+}
+const reverseCache = new Map<string, GeoCacheEntry<{ full: string; short: string }>>();
+const searchCache = new Map<string, GeoCacheEntry<Place[]>>();
 
-function cacheSet<V>(map: Map<string, V>, k: string, v: V): void {
+/** True-LRU get: a hit re-inserts the entry so frequently-used lookups are
+ * not evicted ahead of rarely-used ones (insertion order alone is not LRU). */
+function cacheGet<V>(map: Map<string, GeoCacheEntry<V>>, k: string): V | undefined {
+  const entry = map.get(k);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    map.delete(k);
+    return undefined;
+  }
+  map.delete(k);
+  map.set(k, entry);
+  return entry.value;
+}
+
+function cacheSet<V>(map: Map<string, GeoCacheEntry<V>>, k: string, v: V): void {
   if (map.size >= MAX_GEO_CACHE) {
     const first = map.keys().next().value;
     if (first !== undefined) map.delete(first);
   }
-  map.set(k, v);
+  map.set(k, { value: v, expiresAt: Date.now() + GEO_CACHE_TTL_MS });
 }
 
 /** Full and short display strings, both empty on failure. Bad coordinates return empty instead of throwing. */
@@ -84,7 +106,7 @@ export async function reverseGeocode(lat: number, lng: number, signal?: AbortSig
     return { full: '', short: '' };
   }
   const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
-  const cached = reverseCache.get(cacheKey);
+  const cached = cacheGet(reverseCache, cacheKey);
   if (cached) return cached;
   if (signal?.aborted) return { full: '', short: '' };
   let cleanup = () => {};
@@ -111,7 +133,7 @@ export async function reverseGeocode(lat: number, lng: number, signal?: AbortSig
 /** Raw Nominatim results, [] on failure. */
 export async function searchAddress(query: string, signal?: AbortSignal): Promise<Place[]> {
   const cacheKey = query.trim().toLowerCase();
-  const cached = searchCache.get(cacheKey);
+  const cached = cacheGet(searchCache, cacheKey);
   if (cached) return cached;
   if (signal?.aborted) return [];
   let cleanup = () => {};

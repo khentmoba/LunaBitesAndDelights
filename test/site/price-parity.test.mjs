@@ -49,11 +49,11 @@ test('GENERATED_MENU_PRICES knows every menu item at every price the kiosk can c
 test('items whose variants cost different amounts pin each variant to its price', () => {
   for (const item of menuItems) {
     if (item.allowMultiSelect || !item.variants?.length) continue;
+    // Every non-multi variant item pins its map — not only multi-price ones:
+    // an equal-price variant item with no map would skip label validation in
+    // validateAndPriceItems (price checked against the flat list only).
     const pinned = GENERATED_VARIANT_PRICES[item.name];
-    if (new Set(item.variants.map((v) => v.price)).size > 1) {
-      assert.ok(pinned, `"${item.name}" (${item.id}) has variants at different prices but no GENERATED_VARIANT_PRICES entry — run \`npm run sync:menu\``);
-    }
-    if (!pinned) continue;
+    assert.ok(pinned, `"${item.name}" (${item.id}) has variants but no GENERATED_VARIANT_PRICES entry — run \`npm run sync:menu\``);
     const fromMenu = Object.fromEntries(item.variants.map((v) => [v.label, v.price]));
     assert.deepEqual(pinned, fromMenu, `GENERATED_VARIANT_PRICES["${item.name}"] does not match menu.ts — run \`npm run sync:menu\``);
   }

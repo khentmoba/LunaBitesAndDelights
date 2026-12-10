@@ -1466,13 +1466,33 @@ test('payment exception tiles normalize the DTO and render the queue line', asyn
   assert.equal(paymentExceptionLine(sparse), 'unattached payment · paid — · session cs_2');
 });
 
+test('dashboard-resolved exception enters the Payments RESOLVED cache with a RESOLVED status', async () => {
+  const { paymentExceptionTile, resolvedExceptionForCache } = await import('../../app/src/staff/dashboard.ts');
+  const { renderExceptionCard } = await import('../../app/src/staff/payments.ts');
+
+  const tile = paymentExceptionTile({
+    id: 'cs_1', sessionId: 'cs_1', orderDocId: 'ord_1', referenceNumber: 'LU-1',
+    paidCentavos: 9900, expectedCentavos: 12000, reason: 'amount_mismatch', lastSeenAt: '2026-12-10T01:00:00.000Z',
+  });
+  const cached = resolvedExceptionForCache(tile);
+  assert.equal(cached.status, 'RESOLVED');
+  assert.equal(cached.paymentId, '');
+  assert.equal(cached.source, '');
+  assert.equal(cached.expireAt, '');
+
+  const html = renderExceptionCard(cached);
+  assert.match(html, /spay-tag--resolved/);
+  assert.match(html, />Resolved</);
+  assert.doesNotMatch(html, /data-act="resolve"/, 'a just-resolved payment must not paint a live resolve button');
+});
+
 test('gcash guards header back while verifying and gate closes dialogs on teardown', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const gateSrc = readFileSync(join(root, 'app/src/staff/gate.ts'), 'utf8');
   assert.match(gateSrc, /closeAllDialogs\(\);/);
 
   const gcashSrc = readFileSync(join(root, 'app/src/pages/kiosk/gcash.astro'), 'utf8');
-  assert.match(gcashSrc, /function cancel\(\) \{\s*if \(verifying\) return;/);
+  assert.match(gcashSrc, /function cancel\(\) \{\s*if \(verifying \|\| paymentReview\) return;/);
   assert.match(gcashSrc, /document\.querySelectorAll<HTMLButtonElement>\('\[data-cancel\]'\)\.forEach\(\(b\) => \{\s*b\.disabled = on;\s*\}\);/);
 });
 

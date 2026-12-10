@@ -201,6 +201,9 @@ ${staffNav('kds', getStaff())}
     updating.add(orderId);
     renderBoard();
     try {
+      // 60s like the sibling KDS fetch/poll: the callable itself defaults to
+      // 60s server-side and cold instances routinely exceed callFn's 15s
+      // default, which would report failure for a status write that landed.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean }>(
         'updateOrderStatus',
         {
@@ -208,7 +211,7 @@ ${staffNav('kds', getStaff())}
           status,
           ...(cancellationReason ? { cancellationReason } : {}),
         },
-        { logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
+        { timeoutSecs: 60, logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
       );
       if (disposed) return;
       if (!res.ok) {
@@ -256,13 +259,15 @@ ${staffNav('kds', getStaff())}
     updating.add(orderId);
     renderBoard();
     try {
+      // 60s like the status sibling above: a fee save that lands server-side
+      // must not report failure when a cold instance exceeds the 15s default.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean; totalAmount?: number }>(
         'updateOrderFees',
         {
           orderId,
           fees: fees.map((f) => ({ label: f.label, amount: f.amount })),
         },
-        { logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
+        { timeoutSecs: 60, logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
       );
       if (disposed) return;
       if (!res.ok) {

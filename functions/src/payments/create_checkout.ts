@@ -280,8 +280,11 @@ export function findReusableStoredCheckout(
 }
 
 /**
- * Reconciles an already-paid PayMongo session discovered during checkout reuse,
- * returning true when the order is confirmed PAID for the expected amount.
+ * Reconciles an already-paid PayMongo session discovered during checkout reuse.
+ * Returns the typed settlement outcome so callers can distinguish a cleanly
+ * applied/already-paid settlement (receipt) from money that was taken but
+ * could not attach (exception queued — the shopper must keep their pending
+ * handoff rather than bounce to checkout and mint a second order).
  */
 export async function reconcilePaidCheckoutSession(
   orderRef: FirebaseFirestore.DocumentReference,
@@ -289,7 +292,7 @@ export async function reconcilePaidCheckoutSession(
   sessionId: string,
   payments: any[],
   markPaid = markOrderPaidOnce,
-): Promise<boolean> {
+): Promise<{ reconciled: boolean; paymentReview: boolean; status?: string }> {
   const outcome = await settleVerifiedPaidSession(
     {
       orderRef,
@@ -302,7 +305,12 @@ export async function reconcilePaidCheckoutSession(
     },
     { db: (orderRef.firestore ?? {}) as FirebaseFirestore.Firestore, markPaid },
   );
-  return outcome.status === 'applied' || outcome.status === 'already_paid';
+  const reconciled = outcome.status === 'applied' || outcome.status === 'already_paid';
+  return {
+    reconciled,
+    paymentReview: !reconciled,
+    status: outcome.status,
+  };
 }
 
 /**
@@ -598,7 +606,7 @@ export const createCheckoutSession = onCall(
     if (storedCheckout) {
       const liveCheck = await fetchCheckoutSessionDetailed(storedCheckout.sessionId, auth);
       if (liveCheck.status === 'ok' && hasPaidPayment(liveCheck.session.payments)) {
-        const reconciled = await reconcilePaidCheckoutSession(
+        const { reconciled } = await reconcilePaidCheckoutSession(
           orderRef,
           orderData,
           orderData.checkoutSessionId,
@@ -616,6 +624,11 @@ export const createCheckoutSession = onCall(
         // failed-precondition here: the GCash page treats it as a stale
         // order and clears idempotency, minting a duplicate after payment.
         // Surface paidAmountMismatch so the page keeps its pending state.
+        logger.warn('createCheckoutSession: paid checkout session could not attach (staff review queued)', {
+          orderDocId,
+          orderId,
+          checkoutSessionId: orderData.checkoutSessionId,
+        });
         return {
           success: true,
           paidAmountMismatch: true,

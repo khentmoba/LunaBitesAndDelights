@@ -264,6 +264,60 @@ test('an abandoned lookup never holds or extends a Nominatim slot', async () => 
   assert.ok(remaining <= spacing.MIN_LOOKUP_GAP_MS, `an abandoned wait leaves the schedule alone (got ${remaining}ms)`);
 });
 
+test('geo lookups cache with a TTL and true-LRU eviction', async () => {
+  const geo = await import('../../app/src/kiosk/geo.ts');
+  const spacing = await import('../../app/src/kiosk/lookup-spacing.ts');
+  const realNow = Date.now;
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return {
+      ok: true,
+      json: async () => ({
+        display_name: '123 Test St, Quezon City',
+        address: { road: 'Test St', suburb: '', city: 'Quezon City', state: 'Metro Manila' },
+      }),
+    };
+  };
+  // Resetting the Nominatim slot before every lookup keeps waitForLookupSlot
+  // instant; the Date.now override below drives cache expiry deterministically.
+  const lookup = async (lat, lng) => {
+    spacing.resetLookupSpacing();
+    return geo.reverseGeocode(lat, lng);
+  };
+  try {
+    let now = 1_700_000_000_000;
+    Date.now = () => now;
+    await lookup(14.6, 121.0);
+    assert.equal(calls, 1, 'first lookup fetches');
+    await lookup(14.6, 121.0);
+    assert.equal(calls, 1, 'second lookup inside the TTL hits the cache');
+    now += geo.GEO_CACHE_TTL_MS + 1;
+    await lookup(14.6, 121.0);
+    assert.equal(calls, 2, 'an expired entry refetches instead of serving stale forever');
+
+    // True LRU: touching an entry mid-fill protects it from eviction, while
+    // the untouched oldest entry is evicted at the cap.
+    now = 1_700_000_100_000;
+    Date.now = () => now;
+    for (let i = 0; i < 50; i += 1) await lookup(10 + i / 1000, 120);
+    const beforeTouch = calls;
+    await lookup(14.6, 121.0);
+    assert.equal(calls, beforeTouch, 're-touching the entry mid-fill is a cache hit');
+    for (let i = 50; i < 100; i += 1) await lookup(10 + i / 1000, 120);
+    const afterFill = calls;
+    await lookup(14.6, 121.0);
+    assert.equal(calls, afterFill, 'the re-touched entry survives the fill (true LRU)');
+    await lookup(10, 120);
+    assert.ok(calls > afterFill, 'the untouched oldest entry was evicted');
+  } finally {
+    Date.now = realNow;
+    globalThis.fetch = realFetch;
+    spacing.resetLookupSpacing();
+  }
+});
+
 test('GCash checkout failure offers retry without discarding the pending order', () => {
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
   assert.match(src, /data-retry[\s\S]*?RETRY CHECKOUT/);
@@ -327,6 +381,20 @@ test('locate-me explains a denied location instead of failing silently', () => {
 test('GCash cancellation clears the pending handoff, not just the draft flag', () => {
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
   assert.match(src, /function cancel\(\)[\s\S]*?save\(PENDING, null\)/);
+});
+
+test('GCash paid-but-unattached keeps the pending handoff instead of bouncing to checkout', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
+  // Structural pin only: the behavior (distinct paidAmountMismatch outcome,
+  // no second order) is proven by the compiled reconcilePaidCheckoutSession
+  // test in functions/test/payment_reconciliation.test.js.
+  assert.match(src, /if \(data\.paidAmountMismatch === true\) \{[\s\S]*?show\('review'\)/);
+  assert.doesNotMatch(
+    src.slice(src.indexOf("if (data.paidAmountMismatch === true)"), src.indexOf('const parsed = parseCheckoutSessionResponse')),
+    /save\(PENDING, null\)/,
+    'the paidAmountMismatch branch must never discard the pending handoff',
+  );
+  assert.match(src, /data-review[\s\S]*?Payment received/);
 });
 
 /// These cases were ported from the Flutter kiosk's tests (removed in the

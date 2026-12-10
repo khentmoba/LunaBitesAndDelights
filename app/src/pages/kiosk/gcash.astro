@@ -17,6 +17,15 @@ import { glyph } from '../../kiosk/icons';
       <p class="gc-wait">Preparing GCash checkout...</p>
     </div>
 
+    <div class="gc-state" data-review hidden>
+      <div class="gc-card">
+        <span class="icon gc-phone" aria-hidden="true">{glyph('phone_android_rounded')}</span>
+        <h2 class="gc-head">Payment received — confirming</h2>
+        <p class="gc-body" data-review-text>We received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.</p>
+        <button type="button" class="btn-filled gc-icon-btn" data-review-home><span class="icon" aria-hidden="true">{glyph('check_circle_outline_rounded')}</span>BACK TO STORE</button>
+      </div>
+    </div>
+
     <div class="gc-state" data-error hidden>
       <div class="gc-error">
         <span class="icon gc-error__icon" aria-hidden="true">{glyph('error_outline_rounded')}</span>
@@ -98,10 +107,13 @@ let checkoutUrl: string | null = null;
 let sessionId: string | null = null;
 let verifying = false;
 let starting = false;
+/** Paid-but-unattached review state: cancel/back would discard the pending
+ * handoff the shop needs to reconcile the payment, so they no-op. */
+let paymentReview = false;
 
 /** Navigator.pop(context, false): back to checkout, which says the payment did not go through. */
 function cancel() {
-  if (verifying) return;
+  if (verifying || paymentReview) return;
   const draft = normalizeDraft(load(DRAFT));
   if (draft) {
     // The order was already placed before the GCash handoff, so keep its
@@ -120,10 +132,11 @@ function cancel() {
   popTo('/kiosk/checkout/');
 }
 
-function show(state: 'loading' | 'error' | 'ready') {
+function show(state: 'loading' | 'error' | 'ready' | 'review') {
   $('[data-loading]').hidden = state !== 'loading';
   $('[data-error]').hidden = state !== 'error';
   $('[data-ready]').hidden = state !== 'ready';
+  $('[data-review]').hidden = state !== 'review';
 }
 
 function setVerifyError(message: string | null) {
@@ -188,10 +201,15 @@ async function start(p: PendingPayment) {
     if (data.paidAmountMismatch === true) {
       // Money surfaced but could not attach (recorded for staff review).
       // Keep the pending/idempotency state: a resubmit must dedupe instead
-      // of minting a second order after payment.
+      // of minting a second order after payment. Cancel/back lock in this
+      // state too — discarding the handoff loses the reconciliation trail.
+      paymentReview = true;
+      document.querySelectorAll<HTMLButtonElement>('[data-cancel]').forEach((b) => {
+        b.disabled = true;
+      });
       sessionId = typeof data.checkoutSessionId === 'string' ? data.checkoutSessionId : null;
-      show('error');
-      $('[data-error-text]').textContent = 'Your payment was received but needs staff review. Please keep this screen or contact the kiosk.';
+      $('[data-review-text]').textContent = `Order #${p.orderId} · ₱${p.amount}\nWe received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.`;
+      show('review');
       return;
     }
     const parsed = parseCheckoutSessionResponse(data);
@@ -274,6 +292,7 @@ if (!validPending(pending)) {
 } else {
   $('[data-summary]').textContent = `Order #${pending.orderId} · ₱${pending.amount}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', cancel));
+  $('[data-review-home]').addEventListener('click', () => location.replace('/'));
   $('[data-open]').addEventListener('click', openPayment);
   $('[data-retry-payment]').addEventListener('click', () => void start(pending));
   $('[data-paid]').addEventListener('click', () => void verify(pending));
