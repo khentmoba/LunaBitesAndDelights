@@ -13,6 +13,7 @@ import {
 import {
   localStamp,
   newIdempotencyKey,
+  sliceCodeUnits,
   orderItems,
   orderNumberFor,
   phtDateLabel,
@@ -143,7 +144,7 @@ export async function submitCheckoutOrder(
     entryType: statuses.entryType,
     customerName: name,
     customerPhone: phone,
-    customerAddress: address.slice(0, 300),
+    customerAddress: sliceCodeUnits(address, 300),
     lat: delivery ? input.lat : null,
     lng: delivery ? input.lng : null,
     deliveryFee: 0,

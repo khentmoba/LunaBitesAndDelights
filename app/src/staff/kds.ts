@@ -473,7 +473,7 @@ ${staffNav('kds', getStaff())}
   const cardCache: KdsCardCache = new Map();
 
   function list(col: KdsColumnDef, rows: KdsOrder[]): string {
-    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted: snap.authHalted }, cardCache);
+    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted: snap.authHalted, cardSignatures: snap.cardSignatures }, cardCache);
   }
 
   function buckets() {

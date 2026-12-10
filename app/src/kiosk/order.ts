@@ -153,9 +153,23 @@ export function orderNumberFor(at = new Date(), suffix = randomSuffix()): string
   return suffix ? `${base}-${suffix}` : base;
 }
 
-/** Device-local 'YYYY-MM-DD  HH:MM', as the receipt and Telegram show it. */
+/** 'YYYY-MM-DD  HH:MM' in PHT, matching the server stamp and Telegram alerts. */
 export function localStamp(at = new Date()): string {
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}  ${two(at.getHours())}:${two(at.getMinutes())}`;
+  const t = pht(at);
+  return `${t.y}-${two(t.mo)}-${two(t.d)}  ${two(t.h)}:${two(t.mi)}`;
+}
+
+/**
+ * Truncate to at most `max` UTF-16 code units without splitting a surrogate
+ * pair: a cut through an astral character (emoji etc.) would otherwise leave
+ * a lone surrogate, which Firestore rejects as invalid UTF-8.
+ */
+export function sliceCodeUnits(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let cut = max;
+  const unit = s.charCodeAt(cut - 1);
+  if (unit >= 0xd800 && unit <= 0xdbff) cut -= 1; // high surrogate at the cut: drop it with its pair
+  return s.slice(0, cut);
 }
 
 export const STORE = { lat: 9.020509, lng: 125.517591 };

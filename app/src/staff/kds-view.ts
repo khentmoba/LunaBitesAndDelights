@@ -35,6 +35,8 @@ export interface KdsCardRenderCtx {
   checked: ReadonlySet<string>;
   updating: ReadonlySet<string>;
   authHalted: boolean;
+  /** Per-order signature slices from the feed's board signature (PERF-2). */
+  cardSignatures?: ReadonlyMap<string, string>;
 }
 
 export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
@@ -149,8 +151,11 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
 export function kdsCardCacheKey(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   const id = String(o.id ?? '');
   const checkedSig = (o.items ?? []).map((_, i) => (ctx.checked.has(`${id}_${i}`) ? '1' : '0')).join('');
+  // The feed already computed this order's slice of the board signature;
+  // reuse it instead of rebuilding the per-card signature on every publish.
+  const sig = ctx.cardSignatures?.get(id) ?? kdsSnapshotSignature([o]);
   return [
-    kdsSnapshotSignature([o]),
+    sig,
     minutesSince(orderTimeOf(o), ctx.now) ?? '',
     checkedSig,
     ctx.updating.has(id) ? 'busy' : '',

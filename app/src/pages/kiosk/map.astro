@@ -117,7 +117,7 @@ import { DRAFT, load, normalizeDraft, save, type CheckoutDraft } from '../../kio
 import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
-import { STORE, deliveryDistance } from '../../kiosk/order';
+import { STORE, deliveryDistance, sliceCodeUnits } from '../../kiosk/order';
 import { snack } from '../../kiosk/snackbar';
 
 const ERROR = '#B3261E';
@@ -387,7 +387,7 @@ list.addEventListener('click', (e) => {
   searchAbort?.abort();
   lat = Number.parseFloat(r.lat) || lat;
   lng = Number.parseFloat(r.lon) || lng;
-  address = (r.display_name ?? '').slice(0, 300);
+  address = sliceCodeUnits(r.display_name ?? '', 300);
   addressShort = shortAddress(r.address) || address;
   resolvedLat = address ? lat : null;
   resolvedLng = address ? lng : null;

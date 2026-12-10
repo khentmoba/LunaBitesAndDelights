@@ -121,37 +121,40 @@ export function preservePolledOnTruncatedLive(
 
 export const isClosedKdsStatus = (status: unknown): boolean => status === 'Completed' || status === 'Cancelled';
 
+/** One order's signature. Fields are joined raw, so a multi-line address can
+ *  contain '\n' — callers must not split a joined board signature back apart. */
+export function kdsOrderSignature(o: KdsOrder): string {
+  const items = (o.items ?? [])
+    .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}:${i.price ?? ''}`)
+    .join(',');
+  const fees = (o.fees ?? [])
+    .map((f) => `${f.label ?? ''}:${f.amount ?? 0}`)
+    .join(',');
+  return [
+    o.id ?? '',
+    o.orderNumber ?? '',
+    o.status ?? '',
+    o.paymentStatus ?? '',
+    o.paymentMethod ?? '',
+    o.type ?? '',
+    o.entryType ?? '',
+    o.lat ?? '',
+    o.lng ?? '',
+    o.feesTotal ?? '',
+    o.customerName ?? '',
+    o.customerPhone ?? '',
+    o.customerAddress ?? '',
+    o.total ?? '',
+    o.timestamp ?? '',
+    o.sortTime ?? '',
+    items,
+    fees,
+  ].join('|');
+}
+
+/** Whole-board signature: per-order signatures joined with '\n'. */
 export function kdsSnapshotSignature(orders: readonly KdsOrder[]): string {
-  return orders
-    .map((o) => {
-      const items = (o.items ?? [])
-        .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}:${i.price ?? ''}`)
-        .join(',');
-      const fees = (o.fees ?? [])
-        .map((f) => `${f.label ?? ''}:${f.amount ?? 0}`)
-        .join(',');
-      return [
-        o.id ?? '',
-        o.orderNumber ?? '',
-        o.status ?? '',
-        o.paymentStatus ?? '',
-        o.paymentMethod ?? '',
-        o.type ?? '',
-        o.entryType ?? '',
-        o.lat ?? '',
-        o.lng ?? '',
-        o.feesTotal ?? '',
-        o.customerName ?? '',
-        o.customerPhone ?? '',
-        o.customerAddress ?? '',
-        o.total ?? '',
-        o.timestamp ?? '',
-        o.sortTime ?? '',
-        items,
-        fees,
-      ].join('|');
-    })
-    .join('\n');
+  return orders.map((o) => kdsOrderSignature(o)).join('\n');
 }
 
 /**
