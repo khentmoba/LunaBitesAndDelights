@@ -44,13 +44,23 @@ export function extractPaymongoWebhookEvent(
   return { type, sessionId };
 }
 
-export function verifyPaymongoSignature(
+export type PaymongoSignatureVerdict = 'valid' | 'stale-timestamp' | 'invalid';
+
+/**
+ * Classifies a PayMongo signature header. `stale-timestamp` means the HMAC
+ * itself verified but the signed timestamp is outside the freshness window:
+ * the delivery is authentic (a delayed redelivery or clock skew), so the
+ * caller persists a durable paymentExceptions row before still rejecting it
+ * with 401 — never accept stale signatures (replay risk), but never drop
+ * verified money silently either.
+ */
+export function verifyPaymongoSignatureDetailed(
   sigHeader: string | string[] | undefined,
   rawBody: Buffer | string | undefined,
   webhookSecret: string | undefined,
   nowSec = Math.floor(Date.now() / 1000),
-): boolean {
-  if (!sigHeader || typeof sigHeader !== 'string') return false;
+): PaymongoSignatureVerdict {
+  if (!sigHeader || typeof sigHeader !== 'string') return 'invalid';
   const parts = Object.fromEntries(
     sigHeader.split(',').map((p) => {
       const idx = p.indexOf('=');
@@ -59,18 +69,29 @@ export function verifyPaymongoSignature(
   );
   const t = parts.t;
   const sigs = [parts.li, parts.te].filter((s): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/i.test(s));
-  if (!t || !/^\d{1,12}$/.test(t) || sigs.length === 0) return false;
+  if (!t || !/^\d{1,12}$/.test(t) || sigs.length === 0) return 'invalid';
   const ts = Number(t);
-  if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > MAX_SIG_AGE_SEC) return false;
-  if (!webhookSecret) return false; // HMAC is mandatory; do not accept format-only signatures.
-  if (!rawBody) return false;
+  if (!Number.isFinite(ts)) return 'invalid';
+  if (!webhookSecret) return 'invalid'; // HMAC is mandatory; do not accept format-only signatures.
+  if (!rawBody) return 'invalid';
   const payload = `${t}.${Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody}`;
   const expected = crypto.createHmac('sha256', webhookSecret).update(payload).digest('hex');
   const expectedBuf = Buffer.from(expected, 'hex');
-  return sigs.some((sig) => {
+  const hmacOk = sigs.some((sig) => {
     const sigBuf = Buffer.from(sig, 'hex');
     return expectedBuf.length === sigBuf.length && crypto.timingSafeEqual(expectedBuf, sigBuf);
   });
+  if (!hmacOk) return 'invalid';
+  return Math.abs(nowSec - ts) > MAX_SIG_AGE_SEC ? 'stale-timestamp' : 'valid';
+}
+
+export function verifyPaymongoSignature(
+  sigHeader: string | string[] | undefined,
+  rawBody: Buffer | string | undefined,
+  webhookSecret: string | undefined,
+  nowSec = Math.floor(Date.now() / 1000),
+): boolean {
+  return verifyPaymongoSignatureDetailed(sigHeader, rawBody, webhookSecret, nowSec) === 'valid';
 }
 
 export type PaidSessionCheck =
@@ -108,12 +129,42 @@ export const paymongoWebhook = onRequest(
     }
     try {
       const webhookSecret = paymongoWebhookSecret.value().trim();
-      if (!verifyPaymongoSignature(
+      const verdict = verifyPaymongoSignatureDetailed(
         req.headers['paymongo-signature'],
         (req as any).rawBody,
         webhookSecret,
-      )) {
-        logger.warn('PayMongo webhook signature invalid or missing');
+      );
+      if (verdict !== 'valid') {
+        if (verdict === 'stale-timestamp') {
+          // HMAC verified but the signed timestamp is outside the freshness
+          // window (delayed redelivery or clock skew). Still 401 — stale
+          // signatures must never settle (replay risk) — but an authentic
+          // paid event gets a durable paymentExceptions row so ops can
+          // reconcile, instead of a warn log only. Non-paid event types
+          // carry no verified money, so they stay log-only and never
+          // pollute the reconciliation queue.
+          const staleEvent = extractPaymongoWebhookEvent(req.body);
+          const staleSessionId = staleEvent?.sessionId && /^[A-Za-z0-9_-]{4,128}$/.test(staleEvent.sessionId)
+            ? staleEvent.sessionId
+            : '';
+          const isPaidEvent = staleEvent?.type === 'checkout_session.payment.paid';
+          logger.error(
+            `PayMongo webhook HMAC valid but timestamp stale (event ${staleEvent?.type || 'unknown'}${staleSessionId ? `, session ${staleSessionId}` : ''}); rejecting with 401${isPaidEvent ? ' and recording for reconciliation' : ''}`,
+          );
+          if (isPaidEvent && staleSessionId) {
+            try {
+              await recordPaymentException(getFirestore(), {
+                sessionId: staleSessionId,
+                reason: 'PayMongo webhook HMAC verified but signature timestamp stale/outside freshness window (HMAC-claimed paid event, not API-corroborated); rejected 401, needs staff review',
+                source: 'webhook',
+              });
+            } catch (err) {
+              logger.error(`Failed to persist stale-signature payment exception for session ${staleSessionId}`, err);
+            }
+          }
+        } else {
+          logger.warn('PayMongo webhook signature invalid or missing');
+        }
         res.status(401).send('Invalid signature');
         return;
       }
