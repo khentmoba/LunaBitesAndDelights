@@ -34,10 +34,10 @@ missing indexes/TTL, App Check, PIN pepper) stay in `docs/DEPLOYMENT_STATE.md`
    locally; the sanitizer is harmless either way and keeps prod writes safe
    if the emulator is looser than production.
 7. **Test hygiene (#7).** Removed two `assert.match` checks over TypeScript
-   source in `hardening_baseline.test.js`. The webhook behavior is proven by
-   the real handler tests in `payment_reconciliation.test.js`; the staff
-   timing path is now covered by an unknown-user vs wrong-password
-   equivalence test in `staff_auth.test.js`.
+   source in `hardening_baseline.test.js`. The webhook failed-attach path
+   (log + record + `200 OK`) is now covered by a real handler test in
+   `payment_reconciliation.test.js`; the staff timing path is covered by an
+   unknown-user vs wrong-password equivalence test in `staff_auth.test.js`.
 8. **Payment-exception queue (#8).** New staff-only `resolvePaymentException`
    callable (`resolveException` core in `paymongo.ts`): only OPEN →
    RESOLVED, stamps `resolvedBy`/`resolvedAt`, terminal like the writer.
@@ -50,8 +50,8 @@ missing indexes/TTL, App Check, PIN pepper) stay in `docs/DEPLOYMENT_STATE.md`
 
 ## Validation
 
-- `npm --prefix functions test` — 290 pass / 0 fail.
-- `npm run ci -- --fast --job=site,functions` — 7 executed steps passed.
+- `npm --prefix functions test` — 291 pass / 0 fail.
+- `npm run ci` (full) — all 14 executed steps passed (site, functions, rules emulator, derived views, E2E).
 - `npm run e2e -- order staff` — PASS (order 8.1s, staff 11.8s).
 - `npm run e2e -- staff --out=docs/evidence` — PASS; new
   `payment exception` + `payment exception resolved` steps in
