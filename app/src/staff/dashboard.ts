@@ -416,7 +416,7 @@ ${
         // `logoutOnAuth: false`: updateStaffPin throws permission-denied for a
         // wrong current password, which staffCall would otherwise classify as
         // session expiry and log the staffer out mid-dialog.
-        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 30, logoutOnAuth: false });
+        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 60, logoutOnAuth: false });
         if (disposed || !d.isConnected) return;
         if (res.ok && res.data.success === true) {
           d.close();

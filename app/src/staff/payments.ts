@@ -154,14 +154,16 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     render();
   }
 
-  async function resolveException(ex: Pick<PaymentException, 'id' | 'sessionId'>) {
+  async function resolveException(ex: PaymentException) {
     if (resolvingId || !ex.sessionId) return;
     resolvingId = ex.id;
     render();
     const res = await staffCall<{ success?: boolean; status?: string }>(
       'resolvePaymentException',
       { sessionId: ex.sessionId },
-      { prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
+      // 60s like the sibling fetch: a cold instance can exceed callFn's 15s
+      // default and spuriously fail an otherwise-successful resolve.
+      { timeoutSecs: 60, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
     );
     if (resolvingId === ex.id) resolvingId = null;
     if (disposed) return;
@@ -170,12 +172,29 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
       if (res.kind !== 'auth') snack(res.message, { color: ERROR, square: true });
       return;
     }
-    // Keep every cached filter view truthful: drop the tile from the open
-    // list, or flip it to RESOLVED in the resolved/all views, then re-write
-    // the current filter's cache entry.
+    // Keep every cached filter view truthful (mirrors the dashboard):
+    // OPEN drops the tile, RESOLVED gains it (newest-first), ALL flips its
+    // status. The current view updates in place without a refetch.
+    const resolvedTile: PaymentException = { ...ex, status: 'RESOLVED' };
+    for (const f of FILTERS) {
+      const cached = peekCache<{ exceptions: PaymentException[] }>(`payments:${f}`);
+      if (!cached) continue;
+      const next = f === 'OPEN'
+        ? cached.exceptions.filter((e) => e.id !== ex.id)
+        : f === 'RESOLVED'
+          ? cached.exceptions.some((e) => e.id === ex.id)
+            ? cached.exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e))
+            : [resolvedTile, ...cached.exceptions]
+          : cached.exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
+      writeCache(`payments:${f}`, { exceptions: next });
+    }
     exceptions = filter === 'OPEN'
       ? exceptions.filter((e) => e.id !== ex.id)
-      : exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
+      : filter === 'RESOLVED'
+        ? exceptions.some((e) => e.id === ex.id)
+          ? exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e))
+          : [resolvedTile, ...exceptions]
+        : exceptions.map((e) => (e.id === ex.id ? { ...e, status: 'RESOLVED' } : e));
     writeCache(`payments:${filter}`, { exceptions });
     render();
     snack('Payment exception resolved.', { color: SUCCESS, square: true });
@@ -195,8 +214,8 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     }
     if (target.dataset.act === 'resolve') {
       const excId = target.dataset.excId ?? '';
-      const sessionId = target.dataset.excSession ?? '';
-      if (excId) void resolveException({ id: excId, sessionId });
+      const tile = exceptions.find((e) => e.id === excId);
+      if (tile) void resolveException(tile);
       return;
     }
     const nextFilter = target.dataset.filter as PaymentExceptionFilter | undefined;

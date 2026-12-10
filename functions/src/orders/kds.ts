@@ -442,7 +442,16 @@ export async function fetchActiveOrders(
       truncated = true;
       break;
     }
-    const pageSize = pageSizeForActiveOrders(maxDocs, includeCompleted, MAX_SCAN_DOCS - scanned);
+    // On the first fallthrough page the remaining budget is <= 0 by
+    // construction (the fast path already read MAX_SCAN_DOCS + 1), which
+    // would clamp the page size to 1; pass the full budget so the
+    // maxDocs-derived base page size applies. The overBudget gate above
+    // still stops the scan after that one page.
+    const pageSize = pageSizeForActiveOrders(
+      maxDocs,
+      includeCompleted,
+      fallthroughPages === 0 ? MAX_SCAN_DOCS : MAX_SCAN_DOCS - scanned,
+    );
     let q = useMirror
       ? db.collection(KDS_COLLECTION)
           .where('ts', '>=', Timestamp.fromDate(lookbackThreshold))

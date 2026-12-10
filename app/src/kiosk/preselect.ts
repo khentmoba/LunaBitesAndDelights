@@ -82,7 +82,10 @@ export function resolvePicks(
     if (item.allowMultiSelect) {
       if (label !== null) {
         const chosen = [...new Set(label.split(',').map((s) => s.trim()).filter(Boolean))];
-        const maxSelect = typeof item.maxSelect === 'number' ? item.maxSelect : variants.length;
+        // Default 1 matches the server catalog (sync-menu-catalog / generated
+        // catalog) and the item sheet; f3/f5 omit maxSelect, so a two-label
+        // pick must fall to needsChoice, not resolve to a server-rejected line.
+        const maxSelect = typeof item.maxSelect === 'number' ? item.maxSelect : 1;
         const resolved = chosen.map((l) => variants.find((v) => v.label === l));
         if (chosen.length > 0 && chosen.length <= maxSelect && !resolved.some((v) => !v)) {
           variantLabel = chosen.join(',');

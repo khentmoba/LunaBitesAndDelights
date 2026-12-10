@@ -31,6 +31,18 @@ test('preselect resolves labelled multi-select picks to ready cart lines (L3)', 
   assert.equal(bogus.ready.length, 0);
   assert.equal(bogus.needsChoice.length, 1);
 
+  // f3 (Large Fries) is allowMultiSelect with NO maxSelect: the server
+  // catalog defaults missing maxSelect to 1, so a two-label pick must fall
+  // to needsChoice (validateAndPriceItems would reject it), while a
+  // single-label pick resolves.
+  const f3Two = resolvePicks(['f3#Cheese,BBQ'], Date.now());
+  assert.equal(f3Two.ready.length, 0, 'f3 two-label pick exceeds server default maxSelect=1');
+  assert.equal(f3Two.needsChoice.length, 1);
+  const f3One = resolvePicks(['f3#Cheese'], Date.now());
+  assert.equal(f3One.ready.length, 1);
+  assert.equal(f3One.ready[0].variant, 'Cheese');
+  assert.equal(f3One.ready[0].price, 75);
+
   // Unlabelled multi-select still needs a choice (unchanged behaviour).
   const unlabelled = resolvePicks(['f4'], Date.now());
   assert.equal(unlabelled.ready.length, 0);

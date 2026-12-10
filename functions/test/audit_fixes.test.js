@@ -330,6 +330,52 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
     'truncated fast path must fall through to the ts-ordered scan, not serve the unordered subset',
   );
 
+  // D1: the fallthrough's first page must use the maxDocs-derived page size,
+  // not collapse to 1 because the remaining scan budget is negative after
+  // the truncated fast path read MAX_SCAN_DOCS + 1 docs. This mock respects
+  // limit(n) (the one above ignores it), so a page-size collapse is visible.
+  const manyOrdered = Array.from({ length: 30 }, (_, i) => ({
+    id: `ord_ft_${i}`,
+    data: () => ({
+      orderNumber: `LU-FT-${i}`,
+      status: 'Pending',
+      total: 10,
+      timestamp: '2026-11-24T08:00:00.000Z',
+      ts: { toDate: () => new Date('2026-11-24T08:00:00.000Z') },
+    }),
+  }));
+  const fallthroughDbLimitRespecting = {
+    collection() {
+      let whereField = null;
+      let pageLimit = null;
+      let startedAfter = null;
+      const q = {
+        where(field) { whereField = field; return q; },
+        orderBy() { return q; },
+        limit(n) { pageLimit = n; return q; },
+        select() { return q; },
+        startAfter(doc) { startedAfter = doc; return q; },
+        async get() {
+          if (whereField === 'status') return { empty: false, docs: overflowDocs };
+          const start = startedAfter ? manyOrdered.indexOf(startedAfter) + 1 : 0;
+          const docs = manyOrdered.slice(start, start + (pageLimit ?? manyOrdered.length));
+          return { empty: docs.length === 0, docs };
+        },
+      };
+      return q;
+    },
+  };
+  const ftPage = await fetchActiveOrders(fallthroughDbLimitRespecting, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 25,
+    useMirror: true,
+    nowMs: Date.parse('2026-11-25T00:00:00.000Z'),
+  });
+  assert.ok(ftPage.orders.length > 1, `fallthrough must serve a full page, got ${ftPage.orders.length}`);
+  assert.equal(ftPage.orders.length, 25, 'fallthrough page serves up to maxDocs, not one ticket');
+  assert.equal(ftPage.truncated, true);
+
   // Verify mirror `ts` filtering (7-day lookback) and `ts`-based sort order (late-paid GCash order).
   const { Timestamp } = require('firebase-admin/firestore');
   const nowMs = Date.parse('2026-11-25T12:00:00.000Z');
