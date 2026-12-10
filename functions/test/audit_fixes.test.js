@@ -10,7 +10,15 @@ const {
   recordPaymentException,
 } = require('../lib/payments/paymongo');
 const { fetchActiveOrders, kdsMirrorDoc } = require('../lib/orders/kds');
-const { isStaleUnpaidOrder, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
+const { isStaleUnpaidOrder, STALE_UNPAID_AGE_MS, sweepStaleUnpaidOrders } = require('../lib/orders/expire_unpaid');
+const {
+  matchesIdempotentOrder,
+  orderIdentityFingerprint,
+  orderIdentityIdFingerprint,
+  orderCartFingerprint,
+  legacyOrderPayloadFingerprint,
+  orderPayloadFingerprint,
+} = require('../lib/orders/place_order');
 const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
 const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
 const { isValidPhMobile, phoneRateKeyPart } = require('../lib/orders/place_order');
@@ -895,4 +903,186 @@ test('REL-03b: backfill refuses to mark stats_meta when an order changes during 
     /orders changed during the backfill write/,
   );
   assert.equal(metaWrites, 0, 'stats_meta must not be marked when writes raced a new order');
+});
+
+// ---------------------------------------------------------------------------
+// M1: a staff rename/delete of a custom item between an order's commit and
+// the shopper's retry must not defeat idempotent dedupe (duplicate order).
+// ---------------------------------------------------------------------------
+test('M1: custom-item rename still dedupes via menuItemId (id-keyed identity + cart)', () => {
+  const storedDoc = {
+    entryType: 'Kiosk',
+    type: 'Pickup',
+    paymentMethod: 'Cash',
+    lat: null,
+    lng: null,
+    items: [
+      { name: 'Old Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abc' },
+      { name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 },
+    ],
+    fees: [],
+  };
+  const renamedInput = {
+    entryType: 'Kiosk', type: 'Pickup', paymentMethod: 'Cash',
+    customerName: 'Ana', customerPhone: '09171234567', customerAddress: 'Pickup',
+    lat: null, lng: null,
+    items: [
+      { name: 'New Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abc' },
+      { name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 },
+    ],
+    fees: [],
+  };
+  // Sanity: the name-keyed identity hash genuinely changes after the rename
+  // (the raw client payload keys by the *new* name) — without id-keying the
+  // retry would miss both the stored `idempotencyHash` and identity…
+  assert.notEqual(
+    orderIdentityFingerprint(renamedInput),
+    orderIdentityFingerprint({ ...renamedInput, items: storedDoc.items }),
+  );
+  // …which is exactly why the id-keyed variants exist and match below.
+  assert.equal(
+    orderIdentityIdFingerprint(renamedInput),
+    orderIdentityIdFingerprint({ ...renamedInput, items: storedDoc.items }),
+  );
+  // …but the id-keyed identity (and id-keyed cart fingerprint) still match.
+  assert.equal(
+    matchesIdempotentOrder(storedDoc, 'deadbeef', 'cafef00d', 'Kiosk',
+      orderIdentityFingerprint(renamedInput), orderCartFingerprint(renamedInput),
+      orderIdentityIdFingerprint(renamedInput), renamedInput.items, 'Cash'),
+    true,
+  );
+});
+
+test('M1: deleted custom item (cart subset) dedupes; quantity/cart changes still conflict', () => {
+  const storedDoc = {
+    entryType: 'Kiosk', type: 'Pickup', paymentMethod: 'Cash', lat: null, lng: null,
+    items: [
+      { name: 'Gone Soon', variant: '', price: 50, quantity: 2, menuItemId: 'custom_gone' },
+      { name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 },
+    ],
+    fees: [],
+  };
+  const subsetInput = {
+    entryType: 'Kiosk', type: 'Pickup', paymentMethod: 'Cash',
+    customerName: 'Ana', customerPhone: '09171234567', customerAddress: 'Pickup',
+    lat: null, lng: null,
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+    fees: [],
+  };
+  // Cart sync dropped the deleted line: resubmit dedupes to the stored order.
+  assert.equal(
+    matchesIdempotentOrder(storedDoc, 'x', 'y', 'Kiosk',
+      orderIdentityFingerprint(subsetInput), orderCartFingerprint(subsetInput),
+      orderIdentityIdFingerprint(subsetInput), subsetInput.items, 'Cash'),
+    true,
+  );
+  // Quantity change against the stored order still conflicts…
+  const qtyChanged = { ...subsetInput, items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 2 }] };
+  assert.equal(
+    matchesIdempotentOrder(storedDoc, 'x', 'y', 'Kiosk',
+      orderIdentityFingerprint(qtyChanged), orderCartFingerprint(qtyChanged),
+      orderIdentityIdFingerprint(qtyChanged), qtyChanged.items, 'Cash'),
+    false,
+  );
+  // …a Cash→GCash switch under the same key still conflicts…
+  assert.equal(
+    matchesIdempotentOrder(storedDoc, 'x', 'y', 'Kiosk',
+      orderIdentityFingerprint(subsetInput), orderCartFingerprint(subsetInput),
+      orderIdentityIdFingerprint(subsetInput), subsetInput.items, 'GCash'),
+    false,
+  );
+  // …and a genuinely different item still conflicts.
+  const otherItem = { ...subsetInput, items: [{ name: 'Burger', variant: '', price: 90, quantity: 1 }] };
+  assert.equal(
+    matchesIdempotentOrder(storedDoc, 'x', 'y', 'Kiosk',
+      orderIdentityFingerprint(otherItem), orderCartFingerprint(otherItem),
+      orderIdentityIdFingerprint(otherItem), otherItem.items, 'Cash'),
+    false,
+  );
+});
+
+test('M1: full-payload hash stays name-keyed (byte-compatible with stored idempotencyHash)', () => {
+  const input = {
+    entryType: 'Kiosk', type: 'Pickup', paymentMethod: 'Cash',
+    customerName: 'Ana', customerPhone: '09171234567', customerAddress: 'Pickup',
+    lat: null, lng: null,
+    items: [{ name: 'New Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abc' }],
+    fees: [],
+  };
+  assert.equal(orderPayloadFingerprint(input), orderPayloadFingerprint({ ...input, items: [{ name: 'New Name', variant: '', price: 100, quantity: 1 }] }));
+  // Legacy orders (no menuItemId anywhere) still dedupe by name.
+  const legacyDoc = {
+    entryType: 'Kiosk', type: 'Pickup', paymentMethod: 'Cash', lat: null, lng: null,
+    items: [{ name: 'Legacy Meal', variant: '', price: 80, quantity: 1 }], fees: [],
+  };
+  const legacyInput = { ...input, items: [{ name: 'Legacy Meal', variant: '', price: 80, quantity: 1 }] };
+  assert.equal(
+    matchesIdempotentOrder(legacyDoc, 'z', 'w', 'Kiosk',
+      orderIdentityFingerprint(legacyInput), orderCartFingerprint(legacyInput),
+      orderIdentityIdFingerprint(legacyInput), legacyInput.items, 'Cash'),
+    true,
+  );
+  void legacyOrderPayloadFingerprint;
+});
+
+test('L2: terminal orders are never stale-unpaid (no Completed + PAYMENT_EXPIRED combo)', () => {
+  const now = Date.parse('2026-06-01T12:00:00Z');
+  const oldIso = new Date(now - STALE_UNPAID_AGE_MS - 1000).toISOString();
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', status: 'Completed', timestamp: oldIso }, now), false);
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'PAYMENT_FAILED', status: 'Cancelled', timestamp: oldIso }, now), false);
+  assert.equal(isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', status: 'Pending', timestamp: oldIso }, now), true);
+});
+
+test('M2: sweep persists a rotating cursor and resumes from it next run', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const oldIso = new Date(now - day - 1000).toISOString();
+  const mkDoc = (id) => ({
+    id,
+    data: () => ({ paymentStatus: 'AWAITING_PAYMENT', status: 'Pending', timestamp: oldIso }),
+    ref: { id },
+  });
+  const allDocs = Array.from({ length: 5 }, (_, i) => mkDoc(`ord_${i}`));
+  const state = new Map();
+  const orderQ = {
+    where: () => orderQ,
+    limit: () => orderQ,
+    startAfter: (cursor) => {
+      const fromId = typeof cursor === 'string' ? cursor : cursor.id;
+      orderQ._after = fromId;
+      return orderQ;
+    },
+    get: async () => {
+      const after = orderQ._after;
+      const docs = allDocs.filter((d) => !after || d.id > after).slice(0, 2);
+      return { empty: docs.length === 0, docs };
+    },
+    _after: null,
+  };
+  const db = {
+    collection: (name) => {
+      if (name === 'orders') return { where: () => orderQ };
+      return {
+        doc: () => ({
+          get: async () => ({ exists: state.has('cursor'), data: () => state.get('cursor') }),
+          set: async (data) => state.set('cursor', data),
+          delete: async () => state.delete('cursor'),
+        }),
+      };
+    },
+    runTransaction: async (fn) => fn({
+      get: async (ref) => ({ exists: true, data: () => allDocs.find((d) => d.id === ref.id).data() }),
+      update: () => {},
+    }),
+  };
+  // Run 1 scans ord_0..ord_1 (2 pages of… 1 page of 2? maxPages=1) and stops.
+  orderQ._after = null;
+  const run1 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
+  assert.equal(run1.expired, 2);
+  assert.equal(state.get('cursor')?.lastDocId, 'ord_1', 'cursor persisted at the last scanned doc');
+  // Run 2 resumes after ord_1 instead of restarting at ord_0.
+  const run2 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
+  assert.equal(orderQ._after, 'ord_1');
+  assert.equal(run2.expired, 2);
+  assert.equal(state.get('cursor')?.lastDocId, 'ord_3');
 });

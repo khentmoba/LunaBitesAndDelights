@@ -240,8 +240,15 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
 
   /** Adaptive poll interval: 20s base, doubling per consecutive failure to a 120s cap. */
   function nextPollDelay(): number {
-    if (pollFailures <= 0) return KDS_POLL_MS;
-    return Math.min(KDS_POLL_MAX_MS, KDS_POLL_MS * 2 ** pollFailures);
+    // A *truncated* (but successful) scan also backs off one step: on a busy
+    // shop the live window stays truncated all shift, and re-scanning up to
+    // ~2,000 docs every 20s/tablet forever is the dominant read cost. New
+    // orders still arrive via the live listener instantly; the poll only
+    // reconciles windows the listener cannot see, so a slower cadence there
+    // costs little. Failures continue the same ladder.
+    const failures = pollFailures + (truncated ? 1 : 0);
+    if (failures <= 0) return KDS_POLL_MS;
+    return Math.min(KDS_POLL_MAX_MS, KDS_POLL_MS * 2 ** failures);
   }
 
   /**

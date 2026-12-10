@@ -825,7 +825,18 @@ export async function reconcileMissedOrderNotifications(
       const terminal = orderDoc.data().status === 'Cancelled' || orderDoc.data().status === 'Completed';
       return terminal && !hasOrderNotificationState(notifData);
     },
-    deliver: (orderDocId, orderData) => notifyOrderOnce(orderDocId, orderData, '', { db, source: 'reconciler' }),
+    // Re-check terminal status at deliver time (L1): the scan-time exclusion
+    // cannot see an order that completes/cancels between scan and deliver
+    // (claim lookups + TTL wait in between), and `notifyOrderOnce` has no
+    // terminal guard of its own. Returning not-sent skips the alert cleanly;
+    // the claim stays unclaimed for the next sweep's terminal exclusion.
+    deliver: (orderDocId, orderData) => {
+      if (orderData.status === 'Cancelled' || orderData.status === 'Completed') {
+        logger.info(`Skipping reconciliation alert for ${orderDocId}: order is already ${orderData.status}`);
+        return Promise.resolve({ sent: false });
+      }
+      return notifyOrderOnce(orderDocId, orderData, '', { db, source: 'reconciler' });
+    },
   });
 }
 
