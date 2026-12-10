@@ -5,7 +5,11 @@ import { requireStaff } from '../util/security';
 import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';
 import { FieldValue } from 'firebase-admin/firestore';
 
-export const OPEN_STATUS_BACKFILL_COLLECTION = PAYMENT_EXCEPTIONS_COLLECTION;
+// Read lazily: paymongo.ts imports this module's invalidator, and this
+// module imports resolveException from paymongo — a module cycle. A top-level
+// `const x = PAYMENT_EXCEPTIONS_COLLECTION` would capture `undefined` when
+// paymongo is the first module to load, so resolve the name at call time.
+export const openStatusBackfillCollection = (): string => PAYMENT_EXCEPTIONS_COLLECTION;
 /** Batch size for the one-time missing-status backfill scan. */
 export const OPEN_STATUS_BACKFILL_PAGE_SIZE = 500;
 /** Hard cap on docs one backfill run will scan (re-run safe: idempotent). */
@@ -25,6 +29,31 @@ export const PAYMENT_EXCEPTIONS_COUNT_PAGE_SIZE = 200;
  * unbounded or silently zero.
  */
 export const PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN = 2000;
+
+/**
+ * How long one count's missing-status scan result is memoized per db. The
+ * scan pages the whole collection hunting legacy rows without a `status`;
+ * after the one-time backfill stamps them all it reads up to the cap to find
+ * zero, on every scheduled/manual daily report, forever (D9 retirement is a
+ * separate operator-gated follow-up). A short TTL collapses repeat counts on
+ * a warm instance; `recordPaymentException`/`resolveException` invalidate
+ * immediately because a new missing-status row (writer read-failure path) or
+ * a resolve changes what the count must report. Bounded read-amplification
+ * only: the count is a report line, never money movement.
+ */
+export const PAYMENT_EXCEPTIONS_COUNT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface MissingStatusCacheEntry {
+  missingCount: number;
+  missingTruncated: boolean;
+  cachedUntil: number;
+}
+const missingStatusCacheByDb = new WeakMap<object, MissingStatusCacheEntry>();
+
+/** Drops the memoized missing-status scan for `db` (writer/resolve invalidation). */
+export function invalidateMissingStatusCount(db: object): void {
+  missingStatusCacheByDb.delete(db);
+}
 
 export interface PaymentExceptionDto {
   id: string;
@@ -211,7 +240,7 @@ export async function backfillMissingOpenStatus(
 ): Promise<{ scanned: number; missingStatusFound: number; stamped: number; capped: boolean }> {
   const apply = opts.apply ?? false;
   const log = opts.log ?? ((msg: string) => console.log(msg));
-  const col = db.collection(OPEN_STATUS_BACKFILL_COLLECTION);
+  const col = db.collection(openStatusBackfillCollection());
   const hasTx = typeof db.runTransaction === 'function';
   let scanned = 0;
   let missingStatusFound = 0;
@@ -328,6 +357,13 @@ export async function countOpenPaymentExceptions(
     if (typeof (col as any).where !== 'function') {
       return { count: openCount, capped: openCount >= PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN };
     }
+    // Memoized scan (see PAYMENT_EXCEPTIONS_COUNT_CACHE_TTL_MS): a warm
+    // instance reuses the missing-status population instead of re-paging
+    // the collection on every report.
+    const cached = missingStatusCacheByDb.get(db);
+    if (cached && Date.now() < cached.cachedUntil) {
+      return { count: openCount + cached.missingCount, capped: cached.missingTruncated };
+    }
     let missingCount = 0;
     let missingCursor: { id: string } | null = null;
     let missingScanned = 0;
@@ -367,6 +403,11 @@ export async function countOpenPaymentExceptions(
     // The aggregate is exact and the missing-status scan above completed
     // (probe-verified), so `capped` reflects only a real truncation — a
     // backlog of exactly the cap is exact, not "at least" (D11).
+    missingStatusCacheByDb.set(db, {
+      missingCount,
+      missingTruncated,
+      cachedUntil: Date.now() + PAYMENT_EXCEPTIONS_COUNT_CACHE_TTL_MS,
+    });
     return {
       count,
       capped: missingTruncated,

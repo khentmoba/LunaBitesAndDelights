@@ -54,6 +54,14 @@ const SNAPSHOT_KEY = 'luna.staff.session';
  */
 export const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * How far a mirrored timestamp may sit ahead of the device clock before it
+ * counts as implausible. Without this a future `at` (clock set back,
+ * hand-edited storage) yields a negative age that never trips the TTL test,
+ * so the snapshot could paint the workspace indefinitely.
+ */
+export const SNAPSHOT_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
 /** One mirrored snapshot with its verification time (0 when unverified). */
 export interface StaffSnapshot {
   staff: Staff;
@@ -70,13 +78,17 @@ export function cachedStaffSnapshot(): StaffSnapshot | null {
     // waits for Auth to verify a live token instead of painting from an
     // unverifiable record. Expired entries are dropped so they cannot
     // resurface if the clock moves.
-    if (typeof parsed?.at !== 'number' || !Number.isFinite(parsed.at) || Date.now() - parsed.at > SNAPSHOT_TTL_MS) {
+    const ageMs = typeof parsed?.at === 'number' && Number.isFinite(parsed.at) ? Date.now() - parsed.at : NaN;
+    if (!Number.isFinite(ageMs) || ageMs < -SNAPSHOT_MAX_FUTURE_SKEW_MS || ageMs > SNAPSHOT_TTL_MS) {
       localStorage.removeItem(SNAPSHOT_KEY);
       return null;
     }
     if (typeof parsed?.username !== 'string' || !parsed.username) return null;
     const role = staffRoleFor({ role: parsed.role });
-    return role ? { staff: make(parsed.username, role), at: parsed.at } : null;
+    // `parsed.at` passed the finite-number check above (via ageMs); narrow
+    // it explicitly for the return type.
+    const verifiedAt = typeof parsed.at === 'number' && Number.isFinite(parsed.at) ? parsed.at : 0;
+    return role ? { staff: make(parsed.username, role), at: verifiedAt } : null;
   } catch {
     return null;
   }

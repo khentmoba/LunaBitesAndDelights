@@ -418,10 +418,15 @@ function readPhotosMirror(): { at: number; idsKey: string; customItems: MenuConf
     const raw = sessionStorage.getItem(PHOTOS_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { at?: unknown; idsKey?: unknown; customItems?: unknown };
-    if (typeof parsed.at !== 'number' || Date.now() - parsed.at > PHOTOS_CACHE_TTL_MS) return null;
+    const ageMs = typeof parsed.at === 'number' && Number.isFinite(parsed.at) ? Date.now() - parsed.at : NaN;
+    if (!Number.isFinite(ageMs) || ageMs < -5 * 60_000 || ageMs > PHOTOS_CACHE_TTL_MS) {
+      // Drop the rejected mirror so it cannot resurface if the clock moves.
+      sessionStorage.removeItem(PHOTOS_CACHE_KEY);
+      return null;
+    }
     if (typeof parsed.idsKey !== 'string' || !parsed.customItems || typeof parsed.customItems !== 'object') return null;
     return {
-      at: parsed.at,
+      at: parsed.at as number,
       idsKey: parsed.idsKey,
       customItems: normalizeMenuConfigData({ customItems: parsed.customItems as Record<string, unknown> }).customItems,
     };

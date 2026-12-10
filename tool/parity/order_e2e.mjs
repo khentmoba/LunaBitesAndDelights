@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
+import { connectCdp as cdp, killChromeTree, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
 
 export const ORDER_E2E_CART = [
   { id: 'sm3', name: 'S3 – Shawarma Rice', emoji: '', imageUrl: 'images/sulit_shawarma.webp', variant: '', price: 99, quantity: 2 },
@@ -112,7 +112,7 @@ try {
   }
   await browser.send('Browser.close').catch(() => {});
 } finally {
-  chrome.kill();
+  await killChromeTree(chrome);
   server.close();
   await sleep(500);
   try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
