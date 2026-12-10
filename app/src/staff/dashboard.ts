@@ -588,6 +588,14 @@ ${
     });
   };
   addEventListener('resize', onResize);
+  // A scale measured under the fallback font sticks via the cache after the
+  // webfont loads; refit once fonts are ready (mirrors kiosk fitLabels).
+  void document.fonts?.ready.then(() => {
+    if (disposed) return;
+    clearFitCache(el);
+    fitValues(el);
+    diagonals(el);
+  });
   const cached = peekCache<DashboardPayload>(dashboardCacheKey());
   if (cached) {
     stats = cached.stats;
@@ -607,33 +615,60 @@ ${
 
 /**
  * FittedBox(scaleDown): a value wider than its card shrinks to fit.
- * Skips the layout-forcing reads only when the exact same DOM nodes carry
- * unchanged text since the last fit. `render()` rebuilds `innerHTML`, so
- * the cache is keyed per node (WeakMap dies with the node), not per scope;
- * resize still re-fits via `clearFitCache`.
+ * Skips the layout-forcing reads only when the same text at the same parent
+ * width was measured recently. `render()` rebuilds `innerHTML`, so the cache
+ * is keyed by text content + parent-box width (not per DOM node); nested
+ * renders at the same width (e.g. a loading-flag flip) reuse the scale
+ * instead of paying forced reflows, while a changed value or width
+ * re-measures. `clearFitCache` (resize) drops every width entry for the
+ * scope's texts so the next fit re-measures.
  */
-const fitCache = new WeakMap<HTMLElement, string>();
+const fitCache = new Map<string, number>();
+
+function fitScaleKey(el: HTMLElement): string {
+  const parentWidth = el.parentElement?.clientWidth ?? 0;
+  return `${parentWidth}|${el.textContent ?? ''}`;
+}
+
 export function fitValues(scope: HTMLElement): void {
   const nodes = Array.from(scope.querySelectorAll<HTMLElement>('[data-fit]'));
   if (!nodes.length) return;
-  const fresh = nodes.filter((v) => fitCache.get(v) !== (v.textContent ?? ''));
-  if (!fresh.length && nodes.every((v) => v.style.transform !== '')) return;
-  for (const v of nodes) fitCache.set(v, v.textContent ?? '');
-  for (const v of nodes) v.style.transform = '';
-  const scales = nodes.map((v) => {
+  const keys = new Map<HTMLElement, string>(nodes.map((v) => [v, fitScaleKey(v)]));
+  const fresh = nodes.filter((v) => fitCache.get(keys.get(v)!) === undefined);
+  const freshSet = new Set(fresh);
+  // Cached nodes (rebuilt by innerHTML): re-apply their scale to the new DOM
+  // nodes without layout reads — in a mixed render they must not lose the
+  // shrink just because a sibling stat changed.
+  for (const v of nodes) {
+    if (freshSet.has(v)) continue;
+    const s = fitCache.get(keys.get(v)!);
+    if (s !== undefined) v.style.transform = s < 1 ? `scale(${s})` : '';
+  }
+  if (!fresh.length) return;
+  for (const v of fresh) v.style.transform = '';
+  const scales = fresh.map((v) => {
     const parent = v.parentElement!;
     const cs = getComputedStyle(parent);
     const box = parent.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const w = v.scrollWidth;
     return w > box && box > 0 ? box / w : 1;
   });
-  nodes.forEach((v, i) => {
+  fresh.forEach((v, i) => {
     const s = scales[i] ?? 1;
+    fitCache.set(keys.get(v)!, s);
     if (s < 1) v.style.transform = `scale(${s})`;
   });
 }
 
-/** Clears the fit cache (call on resize, where box widths change). */
+/**
+ * Drops cached scales for this scope's fitted values (call on resize, where
+ * box widths change). Clears every width entry for the scope's texts so the
+ * next `fitValues` re-measures at the new width (keying by current width
+ * alone would orphan the old-width entries).
+ */
 export function clearFitCache(scope: HTMLElement): void {
-  for (const v of scope.querySelectorAll<HTMLElement>('[data-fit]')) fitCache.delete(v);
+  const texts = new Set([...scope.querySelectorAll<HTMLElement>('[data-fit]')].map((v) => v.textContent ?? ''));
+  for (const key of [...fitCache.keys()]) {
+    if (texts.has(key.slice(key.indexOf('|') + 1))) fitCache.delete(key);
+  }
 }

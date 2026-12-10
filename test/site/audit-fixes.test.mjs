@@ -186,11 +186,39 @@ test('GCash checkout sessions offer GCash only (no PayMaya recorded as GCash)', 
   assert.doesNotMatch(checkoutSrc, /payment_method_types: \[[^\]]*paymaya/);
 });
 
-test('cart render restores stepper focus after rebuilding the rows', () => {
+test('cart render patches quantity rows in place and restores stepper focus on rebuild', () => {
   const cartSrc = readSrc('../../app/src/pages/kiosk/cart.astro');
+  // Fast path: quantity-only changes patch text/disabled in place (no rebuild).
+  assert.match(cartSrc, /sameShape/);
+  assert.match(cartSrc, /qtyEl\.textContent !== nextQty/);
+  // Shape check also catches live-sync renames (same id, new name/variant/image)
+  // so the slip never keeps stale names/aria-labels after cart.replace.
+  assert.match(cartSrc, /nameEl\.textContent !== item\.name/);
+  assert.match(cartSrc, /variantEl/);
+  // Disabling the focused "+" at quantity 99 lands focus on "−", not body.
+  assert.match(cartSrc, /wasFocused && up\.disabled/);
+  // Rebuild fallback (add/remove) still restores focus for keyboard/switch users.
   assert.match(cartSrc, /document\.activeElement/);
   assert.match(cartSrc, /closest<HTMLElement>\('\[data-step\]'\)/);
   assert.match(cartSrc, /\.focus\(\{ preventScroll: true \}\)/);
+});
+
+test('menu card "From" uses one shared helper for SSR and the client patch', () => {
+  const menuSrc = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(menuSrc, /const from = hasFromPrice\(item\)/);
+  assert.match(menuSrc, /const from = hasFromPrice\(eff\)/);
+  // Client patch keeps the visible span in lockstep with the aria-label,
+  // creating it when SSR omitted it and removing it when no longer from.
+  assert.match(menuSrc, /span\.className = 'card__from'/);
+  assert.match(menuSrc, /fromEl\.remove\(\)/);
+});
+
+test('menu-manager targeted render skips reconcile after a fallback rebuild', () => {
+  const mmSrc = readSrc('../../app/src/staff/menu-manager.ts');
+  assert.match(mmSrc, /let rebuilt = false/);
+  assert.match(mmSrc, /if \(!rebuilt\) \{/);
+  // Ordered id compare so reorder-only changes restage the group's cards.
+  assert.match(mmSrc, /presentIds\.every\(\(id, i\) => id === wantedIds\[i\]\)/);
 });
 
 test('customer receipts are not destroyed by the 2-minute kiosk idle reset', () => {
