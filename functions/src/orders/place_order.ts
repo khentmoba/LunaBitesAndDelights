@@ -150,30 +150,93 @@ export function orderIdentityFingerprint(
  * next to the committed one. Item names, variants, quantities, payment
  * method and entry type still pin the cart, so a genuinely different cart
  * under the same key never matches.
+ *
+ * Items are keyed by `menuItemId ?? name`: a staff rename of a custom item
+ * (same id, new name) between the commit and the retry must not defeat
+ * dedupe once the cart line has been synced to the new name — same item,
+ * same order. Legacy orders stored before `menuItemId` persisted key by
+ * name, and incoming lines key by name too, so pre-fix orders still dedupe.
  */
 export function orderCartFingerprint(
   input: Parameters<typeof orderPayloadFingerprint>[0],
 ): string {
   return orderPayloadFingerprint({
     ...fulfilmentCorrectionInput(input),
-    items: input.items.map((i) => ({ name: i.name, variant: i.variant, price: 0, quantity: i.quantity })),
+    items: input.items.map((i) => ({ name: i.menuItemId ?? i.name, variant: i.variant, price: 0, quantity: i.quantity })),
     fees: [],
   });
 }
 
+/**
+ * Id-based twin of {@link orderIdentityFingerprint}: same contact/fulfilment
+ * blanking, but items are keyed by `menuItemId ?? name` instead of name, so a
+ * staff rename of a custom item between commit and retry still matches the
+ * stored order (which keeps the pre-rename name; only the id is stable).
+ * Legacy stored orders without `menuItemId` key by name on both sides.
+ */
+export function orderIdentityIdFingerprint(
+  input: Parameters<typeof orderPayloadFingerprint>[0],
+): string {
+  return orderPayloadFingerprint({
+    ...fulfilmentCorrectionInput(input),
+    items: input.items.map((i) => ({ name: i.menuItemId ?? i.name, variant: i.variant, price: i.price, quantity: i.quantity })),
+  });
+}
+
+/** Server custom-item id shape (`custom_<lowercase alnum/underscore>`, bounded). */
+const FINGERPRINT_MENU_ITEM_ID_RE = /^custom_[a-z0-9_]{4,40}$/;
+
 function storedFingerprintItems(
   existing: { items?: unknown },
-): Array<{ name: string; variant: string; price: number; quantity: number }> {
+): Array<{ name: string; variant: string; price: number; quantity: number; menuItemId?: string }> {
   if (!Array.isArray(existing.items)) return [];
   return existing.items.map((raw) => {
     const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    // Only well-shaped server ids participate in id-keyed dedupe; anything
+    // else keys by name (legacy orders stored before `menuItemId` persisted).
+    const menuItemId = typeof r.menuItemId === 'string' && FINGERPRINT_MENU_ITEM_ID_RE.test(r.menuItemId) ? r.menuItemId : undefined;
     return {
       name: typeof r.name === 'string' ? r.name : '',
       variant: typeof r.variant === 'string' ? r.variant : '',
       price: typeof r.price === 'number' && Number.isFinite(r.price) ? r.price : 0,
       quantity: typeof r.quantity === 'number' && Number.isFinite(r.quantity) ? r.quantity : 0,
+      ...(menuItemId ? { menuItemId } : {}),
     };
   });
+}
+
+/** An incoming line counts as "explained" by the stored order when it is the
+ * same item (id first, then name), variant and quantity; price may have moved. */
+function cartLineMatchesStored(
+  incoming: { name: string; variant: string; quantity: number; menuItemId?: string },
+  stored: { name: string; variant: string; quantity: number; menuItemId?: string },
+): boolean {
+  if (incoming.variant !== stored.variant || incoming.quantity !== stored.quantity) return false;
+  if (incoming.menuItemId && stored.menuItemId) return incoming.menuItemId === stored.menuItemId;
+  return incoming.name === stored.name;
+}
+
+/**
+ * True when every incoming line is explained by a stored line, allowing the
+ * stored order to carry extra lines the incoming cart no longer has. This is
+ * the deleted-custom-item case: a staff delete between commit and retry makes
+ * the cart sync drop the line, and the resubmit must dedupe to the original
+ * order (it keeps the deleted line on KDS) instead of minting a second live
+ * order. The incoming cart may never add lines or change quantities against
+ * the stored order — genuinely different carts still conflict.
+ */
+function incomingCartIsSubsetOfStored(
+  incoming: Array<{ name: string; variant: string; quantity: number; menuItemId?: string }>,
+  stored: Array<{ name: string; variant: string; quantity: number; menuItemId?: string }>,
+): boolean {
+  if (incoming.length === 0 || incoming.length > stored.length) return false;
+  const used = new Set<number>();
+  for (const line of incoming) {
+    const idx = stored.findIndex((s, i) => !used.has(i) && cartLineMatchesStored(line, s));
+    if (idx === -1) return false;
+    used.add(idx);
+  }
+  return true;
 }
 
 /**
@@ -205,9 +268,13 @@ export function matchesIdempotentOrder(
   entryType: string,
   incomingIdentityHash: string,
   incomingCartHash?: string,
+  incomingIdentityIdHash?: string,
+  incomingItems?: Array<{ name: string; variant: string; quantity: number; menuItemId?: string }>,
+  incomingPaymentMethod?: string,
 ): boolean {
   if (matchesIdempotencyHash(existing, currentHash, legacyHash, entryType)) return true;
-  const storedIdentity = orderIdentityFingerprint({
+  const storedItems = storedFingerprintItems(existing);
+  const storedCommon = {
     entryType: typeof existing.entryType === 'string' && existing.entryType ? existing.entryType : 'Kiosk',
     type: typeof existing.type === 'string' ? existing.type : '',
     paymentMethod: typeof existing.paymentMethod === 'string' ? existing.paymentMethod : '',
@@ -216,24 +283,36 @@ export function matchesIdempotentOrder(
     customerAddress: '',
     lat: typeof existing.lat === 'number' && Number.isFinite(existing.lat) ? existing.lat : null,
     lng: typeof existing.lng === 'number' && Number.isFinite(existing.lng) ? existing.lng : null,
-    items: storedFingerprintItems(existing),
     fees: normalizeStoredFees(existing.fees),
-  });
+  };
+  const storedIdentity = orderIdentityFingerprint({ ...storedCommon, items: storedItems });
   if (storedIdentity === incomingIdentityHash) return true;
+  // Id-keyed identity: a custom-item rename between commit and retry changes
+  // the stored line's name but not its `menuItemId`, so the name-keyed hashes
+  // above miss while this one still matches. Legacy stored orders (no
+  // `menuItemId`) key by name on both sides via the `?? name` fallback.
+  if (incomingIdentityIdHash) {
+    const storedIdentityId = orderIdentityIdFingerprint({ ...storedCommon, items: storedItems });
+    if (storedIdentityId === incomingIdentityIdHash) return true;
+  }
   if (incomingCartHash === undefined) return false;
-  const storedCart = orderCartFingerprint({
-    entryType: typeof existing.entryType === 'string' && existing.entryType ? existing.entryType : 'Kiosk',
-    type: typeof existing.type === 'string' ? existing.type : '',
-    paymentMethod: typeof existing.paymentMethod === 'string' ? existing.paymentMethod : '',
-    customerName: '',
-    customerPhone: '',
-    customerAddress: '',
-    lat: typeof existing.lat === 'number' && Number.isFinite(existing.lat) ? existing.lat : null,
-    lng: typeof existing.lng === 'number' && Number.isFinite(existing.lng) ? existing.lng : null,
-    items: storedFingerprintItems(existing),
-    fees: normalizeStoredFees(existing.fees),
-  });
-  return storedCart === incomingCartHash;
+  const storedCart = orderCartFingerprint({ ...storedCommon, items: storedItems });
+  if (storedCart === incomingCartHash) return true;
+  // Deleted-custom-item subset: the cart sync dropped a line staff deleted
+  // after the original commit, so the incoming cart is a strict subset of the
+  // stored one. Dedupe to the original (which keeps the line on KDS) rather
+  // than minting a second live order next to it. Entry type and payment
+  // method still pin the match (same guards as the cart fingerprint).
+  if (incomingItems && incomingItems.length > 0 && incomingItems.length < storedItems.length) {
+    const storedEntry = typeof existing.entryType === 'string' && existing.entryType ? existing.entryType : 'Kiosk';
+    // `paymentMethod` keys the idempotency doc's identity just like the cart
+    // fingerprint: a Cash↔GCash switch under the same key is a different order.
+    if (storedEntry === entryType && storedCommon.paymentMethod === (incomingPaymentMethod ?? storedCommon.paymentMethod)
+      && incomingCartIsSubsetOfStored(incomingItems, storedItems)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -341,7 +420,7 @@ export function orderPayloadFingerprint(input: {
   customerAddress: string;
   lat?: number | null;
   lng?: number | null;
-  items: Array<{ name: string; variant: string; price: number; quantity: number }>;
+  items: Array<{ name: string; variant: string; price: number; quantity: number; menuItemId?: string }>;
   fees?: Array<{ label: string; amount: number }>;
 }): string {
   const canonical = JSON.stringify({
@@ -353,6 +432,9 @@ export function orderPayloadFingerprint(input: {
     customerAddress: input.customerAddress,
     lat: input.lat ?? null,
     lng: input.lng ?? null,
+    // Name-keyed on purpose: the full-payload hash must stay byte-compatible
+    // with already-stored `idempotencyHash` values. Id-aware dedupe lives in
+    // the identity/cart fingerprints compared by `matchesIdempotentOrder`.
     items: input.items.map((i) => [i.name, i.variant, i.price, i.quantity]),
     fees: (input.fees ?? []).map((f) => [f.label, f.amount]),
   });
@@ -368,19 +450,25 @@ function serverOrderNumber(at = new Date()): string {
 
 export function normalizeRequestItemsForFingerprint(
   rawItems: unknown,
-): Array<{ name: string; variant: string; price: number; quantity: number }> | null {
+): Array<{ name: string; variant: string; price: number; quantity: number; menuItemId?: string }> | null {
   if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) return null;
-  const out: Array<{ name: string; variant: string; price: number; quantity: number }> = [];
+  const out: Array<{ name: string; variant: string; price: number; quantity: number; menuItemId?: string }> = [];
   for (const raw of rawItems) {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
+    // `menuItemId` rides along (well-shaped server ids only, mirroring
+    // `storedFingerprintItems`) so the id-keyed identity/cart fingerprints
+    // can pin custom-item lines across a staff rename; built-in lines carry
+    // none and key by name. A garbage id is dropped here rather than
+    // poisoning every later dedupe fingerprint.
+    const menuItemId = typeof r.menuItemId === 'string' && FINGERPRINT_MENU_ITEM_ID_RE.test(r.menuItemId.trim()) ? r.menuItemId.trim() : undefined;
     const name = typeof r.name === 'string' ? r.name.trim() : '';
     const variant = typeof r.variant === 'string' ? r.variant.trim() : '';
     const price = Number(r.price);
     const quantity = Number(r.quantity ?? 1);
     if (!name || !Number.isInteger(price) || price < 1 || price > MAX_MENU_PRICE) return null;
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return null;
-    out.push({ name, variant, price, quantity });
+    out.push({ name, variant, price, quantity, ...(menuItemId ? { menuItemId } : {}) });
   }
   return out;
 }
@@ -543,8 +631,9 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     const currentHash = orderPayloadFingerprint(fpInput);
     const legacyHash = legacyOrderPayloadFingerprint(fpInput);
     const identityHash = orderIdentityFingerprint(fpInput);
+    const identityIdHash = orderIdentityIdFingerprint(fpInput);
     const cartHash = orderCartFingerprint(fpInput);
-    if (matchesIdempotentOrder(existing, currentHash, legacyHash, entryType, identityHash, cartHash)) {
+    if (matchesIdempotentOrder(existing, currentHash, legacyHash, entryType, identityHash, cartHash, identityIdHash, candidateItems, paymentMethod)) {
       // Matched order: dedupe HERE, never by falling through to live-menu
       // revalidation below — a price/stock edit mid-retry would throw there,
       // the client would clear the idempotency key, and the next tap would
@@ -560,7 +649,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
         // (e.g. a concurrent staff fee edit): reject like the main
         // transaction below instead of falling through to live-menu
         // revalidation, which could throw and orphan the committed order.
-        if (!matchesIdempotentOrder(fresh, currentHash, legacyHash, entryType, identityHash, cartHash)) {
+        if (!matchesIdempotentOrder(fresh, currentHash, legacyHash, entryType, identityHash, cartHash, identityIdHash, candidateItems, paymentMethod)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
         }
         // Same order, corrected contact/fulfilment details (name, phone,
@@ -647,7 +736,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
       rawIdempotencyKey && idempotentRef && existingSnap?.exists && candidateItems
       && (code === 'failed-precondition' || code === 'invalid-argument')
     ) {
-      let canonical: Array<{ name: string; variant: string; price: number; quantity: number }> | null = null;
+      let canonical: Array<{ name: string; variant: string; price: number; quantity: number; menuItemId?: string }> | null = null;
       try {
         const relaxed = validateAndPriceItems(d.items, {
           overridesByName,
@@ -655,7 +744,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           customItemsById: menuConfig.customItems,
           rejectOutOfStock: false,
         });
-        canonical = relaxed.items.map((i) => ({ name: i.name, variant: i.variant, price: i.price, quantity: i.quantity }));
+        canonical = relaxed.items.map((i) => ({ name: i.name, variant: i.variant, price: i.price, quantity: i.quantity, ...(i.menuItemId ? { menuItemId: i.menuItemId } : {}) }));
       } catch {
         canonical = null;
       }
@@ -675,6 +764,11 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
           items: canonical, fees,
         });
+        const retryIdentityId = orderIdentityIdFingerprint({
+          entryType, type, paymentMethod, customerName, customerPhone,
+          customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
+          items: canonical, fees,
+        });
         const retryCart = orderCartFingerprint({
           entryType, type, paymentMethod, customerName, customerPhone,
           customerAddress: customerAddressForHash, lat: latForHash, lng: lngForHash,
@@ -684,7 +778,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           const freshSnap = await tx.get(idempotentRef);
           if (!freshSnap.exists) return null;
           const fresh = freshSnap.data()!;
-          if (!matchesIdempotentOrder(fresh, retryHash, retryLegacy, entryType, retryIdentity, retryCart)) return null;
+          if (!matchesIdempotentOrder(fresh, retryHash, retryLegacy, entryType, retryIdentity, retryCart, retryIdentityId, canonical ?? undefined, paymentMethod)) return null;
           // Same order: persist a Pending contact/fulfilment correction
           // exactly like the two early-return paths above. This branch is
           // reached only when live-menu revalidation threw, so without the
@@ -781,6 +875,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     const idempotencyHash = orderPayloadFingerprint(fingerprintInput);
     const legacyHash = legacyOrderPayloadFingerprint(fingerprintInput);
     const identityHash = orderIdentityFingerprint(fingerprintInput);
+    const identityIdHash = orderIdentityIdFingerprint(fingerprintInput);
     const cartHash = orderCartFingerprint(fingerprintInput);
     const ref = db.collection('orders').doc(idempotentOrderDocId(rawIdempotencyKey));
     const mirrorRef = db.collection(KDS_COLLECTION).doc(ref.id);
@@ -788,7 +883,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
       const snap = await tx.get(ref);
       if (snap.exists) {
         const existing = snap.data()!;
-        if (!matchesIdempotentOrder(existing, idempotencyHash, legacyHash, entryType, identityHash, cartHash)) {
+        if (!matchesIdempotentOrder(existing, idempotencyHash, legacyHash, entryType, identityHash, cartHash, identityIdHash, items, paymentMethod)) {
           throw new HttpsError('already-exists', 'Order request conflicts with an existing order');
         }
         // Same order, corrected contact/fulfilment details (name, phone,

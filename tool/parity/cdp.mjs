@@ -138,7 +138,17 @@ export async function startEmulatorSiteServer(siteDir, { fallback404 = false, he
   const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://x');
-    const p = normalize(decodeURIComponent(pathname)).replace(/^[\\/]+/, '');
+    let decoded;
+    try {
+      decoded = decodeURIComponent(pathname);
+    } catch {
+      // Malformed percent-encoding (`%`, `%zz`): 400 instead of letting the
+      // URIError escape the handler and kill the whole E2E process.
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    const p = normalize(decoded).replace(/^[\\/]+/, '');
     let file = join(siteDir, p);
     const resolvedFile = resolve(file);
     if (resolvedFile !== root && !resolvedFile.startsWith(rootPrefix)) {

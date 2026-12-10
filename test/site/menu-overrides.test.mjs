@@ -171,6 +171,33 @@ test('syncCartWithOverrides keeps multi-select flavour surcharges', () => {
   assert.equal(synced.updated[0].price, 110);
 });
 
+test('syncCartWithOverrides drops lines whose variant no longer resolves (server would wipe the cart otherwise)', () => {
+  const wrap = {
+    id: 's1',
+    name: 'Shawarma Wrap',
+    emoji: '🌯',
+    description: '',
+    imageUrl: '',
+    variants: [
+      { label: 'Buy 1 Take 1', price: 99 },
+      { label: 'Solo', price: 60 },
+    ],
+  };
+  const line = {
+    id: '1',
+    menuItemId: 's1',
+    name: 'Shawarma Wrap',
+    emoji: '🌯',
+    imageUrl: '',
+    variant: 'Mega', // no live variant with this label
+    price: 99,
+    quantity: 1,
+  };
+  const synced = syncCartWithOverrides([line], [wrap], {});
+  assert.deepEqual(synced.removedNames, ['Shawarma Wrap']);
+  assert.equal(synced.updated.length, 0);
+});
+
 test('staff menu-manager helpers validate peso inputs, count stats, and filter items', () => {
   assert.equal(parsePesoInput('198'), 198);
   assert.equal(parsePesoInput('0'), null);

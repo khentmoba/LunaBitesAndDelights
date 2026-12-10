@@ -19,6 +19,46 @@ const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, creat
 const { validReceipt, validPending, normalizeDraft } = await import('../../app/src/kiosk/handoff.ts');
 const fees = await import('../../app/src/kiosk/fees.ts');
 
+test('cart read() keeps built-in lines (catalog ids stripped, not rejected) across reload', async () => {
+  // D6 regression: cart producers stamp built-in lines with catalog ids
+  // (`s1`, …) that never match the server custom-id shape. read() must
+  // normalize (strip the id) instead of dropping the line, or the kiosk
+  // loses most of the cart on menu→cart navigation.
+  const fresh = await import(`../../app/src/kiosk/cart.ts?d6=${Date.now()}`);
+  fresh.cart.clear();
+  fresh.cart.add({
+    id: 's1', menuItemId: 's1', name: 'Shawarma Wrap', emoji: '🌯', imageUrl: '',
+    variant: 'Solo', price: 60, quantity: 1,
+  });
+  fresh.cart.add({
+    id: 'c1', menuItemId: 'custom_abcd1234', name: 'Custom Meal', emoji: '', imageUrl: '',
+    variant: '', price: 100, quantity: 1,
+  });
+  // Fresh module reads from sessionStorage like a new page (memory reset).
+  const reloaded = await import(`../../app/src/kiosk/cart.ts?d6b=${Date.now()}`);
+  const lines = reloaded.cart.items();
+  assert.equal(lines.length, 2, 'both lines survive the storage round-trip');
+  const builtin = lines.find((l) => l.name === 'Shawarma Wrap');
+  assert.ok(builtin, 'built-in line kept');
+  assert.equal(builtin.menuItemId, undefined, 'non-custom catalog id stripped, line kept');
+  const custom = lines.find((l) => l.name === 'Custom Meal');
+  assert.equal(custom.menuItemId, 'custom_abcd1234', 'well-shaped custom id preserved');
+  // D8: re-adding the same built-in after a reload must merge into the
+  // existing line, not duplicate it — merge identity uses the normalized
+  // (stripped) id on both sides.
+  reloaded.cart.add({
+    id: 's1', menuItemId: 's1', name: 'Shawarma Wrap', emoji: '🌯', imageUrl: '',
+    variant: 'Solo', price: 60, quantity: 2,
+  });
+  const after = reloaded.cart.items();
+  const wraps = after.filter((l) => l.name === 'Shawarma Wrap');
+  assert.equal(wraps.length, 1, 'built-in line merged, not duplicated');
+  assert.equal(wraps[0].quantity, 3);
+  assert.equal(wraps[0].menuItemId, undefined, 'stored line carries no catalog id');
+  reloaded.cart.clear();
+  fresh.cart.clear();
+});
+
 test('haversine stays finite for identical and antipodal-jitter coordinates', () => {
   assert.equal(order.haversine(9.020509, 125.517591, 9.020509, 125.517591), 0);
   // Without clamping `a` to [0, 1], this near-antipodal pair yields a > 1 and NaN.

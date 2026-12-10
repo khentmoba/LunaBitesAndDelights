@@ -1,5 +1,5 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { getFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
+import { getFirestore, Firestore, FieldValue, FieldPath } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { toIsoTimestamp } from './kds';
 
@@ -7,18 +7,34 @@ export const STALE_UNPAID_AGE_MS = 24 * 60 * 60 * 1000;
 const BATCH_LIMIT = 200;
 const MAX_PAGES = 10;
 const EXPIRE_CONCURRENCY = 10;
+/**
+ * Rotating start cursor for the sweep (M2 interim, code-only): the query has
+ * no `orderBy('timestamp')` (that needs the prod-gated `(paymentStatus,
+ * timestamp)` index), so it pages in document-ID order — and restarting at
+ * the first document every day means a >2,000-doc backlog's tail is never
+ * scanned. Persisting the last scanned doc ID and resuming from there lets
+ * successive daily sweeps cover different ID ranges; the durable fix is the
+ * index + oldest-first ordering (DEPLOYMENT_STATE §8).
+ */
+export const SWEEP_CURSOR_COLLECTION = 'system_state';
+export const SWEEP_CURSOR_DOC = 'stale_unpaid_sweep_cursor';
 
 const EXPIRABLE_PAYMENT_STATUSES = ['AWAITING_PAYMENT', 'PAYMENT_FAILED'] as const;
 
 /**
  * Returns true when an order is still awaiting or failed GCash payment and its
  * timestamp is at least `STALE_UNPAID_AGE_MS` (24h) old.
+ *
+ * Terminal orders (`Completed`/`Cancelled`) are never stale: a Completed
+ * order keeps its outcome, and flipping its paymentStatus to PAYMENT_EXPIRED
+ * would paint a `Completed + PAYMENT_EXPIRED` combo that no report expects.
  */
 export function isStaleUnpaidOrder(
   data: Record<string, any> | undefined,
   nowMs = Date.now(),
 ): boolean {
   if (!data || !EXPIRABLE_PAYMENT_STATUSES.includes(data.paymentStatus)) return false;
+  if (data.status === 'Completed' || data.status === 'Cancelled') return false;
   const iso = toIsoTimestamp(data.timestamp);
   const tsMs = Date.parse(iso);
   // A fresh PayMongo session re-opens the payment window: the customer can still
@@ -59,6 +75,18 @@ async function sweepExpiredOrders(
   let failed = 0;
   let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
 
+  // Resume from the persisted cursor so a >MAX_PAGES backlog is covered
+  // across days instead of its tail starving forever (see SWEEP_CURSOR_DOC).
+  // A read failure is non-fatal: fall back to the document-ID start.
+  let cursorId: string | null = null;
+  try {
+    const cursorSnap = await db.collection(SWEEP_CURSOR_COLLECTION).doc(SWEEP_CURSOR_DOC).get();
+    const stored = cursorSnap.exists ? cursorSnap.data()?.lastDocId : undefined;
+    if (typeof stored === 'string' && stored.length > 0) cursorId = stored;
+  } catch (err) {
+    logger.warn('Could not read stale-unpaid sweep cursor; starting from first document', err);
+  }
+
   for (let page = 0; page < maxPages; page++) {
     // `in` + orderBy('timestamp') would need a (paymentStatus, timestamp)
     // composite index, which is prod-gated (see DEPLOYMENT_STATE §8): keep the
@@ -67,9 +95,24 @@ async function sweepExpiredOrders(
       .collection('orders')
       .where('paymentStatus', 'in', [...EXPIRABLE_PAYMENT_STATUSES])
       .limit(batchLimit);
-    if (lastDoc) q = q.startAfter(lastDoc);
+    if (lastDoc) {
+      q = q.startAfter(lastDoc);
+    } else if (cursorId) {
+      // A bare string cursor is a field-value boundary, which needs an
+      // explicit order matching it; without `orderBy('__name__')` the
+      // implicit-order builder has no field order to bind the value to.
+      q = q.orderBy(FieldPath.documentId()).startAfter(cursorId);
+    }
     const snap = await q.get();
-    if (snap.empty) break;
+    if (snap.empty) {
+      // Cursor exhausted the backlog: wrap around next run. Clear it so the
+      // next sweep starts at the first document again.
+      if (cursorId) {
+        await db.collection(SWEEP_CURSOR_COLLECTION).doc(SWEEP_CURSOR_DOC)
+          .delete().catch(() => {});
+      }
+      break;
+    }
 
     const staleDocs = snap.docs.filter((doc) => isStaleUnpaidOrder(doc.data(), nowMs));
     for (let i = 0; i < staleDocs.length; i += concurrency) {
@@ -98,6 +141,15 @@ async function sweepExpiredOrders(
 
     if (snap.docs.length < batchLimit) break;
     lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  // Persist where this sweep stopped so tomorrow's resumes past it (wrap
+  // handled at the top on an empty page). Best-effort: a failed write only
+  // costs coverage, never correctness.
+  if (lastDoc) {
+    await db.collection(SWEEP_CURSOR_COLLECTION).doc(SWEEP_CURSOR_DOC)
+      .set({ lastDocId: lastDoc.id, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+      .catch((err) => logger.warn('Could not persist stale-unpaid sweep cursor; next sweep restarts from first document', err));
   }
 
   return { expired, failed };

@@ -233,6 +233,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
 
       if (res) {
         if (res.success === true) {
+          // Healthy half always paints (codified by staff.test.mjs: recent
+          // orders render despite an analytics failure, error banner shown);
+          // only the *cache write* below waits for both halves to succeed.
           orders = raw.map(tileFrom);
           ordersOk = true;
         } else if (error === null) {

@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync } from 'node:fs';
-import { dirname, join, extname, normalize } from 'node:path';
+import { dirname, join, extname, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { connectCdp } from './parity/cdp.mjs';
@@ -113,7 +113,10 @@ function resolveFile(pathname) {
   if (p.endsWith('/')) p += 'index.html';
   const rel = normalize(p).replace(/^([/\\])+/, '').replace(/\\/g, '/');
   const full = join(siteDir, rel);
-  return full.startsWith(normalize(siteDir)) && existsSync(full) && statSync(full).isFile() ? full : null;
+  // Separator boundary: `<siteDir>-evil/` must not pass as inside `<siteDir>`.
+  const root = normalize(siteDir);
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  return (full === root || full.startsWith(rootPrefix)) && existsSync(full) && statSync(full).isFile() ? full : null;
 }
 
 const server = createServer((req, res) => {

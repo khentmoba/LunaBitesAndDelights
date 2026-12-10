@@ -15,6 +15,8 @@ export interface CartItem {
 const KEY = 'luna.cart';
 const EVENT = 'luna:cart';
 export const MAX_ITEM_QTY = 99;
+/** Server custom-item id shape; anything else is not a pin-able menuItemId. */
+const CUSTOM_MENU_ITEM_ID_RE = /^custom_[a-z0-9_]{4,40}$/;
 
 const clampQty = (q: number): number => Math.max(1, Math.min(MAX_ITEM_QTY, Math.trunc(q) || 1));
 
@@ -33,23 +35,41 @@ function isValidCartItem(v: unknown): v is CartItem {
   );
 }
 
+/**
+ * Strip a non-`custom_…` menuItemId, keep the line: built-in producers stamp
+ * catalog ids (`s1`, …) that are not pin-able server custom ids, and
+ * already-stored carts may hold misshaped ids. Applied in both `read()` and
+ * `write()` so stored state and merge identity stay stable across reloads;
+ * the server gates the id again per line (`place_order.ts` fingerprint
+ * helpers).
+ */
+function normalizeCartLine(line: CartItem): CartItem {
+  if (line.menuItemId !== undefined && !CUSTOM_MENU_ITEM_ID_RE.test(line.menuItemId)) {
+    const { menuItemId: _stripped, ...rest } = line;
+    return rest;
+  }
+  return line;
+}
+
 function read(): CartItem[] {
   try {
     const raw = sessionStorage.getItem(KEY);
     const items: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(items) ? items.filter(isValidCartItem) : [];
+    if (!Array.isArray(items)) return [];
+    return items.filter(isValidCartItem).map(normalizeCartLine);
   } catch {
     return [];
   }
 }
 
 function write(items: CartItem[]): void {
+  const normalized = items.map(normalizeCartLine);
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(items));
+    sessionStorage.setItem(KEY, JSON.stringify(normalized));
   } catch {
     // Storage blocked (private mode): the cart lives for this page only.
   }
-  memory = items;
+  memory = normalized;
   window.dispatchEvent(new CustomEvent(EVENT));
 }
 
@@ -72,15 +92,16 @@ export const cart = {
 
   /** Same item identity (menuItemId, name, variant) adds to the existing line (capped at MAX_ITEM_QTY). */
   add(item: CartItem): void {
-    const next = items().map((i) => ({ ...i }));
+    const incoming = normalizeCartLine(item);
+    const next = items().map((i) => normalizeCartLine({ ...i }));
     const existing = next.find(
-      (c) => (c.menuItemId ?? '') === (item.menuItemId ?? '') && c.name === item.name && c.variant === item.variant,
+      (c) => (c.menuItemId ?? '') === (incoming.menuItemId ?? '') && c.name === incoming.name && c.variant === incoming.variant,
     );
     if (existing) {
       existing.quantity = clampQty(existing.quantity + item.quantity);
       existing.price = item.price;
     } else {
-      next.push({ ...item, quantity: clampQty(item.quantity) });
+      next.push({ ...incoming, quantity: clampQty(item.quantity) });
     }
     write(next);
   },

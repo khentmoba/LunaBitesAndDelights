@@ -331,6 +331,7 @@ export function syncCartWithOverrides(
       continue;
     }
     let nextPrice = line.price;
+    let unresolvedVariant = false;
     if (eff.variants?.length && eff.allowMultiSelect) {
       // Multi-select lines are priced as the sum of the chosen variant prices
       // plus the base price; re-pricing to the bare base silently drops every
@@ -346,11 +347,20 @@ export function syncCartWithOverrides(
         }
       }
       if (chosen.length > 0 && matched === chosen.length) nextPrice = sum;
+      else if (chosen.length > 0) unresolvedVariant = true;
     } else if (eff.variants?.length) {
       const v = eff.variants.find((x) => x.label === line.variant);
       if (v) nextPrice = v.price;
+      else unresolvedVariant = true;
     } else if (typeof eff.price === 'number') {
       nextPrice = eff.price;
+    }
+    // Unresolved variant: the server will throw `Invalid variant …` and the
+    // checkout recovery wipes the whole cart. Signal it here instead so the
+    // cart-refresh path drops the line for review (same as a removed item).
+    if (unresolvedVariant) {
+      removedNames.push(line.name);
+      continue;
     }
     if (nextPrice !== line.price) {
       priceChangedCount++;
