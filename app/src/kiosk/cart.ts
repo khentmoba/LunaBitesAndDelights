@@ -25,7 +25,7 @@ function isValidCartItem(v: unknown): v is CartItem {
   const o = v as Record<string, unknown>;
   return (
     typeof o.id === 'string' && o.id.length > 0 &&
-    (o.menuItemId === undefined || (typeof o.menuItemId === 'string' && CUSTOM_MENU_ITEM_ID_RE.test(o.menuItemId))) &&
+    (o.menuItemId === undefined || typeof o.menuItemId === 'string') &&
     typeof o.name === 'string' && o.name.length > 0 &&
     typeof o.emoji === 'string' &&
     typeof o.imageUrl === 'string' &&
@@ -39,7 +39,19 @@ function read(): CartItem[] {
   try {
     const raw = sessionStorage.getItem(KEY);
     const items: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(items) ? items.filter(isValidCartItem) : [];
+    if (!Array.isArray(items)) return [];
+    // Normalize, never reject, on the id: built-in lines legitimately carry
+    // catalog ids (`s1`, `sm1`, …) that are not pin-able server custom ids,
+    // and already-stored carts may hold misshaped ids. Strip a
+    // non-`custom_…` menuItemId and keep the line; the server gates the id
+    // again per line (`matchesIdempotentOrder` helpers in place_order.ts).
+    return items.filter(isValidCartItem).map((line) => {
+      if (line.menuItemId !== undefined && !CUSTOM_MENU_ITEM_ID_RE.test(line.menuItemId)) {
+        const { menuItemId: _stripped, ...rest } = line;
+        return rest;
+      }
+      return line;
+    });
   } catch {
     return [];
   }

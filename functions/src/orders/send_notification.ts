@@ -837,7 +837,11 @@ export async function reconcileMissedOrderNotifications(
       let fresh = orderData;
       try {
         const snap = await db.collection('orders').doc(orderDocId).get();
-        if (snap.exists) fresh = snap.data()!;
+        if (!snap.exists) {
+          logger.info(`Skipping reconciliation alert for ${orderDocId}: order doc no longer exists`);
+          return { sent: false };
+        }
+        fresh = snap.data()!;
       } catch (err) {
         logger.warn(`Could not re-read order ${orderDocId} before reconciliation alert; using scan snapshot`, err);
       }
