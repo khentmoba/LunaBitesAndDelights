@@ -60,7 +60,7 @@ export function sanitizeFeeAmountInput(v: string): string {
   return `${whole}${raw[sep]}${fraction}`;
 }
 
-export const peso = (n: number): string => `₱${n}`;
+export const peso = (n: number): string => `₱${Math.trunc(n).toLocaleString('en-PH')}`;
 
 /**
  * Why the rules would reject adding this fee to `existing`, or null when they

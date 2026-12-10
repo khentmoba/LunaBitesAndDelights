@@ -134,7 +134,9 @@ function ttlCollectionsFromSources(sources) {
       withScope(node, () => {
         const isWrite = ts.isCallExpression(node)
           && ts.isPropertyAccessExpression(node.expression)
-          && ['set', 'create', 'add'].includes(node.expression.name.text);
+          // `update` included: a TTL-bearing expireAt landed via tx.update
+          // (customer_feedback retention) must match its declared override.
+          && ['set', 'create', 'add', 'update'].includes(node.expression.name.text);
         if (isWrite) {
           const ref = node.arguments.length > 1 ? node.arguments[0] : node.expression.expression;
           const data = node.arguments.length > 1 ? node.arguments[1] : node.arguments[0];

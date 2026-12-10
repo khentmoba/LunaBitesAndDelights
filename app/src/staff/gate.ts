@@ -33,10 +33,11 @@ export function registerStaffServiceWorker(
 }
 
 /**
- * Runs the staff gate. The workspace mounts on the first frame from the
- * mirrored role, and Firebase Auth plus the token's real role confirm or
- * reject it a moment later — the kitchen never watches a blank page while
- * the SDK loads.
+ * Runs the staff gate. The workspace mounts on the first frame only when a
+ * mirrored staff role exists (a prior verified session), and Firebase Auth
+ * plus the token's real role confirm or reject it a moment later — the
+ * kitchen never watches a blank page while the SDK loads. A bare snapshot
+ * with no matching IndexedDB user does not paint the staff workspace.
  */
 export function gate(root: HTMLElement): void {
   if (!swRegistered) {
@@ -83,16 +84,21 @@ export function gate(root: HTMLElement): void {
     }
   };
 
-  if (cachedStaff()) show('screen');
-
+  // First paint waits for the IndexedDB hint before drawing the workspace
+  // from the mirrored snapshot: a revoked/demoted staffer's stale snapshot
+  // must not paint before token verification has a chance to answer.
+  // `watchStaff` below still confirms or rejects a moment later.
   void hasStoredStaffUser()
     .then((hasStaff) => {
       // A first-paint hint only: once Auth has answered it is authoritative,
       // and a late IndexedDB read must not overrule it.
       if (authSpoke) return;
-      if (hasStaff) {
+      if (hasStaff && cachedStaff()) {
         if (shown !== 'screen') show('screen');
-      } else if (shown !== 'login') {
+      } else if (!hasStaff && shown !== 'login') {
+        show('login');
+      } else if (shown === null) {
+        // No stored user (or no snapshot to paint from): wait for Auth.
         show('login');
       }
     })

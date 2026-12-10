@@ -2,7 +2,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { diffCompositeIndexes, indexSignature } = require('../scripts/check-firestore-indexes-drift');
+const { diffCompositeIndexes, diffTtlOverrides, indexSignature, ttlSignature } = require('../scripts/check-firestore-indexes-drift');
 
 test('firestore.indexes.json declares the audit-required composites with matching field orders', () => {
   const repo = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../firestore.indexes.json'), 'utf8'));
@@ -17,6 +17,38 @@ test('firestore.indexes.json declares the audit-required composites with matchin
   assert.deepEqual(fieldsOf('orders'), ['paymentStatus:ASCENDING', 'timestamp:ASCENDING']);
   // Pre-existing feedback index stays.
   assert.deepEqual(fieldsOf('customer_feedback'), ['status:ASCENDING', 'createdAt:DESCENDING']);
+});
+
+test('firestore.indexes.json declares TTL overrides for every expireAt-bearing collection', () => {
+  const repo = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../firestore.indexes.json'), 'utf8'));
+  const ttlGroups = new Set(
+    (repo.fieldOverrides ?? []).filter((o) => o.ttl === true).map((o) => o.collectionGroup),
+  );
+  for (const group of ['stats_events', 'rate_limits', 'login_attempts', 'kds_orders', 'order_notifications', 'daily_reports_sent', 'paymentExceptions', 'customer_feedback']) {
+    assert.ok(ttlGroups.has(group), `${group} declares a TTL override`);
+  }
+  for (const override of repo.fieldOverrides ?? []) {
+    assert.equal(override.fieldPath, 'expireAt', `${override.collectionGroup} TTLs on expireAt`);
+  }
+});
+
+test('diffTtlOverrides flags overrides that are not live (ttl !== true)', () => {
+  const repo = [
+    { collectionGroup: 'kds_orders', fieldPath: 'expireAt', ttl: true },
+    { collectionGroup: 'customer_feedback', fieldPath: 'expireAt', ttl: true },
+    { collectionGroup: 'rate_limits', fieldPath: 'expireAt', ttl: true },
+  ];
+  const live = [
+    { collectionGroup: 'kds_orders', fieldPath: 'expireAt', ttl: true },
+    { collectionGroup: 'customer_feedback', fieldPath: 'expireAt', ttl: false },
+    // rate_limits metadata unreadable: the caller reports ttl:false.
+    { collectionGroup: 'rate_limits', fieldPath: 'expireAt', ttl: false },
+  ];
+  assert.deepEqual(diffTtlOverrides(repo, live), {
+    missing: ['customer_feedback|expireAt', 'rate_limits|expireAt'],
+  });
+  assert.equal(ttlSignature({ collectionGroup: 'kds_orders', fieldPath: 'expireAt' }), 'kds_orders|expireAt');
+  assert.deepEqual(diffTtlOverrides(repo, repo.map((o) => ({ ...o, ttl: true }))), { missing: [] });
 });
 
 test('indexSignature normalizes collectionGroup and strips automatic __name__ field', () => {

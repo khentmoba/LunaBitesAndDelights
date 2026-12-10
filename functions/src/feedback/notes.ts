@@ -1,6 +1,6 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import { isMissingIndexError } from '../util';
@@ -50,6 +50,13 @@ export const FEEDBACK_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
 export const FEEDBACK_RECONCILE_BUDGET_MS = 480_000;
 /** Backoff for persisting `telegramSent` after a successful send (mirrors orders/send_notification.ts). */
 export const FEEDBACK_TELEGRAM_PERSIST_BACKOFF_MS: readonly number[] = [0, 250, 500, 1000];
+/**
+ * Resolved notes expire 180 days after resolution (TTL override on
+ * `customer_feedback.expireAt` in firestore.indexes.json, deployed with the
+ * coordinated indexes deploy). Open notes carry no `expireAt`, so the TTL
+ * never deletes a note staff has not finished with; re-opening clears it.
+ */
+export const FEEDBACK_RESOLVED_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
 /**
  * Retries an update with backoff (same schedule the order-notification
@@ -394,6 +401,7 @@ export interface FeedbackReconcileLimitedQuery {
 }
 
 export interface FeedbackReconcileQuery extends FeedbackReconcileLimitedQuery {
+  orderBy(field: string | FieldPath, dir?: 'asc' | 'desc'): FeedbackReconcileQuery;
   startAfter(doc: FeedbackReconcileDoc): FeedbackReconcileLimitedQuery;
 }
 
@@ -451,7 +459,13 @@ export async function reconcileUndeliveredFeedback(
   let lastDoc: FeedbackReconcileDoc | null = null;
   let budgetExhausted = false;
   while (retried < limit && scanned < maxScan && !budgetExhausted) {
-    const query: FeedbackReconcileQuery = db.collection(FEEDBACK_COLLECTION).where('telegramSent', '==', false);
+    // Explicit document-ID order binds the startAfter cursor: without an
+    // orderBy the builder has no field order to bind the cursor value to
+    // (mirrors the unpaid-expiry sweep, expire_unpaid.ts).
+    const query: FeedbackReconcileQuery = db
+      .collection(FEEDBACK_COLLECTION)
+      .where('telegramSent', '==', false)
+      .orderBy(FieldPath.documentId());
     const paged: FeedbackReconcileLimitedQuery = lastDoc ? query.startAfter(lastDoc) : query;
     const snap = await paged.limit(Math.min(pageSize, maxScan - scanned)).get();
     if (!snap.docs.length) break;
@@ -727,6 +741,9 @@ export const updateFeedbackStatus = onCall({ timeoutSeconds: 120 }, async (reque
       resolvedAt: status === 'done' ? FieldValue.serverTimestamp() : null,
       resolvedAtIso,
       resolvedBy: status === 'done' ? uid : null,
+      // TTL retention: resolved notes expire 180d after the resolve;
+      // re-opening clears the expiry so the TTL never deletes live work.
+      expireAt: status === 'done' ? Timestamp.fromMillis(Date.now() + FEEDBACK_RESOLVED_TTL_MS) : null,
     });
   });
 

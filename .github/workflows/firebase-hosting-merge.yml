@@ -86,7 +86,10 @@ jobs:
       # but only against the ephemeral runner IP — never copy this pattern
       # to an endpoint that mutates orders or other durable state.
       # paymongoWebhook is probed the same way: an unsigned POST is rejected
-      # with 401 at signature verification, before any write.)
+      # with 401 at signature verification, before any write. An unsigned
+      # probe returns 401 whether PAYMONGO_WEBHOOK_SECRET is bound or not,
+      # so the read-only prod-config check below (metadata only) asserts the
+      # webhook secret exists and is enabled.)
       - name: Smoke-test Cloud Functions endpoints
         run: |
           set -u
@@ -126,6 +129,19 @@ jobs:
           smoke deleteCustomMenuItem 'https://us-central1-lunaexpress.cloudfunctions.net/deleteCustomMenuItem' 401
           smoke updateStaffPin 'https://us-central1-lunaexpress.cloudfunctions.net/updateStaffPin' 401
           smoke getPaymentExceptions 'https://us-central1-lunaexpress.cloudfunctions.net/getPaymentExceptions' 401
+
+      # Metadata-only prod-config assertions (secret presence/enabled versions,
+      # rules drift, composite indexes + TTL overrides, signing IAM, Auth
+      # init, browser-key referrers). The webhook unsigned-probe above cannot
+      # distinguish a bound secret from a missing one, and the indexes drift
+      # check alone did not assert TTL overrides — both gaps shipped green
+      # behind this workflow before. Read-only; never prints secret values.
+      - name: Verify production config (secrets, rules, indexes, TTLs)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/service-account.json
+        run: npm --prefix functions run check:prod-config -- --strict
+        working-directory: .
+        shell: bash
 
       - uses: FirebaseExtended/action-hosting-deploy@500ac625ca2dd40cbd15f7659af953801858032a # v0
         with:

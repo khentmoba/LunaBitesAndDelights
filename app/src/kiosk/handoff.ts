@@ -1,9 +1,11 @@
 // What one kiosk page hands the next. Each page is its own document, so these
 // ride in web storage: the checkout draft stays in sessionStorage (a shared
 // kiosk must not leak the next customer's form), while the receipt and the
-// GCash pending handoff live in localStorage with a 24h expiry — a mobile
+// GCash pending handoff live in localStorage with a 2h expiry — a mobile
 // browser killing the tab mid-flow must not lose the order number/status
-// token (F9). They are cleared on ORDER AGAIN / kiosk reset like before.
+// token (F9), but a shared tablet must not expose the previous customer's
+// receipt + status token for a full day. They are cleared on ORDER AGAIN /
+// kiosk reset like before.
 import { STORE, sliceCodeUnits, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
 import { isOrderFee, normalizeFeeList, type OrderFee } from './fees.ts';
 
@@ -68,10 +70,10 @@ export const DRAFT = 'luna.checkout';
 export const RECEIPT = 'luna.receipt';
 export const PENDING = 'luna.pending';
 
-/** Keys persisted in localStorage (24h expiry) instead of sessionStorage. */
+/** Keys persisted in localStorage (2h expiry) instead of sessionStorage. */
 const DURABLE_KEYS = new Set<string>([RECEIPT, PENDING]);
-/** Receipt/pending hand-offs outlive a tab kill, but never a day. */
-export const DURABLE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Receipt/pending hand-offs outlive a tab kill, but never a shared-tablet shift. */
+export const DURABLE_TTL_MS = 2 * 60 * 60 * 1000;
 
 interface DurableEnvelope {
   at: number;

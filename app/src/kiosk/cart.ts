@@ -62,14 +62,30 @@ function read(): CartItem[] {
   }
 }
 
+let storageWarned = false;
+
 function write(items: CartItem[]): void {
   const normalized = items.map(normalizeCartLine);
+  // Storage blocked (private mode) or full: the cart lives for this page only.
+  // Warn once per page load so the shopper knows a reload starts an empty
+  // order instead of silently losing the cart.
+  let persistFailed = false;
   try {
     sessionStorage.setItem(KEY, JSON.stringify(normalized));
   } catch {
-    // Storage blocked (private mode): the cart lives for this page only.
+    persistFailed = true;
   }
   memory = normalized;
+  if (persistFailed && !storageWarned) {
+    storageWarned = true;
+    try {
+      void import('./snackbar').then(({ snack }) => {
+        snack('Your order can’t be saved on this device — it will clear if this page reloads.', { seconds: 6 });
+      }).catch(() => {});
+    } catch {
+      // Snack path unavailable: the in-memory cart still works for this page.
+    }
+  }
   window.dispatchEvent(new CustomEvent(EVENT));
 }
 
@@ -90,16 +106,27 @@ export const cart = {
   totalCount: (): number => items().reduce((s, i) => s + i.quantity, 0),
   totalPrice: (): number => items().reduce((s, i) => s + i.price * i.quantity, 0),
 
-  /** Same item identity (menuItemId, name, variant) adds to the existing line (capped at MAX_ITEM_QTY). */
+  /**
+   * Same item identity adds to the existing line (capped at MAX_ITEM_QTY).
+   * When both lines carry a pin-able `menuItemId`, the id + variant is the
+   * identity: a staff rename of a custom item between two adds must merge
+   * into one line (sync renames the stored line to match), not mint a second
+   * line the shopper gets charged twice for. Lines without a pin-able id fall
+   * back to name + variant + id-shape equality.
+   */
   add(item: CartItem): void {
     const incoming = normalizeCartLine(item);
     const next = items().map((i) => normalizeCartLine({ ...i }));
-    const existing = next.find(
-      (c) => (c.menuItemId ?? '') === (incoming.menuItemId ?? '') && c.name === incoming.name && c.variant === incoming.variant,
-    );
+    const existing = next.find((c) => {
+      if (c.variant !== incoming.variant) return false;
+      if (c.menuItemId && incoming.menuItemId) return c.menuItemId === incoming.menuItemId;
+      return (c.menuItemId ?? '') === (incoming.menuItemId ?? '') && c.name === incoming.name;
+    });
     if (existing) {
       existing.quantity = clampQty(existing.quantity + item.quantity);
       existing.price = item.price;
+      if (incoming.menuItemId) existing.menuItemId = incoming.menuItemId;
+      existing.name = incoming.name;
     } else {
       next.push({ ...incoming, quantity: clampQty(item.quantity) });
     }
@@ -152,4 +179,4 @@ export const cart = {
   },
 };
 
-export const peso = (n: number): string => `₱${n}`;
+export const peso = (n: number): string => `₱${Math.trunc(n).toLocaleString('en-PH')}`;

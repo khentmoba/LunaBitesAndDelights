@@ -19,14 +19,14 @@ globalThis.localStorage = {
 };
 
 const { resolvePicks, displayPrice } = await import('../../app/src/kiosk/preselect.ts');
-const { cart } = await import('../../app/src/kiosk/cart.ts');
+const { cart, peso } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
 const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
 const { validReceipt, validPending, normalizeDraft, load: loadHandoff, save: saveHandoff, RECEIPT: RECEIPT_KEY, PENDING: PENDING_KEY, DRAFT: DRAFT_KEY, DURABLE_TTL_MS } = await import('../../app/src/kiosk/handoff.ts');
 const fees = await import('../../app/src/kiosk/fees.ts');
 
-test('receipt/pending hand-offs durably persist in localStorage with a 24h expiry (F9)', () => {
+test('receipt/pending hand-offs durably persist in localStorage with a 2h expiry (F9)', () => {
   localStore.clear();
   const receipt = {
     orderNumber: 'LU-1', customerName: 'Ana', customerAddress: '', customerPhone: '0917',
@@ -222,9 +222,9 @@ test('a fee is a name and whole pesos, and the rules say why not otherwise', () 
   assert.equal(fees.feeRejection('   ', 20, []), 'Give this fee a name.');
   assert.match(fees.feeRejection('x'.repeat(41), 20, []), /under 40 characters/);
   assert.equal(fees.feeRejection('Lunch box', null, []), 'Enter a whole peso amount.');
-  assert.match(fees.feeRejection('Lunch box', 20_001, []), /at most ₱20000/);
+  assert.match(fees.feeRejection('Lunch box', 20_001, []), /at most ₱20,000/);
   assert.match(fees.feeRejection('Lunch box', 20, new Array(8).fill({ label: 'x', amount: 1 })), /8 fees at most/);
-  assert.match(fees.feeRejection('Lunch box', 20, [{ label: 'Delivery fee', amount: 49_990 }]), /Fees can total ₱50000 at most/);
+  assert.match(fees.feeRejection('Lunch box', 20, [{ label: 'Delivery fee', amount: 49_990 }]), /Fees can total ₱50,000 at most/);
 });
 
 test('fee amounts are read from whatever the staff typed', () => {
@@ -539,6 +539,33 @@ test('the cart merges same name and variant, and counts and totals lines', () =>
   assert.deepEqual(JSON.parse(sessionStorage.getItem('luna.cart')).map((i) => i.quantity), [4], 'the cart persists for the next page');
   cart.remove('a');
   assert.equal(cart.totalCount(), 0);
+});
+
+test('the cart merges a renamed custom item by menuItemId + variant, not by name', () => {
+  cart.clear();
+  const first = { id: 'a', menuItemId: 'custom_flan2026', name: 'Leche Flan', emoji: '', imageUrl: '', variant: '', price: 50, quantity: 1 };
+  cart.add(first);
+  // Staff renamed the custom item between the two adds: same id + variant,
+  // new name. Name-keyed merging would mint a second line the shopper is
+  // charged twice for; the id-keyed merge keeps one line and adopts the
+  // live name/price.
+  cart.add({ ...first, id: 'b', name: 'Creamy Leche Flan', price: 55, quantity: 2 });
+  assert.equal(cart.items().length, 1, 'renamed custom line merges into one');
+  assert.equal(cart.items()[0].name, 'Creamy Leche Flan', 'merged line adopts the live name');
+  assert.equal(cart.items()[0].price, 55, 'merged line adopts the latest price');
+  assert.equal(cart.totalCount(), 3);
+  assert.equal(cart.totalPrice(), 55 * 3);
+  // A different variant of the same custom item stays a separate line.
+  cart.add({ ...first, id: 'c', name: 'Creamy Leche Flan', variant: 'Large', price: 80, quantity: 1 });
+  assert.equal(cart.items().length, 2, 'different variant does not merge');
+  cart.clear();
+});
+
+test('peso formats whole pesos with en-PH thousands grouping', () => {
+  assert.equal(peso(60), '₱60');
+  assert.equal(peso(1000), '₱1,000');
+  assert.equal(peso(1000000), '₱1,000,000');
+  assert.equal(peso(1234567.9), '₱1,234,567', 'fractional inputs truncate to whole pesos');
 });
 
 test('new orders carry only the statuses firestore.rules allows', () => {
