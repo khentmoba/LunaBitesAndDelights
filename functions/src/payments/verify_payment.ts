@@ -27,7 +27,7 @@ const VERIFY_RATE_MAX = 60;
  * the kiosk shows the order receipt. Prevents client-side bypass of unpaid orders.
  */
 export const verifyCheckoutPayment = onCall(
-  { secrets: [paymongoSecret] },
+  { secrets: [paymongoSecret], timeoutSeconds: 120 },
   async (request) => {
     const role = (request.auth?.token as any)?.role;
     const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');

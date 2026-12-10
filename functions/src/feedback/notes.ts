@@ -522,7 +522,7 @@ export const reconcileFeedbackTelegram = onSchedule(
 );
 
 export const submitFeedback = onCall(
-  { secrets: [telegramToken, telegramChatIds] },
+  { secrets: [telegramToken, telegramChatIds], timeoutSeconds: 120 },
   async (request) => {
     const role = (request.auth?.token as { role?: unknown } | undefined)?.role;
     const isStaff = Boolean(request.auth?.uid) && (role === 'staff' || role === 'admin');

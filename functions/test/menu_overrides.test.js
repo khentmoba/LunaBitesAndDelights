@@ -22,16 +22,21 @@ const { getSalesAnalytics } = require('../lib/reporting/analytics');
 const { getLifetimeSalesReport } = require('../lib/reporting/lifetime_report');
 const { placeOrder } = require('../lib/orders/place_order');
 const { updateOrderFees } = require('../lib/orders/fees');
-const { updateFeedbackStatus } = require('../lib/feedback/notes');
+const { submitFeedback, updateFeedbackStatus } = require('../lib/feedback/notes');
+const { verifyCheckoutPayment } = require('../lib/payments/verify_payment');
 
 // firebase-functions v2 exports keep the resolved options on the callable
 // (`__endpoint.timeoutSeconds`); pin the F4/F3 headroom so a refactor that
 // drops it fails loudly instead of reintroducing the client/server race.
-// The six F3 mutations all pair a 60s client deadline (kds.ts, notes.ts,
-// menu-manager.ts) and must outlive it server-side.
+// The F3 mutations pair a 60s client deadline (kds.ts, notes.ts,
+// menu-manager.ts) and must outlive it server-side. submitFeedback and
+// verifyCheckoutPayment pair tight 45s client aborts and must not rely on
+// the 60s platform default (submitFeedback awaits Telegram delivery after
+// saving; verifyCheckoutPayment settles against PayMongo).
 const TIMED_CALLABLES = {
   getActiveOrders, getSalesAnalytics, getLifetimeSalesReport, placeOrder,
-  updateOrderStatus, updateOrderFees, updateFeedbackStatus,
+  updateOrderStatus, updateOrderFees, submitFeedback, verifyCheckoutPayment,
+  updateFeedbackStatus,
   updateMenuOverride, saveCustomMenuItem, deleteCustomMenuItem,
 };
 for (const [name, fn] of Object.entries(TIMED_CALLABLES)) {
