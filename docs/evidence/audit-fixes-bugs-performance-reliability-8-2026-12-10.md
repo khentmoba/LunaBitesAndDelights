@@ -42,10 +42,15 @@ against source before fixing; prod-gated items deferred with rationale below.
   including `customer_feedback`.
 - **M4 (reliability)** `.github/workflows/firebase-hosting-merge.yml`: after
   the endpoint smoke probes, a metadata-only `check:prod-config -- --strict`
-  step asserts the `PAYMONGO_WEBHOOK_SECRET` exists/enabled (plus rules,
-  indexes, TTLs, signing IAM, Auth init, referrers) — the unsigned webhook
-  probe returns 401 whether the secret is bound or not, so it could never
-  catch that regression.
+  step asserts the required secrets exist with an enabled version
+  (`evaluateSecretManagerHealth` in `check-prod-config.js`, incl.
+  `PAYMONGO_WEBHOOK_SECRET`; review D1) plus rules, indexes, TTLs, signing
+  IAM, Auth init, referrers — the unsigned webhook probe returns 401
+  whether the secret is bound or not, so it could never catch that
+  regression. The step is currently warn-only (`continue-on-error`) because
+  the H1 indexes/TTL deploy has not landed: `check:indexes-drift` on
+  2026-12-10 reports the three new composites and all eight TTLs missing in
+  prod (review D2). Remove `continue-on-error` once H1 lands.
 - **L5 (reliability)** `app/src/storefront/menu-overrides.js`: terminal
   `.catch(()=>{})` after `.then(patchLd)` so a `patchLd` throw no longer
   surfaces as an unhandled rejection.

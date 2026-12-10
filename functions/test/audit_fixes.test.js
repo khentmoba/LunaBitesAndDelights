@@ -871,11 +871,19 @@ test('server-priced GCash orders carrying manual fees pass the persisted-total c
 });
 
 test('D5: evaluateProdConfigHealth flags drift and passes healthy prod reports', () => {
+  const healthySecrets = [
+    { name: 'TELEGRAM_TOKEN', enabledVersions: ['1'] },
+    { name: 'TELEGRAM_CHAT_ID', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_SECRET_KEY', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_WEBHOOK_SECRET', enabledVersions: ['1'] },
+    { name: 'GOOGLE_MAPS_API_KEY', enabledVersions: ['1'] },
+  ];
   const healthy = evaluateProdConfigHealth({
     firestoreRules: { matchesRepoFirestoreRules: true },
     staffAuthSigning: { hasTokenCreatorRole: true },
     firebaseAuth: { initialized: true },
     firebaseWebApiKey: { allowsCanonicalHosts: true, missingRequiredReferrers: [] },
+    secretManager: healthySecrets,
   });
   assert.equal(healthy.ok, true);
   assert.deepEqual(healthy.issues, []);
@@ -885,6 +893,7 @@ test('D5: evaluateProdConfigHealth flags drift and passes healthy prod reports',
     staffAuthSigning: { hasTokenCreatorRole: false },
     firebaseAuth: { initialized: false },
     firebaseWebApiKey: { allowsCanonicalHosts: false, missingRequiredReferrers: ['lunabitesanddelights.web.app/*'] },
+    secretManager: healthySecrets,
   });
   assert.equal(broken.ok, false);
   assert.equal(broken.issues.length, 4);

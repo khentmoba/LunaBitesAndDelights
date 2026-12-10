@@ -97,10 +97,10 @@ export function gate(root: HTMLElement): void {
         if (shown !== 'screen') show('screen');
       } else if (!hasStaff && shown !== 'login') {
         show('login');
-      } else if (shown === null) {
-        // No stored user (or no snapshot to paint from): wait for Auth.
-        show('login');
       }
+      // `hasStaff && !cachedStaff()` (IDB session, no snapshot): leave the
+      // gate undecided — `watchStaff` below paints the screen with the real
+      // token-verified identity instead of flashing the login screen first.
     })
     .catch(() => {});
 

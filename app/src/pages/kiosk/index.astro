@@ -39,11 +39,11 @@ import { RECEIPT, save } from '../../kiosk/handoff';
 registerKioskServiceWorker();
 
 // A fresh splash session means a new customer is starting. The durable
-// 24h receipt from a previous order must not linger on the shared shop
+// 2h receipt from a previous order must not linger on the shared shop
 // tablet where the next walk-in staff/customer could navigate straight to
 // /kiosk/receipt/ — the inactivity reset only fires while the tab stays
-// open, so a browser closed within the window kept the PII readable for a
-// day. Clearing RECEIPT here preserves the F9 tab-kill recovery *inside* an
+// open, so a browser closed within the window kept the PII readable for
+// hours. Clearing RECEIPT here preserves the F9 tab-kill recovery *inside* an
 // order (the receipt page itself, or an in-flow navigation back to the
 // splash while waiting, still re-reads storage before this point matters)
 // while ending the cross-session leak. PENDING stays durable: abandoning a

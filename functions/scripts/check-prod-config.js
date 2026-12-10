@@ -294,11 +294,42 @@ function evaluateFirestoreIndexHealth(report, declared) {
   return issues;
 }
 
+/**
+ * Bound secrets that must exist in Secret Manager with at least one ENABLED
+ * version (DEPLOYMENT_STATE §1). An unsigned webhook probe cannot tell a
+ * bound `PAYMONGO_WEBHOOK_SECRET` from a missing one (both 401), so the
+ * strict health gate asserts presence metadata directly. `STAFF_PIN_PEPPER`
+ * is deliberately excluded: declared in code but not yet provisioned/bound.
+ */
+const REQUIRED_SECRETS = [
+  'TELEGRAM_TOKEN',
+  'TELEGRAM_CHAT_ID',
+  'PAYMONGO_SECRET_KEY',
+  'PAYMONGO_WEBHOOK_SECRET',
+  'GOOGLE_MAPS_API_KEY',
+];
+
+function evaluateSecretManagerHealth(report) {
+  const issues = [];
+  const secrets = Array.isArray(report?.secretManager) ? report.secretManager : [];
+  const byName = new Map(secrets.map((s) => [s.name, s]));
+  for (const name of REQUIRED_SECRETS) {
+    const entry = byName.get(name);
+    if (!entry) {
+      issues.push(`Required secret ${name} is missing from Secret Manager — re-provision it (firebase functions:secrets:set ${name})`);
+    } else if (!(entry.enabledVersions || []).length) {
+      issues.push(`Required secret ${name} has no ENABLED version in Secret Manager — enable a version or re-provision it`);
+    }
+  }
+  return issues;
+}
+
 function evaluateProdConfigHealth(report, declared) {
   const issues = [];
   if (!report?.firestoreRules?.matchesRepoFirestoreRules) {
     issues.push('Firestore rules in production do not match repo firestore.rules');
   }
+  issues.push(...evaluateSecretManagerHealth(report));
   issues.push(...evaluateFirestoreIndexHealth(report, declared));
   if (!report?.staffAuthSigning?.hasTokenCreatorRole) {
     issues.push('verifyStaff runtime service account is missing roles/iam.serviceAccountTokenCreator');
@@ -329,10 +360,12 @@ if (require.main === module) {
 }
 
 module.exports = {
+  REQUIRED_SECRETS,
   REQUIRED_WEB_REFERRERS,
   declaredFirestoreIndexes,
   evaluateFirestoreIndexHealth,
   evaluateProdConfigHealth,
+  evaluateSecretManagerHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
   missingRequiredReferrers,

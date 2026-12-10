@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   evaluateProdConfigHealth,
+  evaluateSecretManagerHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
   missingRequiredReferrers,
@@ -172,7 +173,15 @@ test('evaluateProdConfigHealth flags missing composite indexes and TTL overrides
     { collectionGroup: 'kds_orders', fields: ['status:ASCENDING', 'ts:DESCENDING'] },
   ];
   const declaredTtl = ['expenses', 'rate_limits', 'login_attempts'];
+  const healthySecrets = [
+    { name: 'TELEGRAM_TOKEN', enabledVersions: ['1'] },
+    { name: 'TELEGRAM_CHAT_ID', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_SECRET_KEY', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_WEBHOOK_SECRET', enabledVersions: ['1'] },
+    { name: 'GOOGLE_MAPS_API_KEY', enabledVersions: ['1'] },
+  ];
   const base = {
+    secretManager: healthySecrets,
     firestoreRules: { matchesRepoFirestoreRules: true },
     staffAuthSigning: { hasTokenCreatorRole: true },
     firebaseAuth: { initialized: true },
@@ -222,6 +231,62 @@ test('evaluateProdConfigHealth flags missing composite indexes and TTL overrides
   assert.equal(legacy.ok, true);
 });
 
+test('evaluateSecretManagerHealth flags missing or disabled required secrets (D1)', () => {
+  const healthySecrets = [
+    { name: 'TELEGRAM_TOKEN', enabledVersions: ['1'] },
+    { name: 'TELEGRAM_CHAT_ID', enabledVersions: ['1', '2'] },
+    { name: 'PAYMONGO_SECRET_KEY', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_WEBHOOK_SECRET', enabledVersions: ['1'] },
+    { name: 'GOOGLE_MAPS_API_KEY', enabledVersions: ['1'] },
+  ];
+  assert.deepEqual(evaluateSecretManagerHealth({ secretManager: healthySecrets }), []);
+
+  // Missing webhook secret (the M4 regression): the unsigned-probe 401
+  // cannot see this; the metadata assertion must.
+  const missingWebhook = evaluateSecretManagerHealth({
+    secretManager: healthySecrets.filter((s) => s.name !== 'PAYMONGO_WEBHOOK_SECRET'),
+  });
+  assert.equal(missingWebhook.length, 1);
+  assert.match(missingWebhook[0], /PAYMONGO_WEBHOOK_SECRET is missing/);
+
+  // Present but no ENABLED version flags too.
+  const disabled = evaluateSecretManagerHealth({
+    secretManager: healthySecrets.map((s) => (
+      s.name === 'PAYMONGO_WEBHOOK_SECRET' ? { ...s, enabledVersions: [] } : s
+    )),
+  });
+  assert.equal(disabled.length, 1);
+  assert.match(disabled[0], /PAYMONGO_WEBHOOK_SECRET has no ENABLED version/);
+
+  // Empty/absent list fails closed rather than reading clean.
+  assert.equal(evaluateSecretManagerHealth({ secretManager: [] }).length, 5);
+  assert.equal(evaluateSecretManagerHealth({}).length, 5);
+
+  // STAFF_PIN_PEPPER is deliberately not required (declared, unprovisioned).
+  assert.doesNotMatch(evaluateSecretManagerHealth({}).join('\n'), /STAFF_PIN_PEPPER/);
+});
+
+test('evaluateProdConfigHealth folds secret issues into the strict gate (D1)', () => {
+  const healthySecrets = [
+    { name: 'TELEGRAM_TOKEN', enabledVersions: ['1'] },
+    { name: 'TELEGRAM_CHAT_ID', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_SECRET_KEY', enabledVersions: ['1'] },
+    { name: 'PAYMONGO_WEBHOOK_SECRET', enabledVersions: ['1'] },
+    { name: 'GOOGLE_MAPS_API_KEY', enabledVersions: ['1'] },
+  ];
+  const base = {
+    firestoreRules: { matchesRepoFirestoreRules: true },
+    staffAuthSigning: { hasTokenCreatorRole: true },
+    firebaseAuth: { initialized: true },
+    firebaseWebApiKey: { present: true, allowsCanonicalHosts: true, allowedReferrers: ['lunabitesanddelights.web.app/*', 'lunabitesanddelights.firebaseapp.com/*'] },
+  };
+  const healthy = evaluateProdConfigHealth({ ...base, secretManager: healthySecrets });
+  assert.equal(healthy.ok, true, `fully healthy report must pass: ${healthy.issues.join('; ')}`);
+  const noSecrets = evaluateProdConfigHealth({ ...base, secretManager: [] });
+  assert.equal(noSecrets.ok, false);
+  assert.match(noSecrets.issues.join('\n'), /PAYMONGO_WEBHOOK_SECRET/);
+});
+
 test('evaluateProdConfigHealth distinguishes a missing browser key from an unrestricted one', () => {
   const base = {
     firestoreRules: { matchesRepoFirestoreRules: true },
@@ -241,8 +306,8 @@ test('evaluateProdConfigHealth distinguishes a missing browser key from an unres
     },
   });
   assert.equal(missingKey.ok, false);
-  assert.match(missingKey.issues[0], /Firebase browser API key not found/);
-  assert.doesNotMatch(missingKey.issues[0], /unrestricted/);
+  assert.match(missingKey.issues.join('\n'), /Firebase browser API key not found/);
+  assert.doesNotMatch(missingKey.issues.join('\n'), /unrestricted/);
 
   const unrestricted = evaluateProdConfigHealth({
     ...base,
@@ -257,5 +322,5 @@ test('evaluateProdConfigHealth distinguishes a missing browser key from an unres
     },
   });
   assert.equal(unrestricted.ok, false);
-  assert.match(unrestricted.issues[0], /unrestricted/);
+  assert.match(unrestricted.issues.join('\n'), /unrestricted/);
 });
