@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, verifyStaff, NEW_PIN_RE } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, pinAccountHashStale, verifyStaff, NEW_PIN_RE } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -47,6 +47,25 @@ describe('staff auth: scrypt PIN and password verification', () => {
     assert.equal(isCountableOrder({ status: 'Cancelled', paymentMethod: 'Cash', paymentStatus: 'NOT PAID' }), false);
     assert.equal(isCountableOrder({ status: 'Pending', paymentMethod: 'GCash', paymentStatus: 'AWAITING_PAYMENT' }), false);
     assert.equal(isCountableOrder({ status: 'Pending', paymentMethod: 'GCash', paymentStatus: 'PAYMENT_FAILED' }), false);
+  });
+
+  test('pinAccountHashStale detects a rotated hash behind a cached scan match (REL-3)', async () => {
+    const cached = { pinHash: 'old-hash', role: 'staff' };
+    const docRefFor = (stored) => ({
+      get: async () => ({
+        exists: stored !== null,
+        data: () => (stored === null ? undefined : stored),
+      }),
+    });
+    // Hash rotated on another instance during the scan-cache TTL window.
+    assert.equal((await pinAccountHashStale({ docRef: docRefFor({ pinHash: 'new-hash' }), data: cached })).stale, true);
+    // Unchanged hash: not stale, and the fresh data (current role) is returned
+    // so token minting never uses the cached snapshot's stale role (D4).
+    const fresh = await pinAccountHashStale({ docRef: docRefFor({ pinHash: 'old-hash', role: 'admin' }), data: cached });
+    assert.equal(fresh.stale, false);
+    assert.equal(fresh.data.role, 'admin');
+    // Account deleted outright: also stale.
+    assert.equal((await pinAccountHashStale({ docRef: docRefFor(null), data: cached })).stale, true);
   });
 
   test('findMatchingPinAccount verifies candidate accounts in parallel batches', async () => {

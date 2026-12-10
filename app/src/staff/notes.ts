@@ -68,8 +68,9 @@ export function formatNoteTime(iso: string): string {
   if (!iso) return '';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
-  const datePart = dt.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
-  const timePart = dt.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
+  // PHT so note times agree with the KDS/Telegram clocks on any device timezone.
+  const datePart = dt.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' });
+  const timePart = dt.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Manila' });
   return `${datePart} · ${timePart}`;
 }
 

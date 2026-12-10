@@ -1,7 +1,10 @@
 // Location lookups: Nominatim search and
 // reverse lookups, a Google Maps browser key, and a best-effort browser position.
 import { waitForLookupSlot } from './lookup-spacing.ts';
-const SEARCH = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5';
+import { sliceCodeUnits } from './order.ts';
+// Soft Philippines bias (no bounded=1): same-name places like "Magallanes"
+// resolve to the PH one first, but ordering for family elsewhere in PH still works.
+const SEARCH = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=ph&viewbox=125.2,9.4,125.9,8.7';
 const REVERSE = 'https://nominatim.openstreetmap.org/reverse?format=json&zoom=18&addressdetails=1';
 
 /** Empty when no Google Maps key was built in; the map then shows no tiles. */
@@ -95,7 +98,7 @@ export async function reverseGeocode(lat: number, lng: number, signal?: AbortSig
     });
     if (!res.ok) return { full: '', short: '' };
     const data = (await res.json()) as { display_name?: string; address?: Address };
-    const result = { full: (data.display_name ?? `${lat}, ${lng}`).slice(0, 300), short: shortAddress(data.address).slice(0, 300) };
+    const result = { full: sliceCodeUnits(data.display_name ?? `${lat}, ${lng}`, 300), short: sliceCodeUnits(shortAddress(data.address), 300) };
     if (result.full) cacheSet(reverseCache, cacheKey, result);
     return result;
   } catch {

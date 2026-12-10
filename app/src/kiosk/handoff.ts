@@ -1,6 +1,6 @@
 // What one kiosk page hands the next. Each page is its own document, so these
 // ride in sessionStorage.
-import { STORE, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
+import { STORE, sliceCodeUnits, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
 import { isOrderFee, normalizeFeeList, type OrderFee } from './fees.ts';
 
 /** The checkout form, kept while the shopper visits the map or GCash and comes back. */
@@ -92,7 +92,7 @@ function validItem(value: unknown): boolean {
 }
 
 const strOr = (value: unknown, fallback: string, max: number): string =>
-  typeof value === 'string' ? value.slice(0, max) : fallback;
+  typeof value === 'string' ? sliceCodeUnits(value, max) : fallback;
 
 const numOr = (value: unknown, fallback: number, min: number, max: number): number =>
   typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback;

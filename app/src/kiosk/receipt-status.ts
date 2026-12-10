@@ -78,10 +78,15 @@ export function statusCopy(status: OrderStatus, orderType: OrderType): { headlin
 
 function formatUpdatedClock(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '';
-  const d = new Date(ms);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `Updated ${hh}:${mm}`;
+  // PHT to match the receipt's server TIME row; a device set to another
+  // timezone (e.g. an OFW family's phone) must not show a different clock.
+  const time = new Date(ms).toLocaleTimeString('en-PH', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'Asia/Manila',
+  });
+  return `Updated ${time}`;
 }
 
 function errorCodeOf(err: unknown): string {

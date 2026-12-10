@@ -192,6 +192,23 @@ export function pinIndexScanCandidates(
 }
 
 /**
+ * Re-reads the matched account doc after a scan-cache hit. Returns stale=true
+ * when the doc is gone or its pinHash rotated during the TTL window (a PIN
+ * change on another instance invalidates only its own cache); otherwise
+ * returns the fresh data so downstream token minting uses the current
+ * role/username instead of the cached snapshot's. Exported for tests.
+ */
+export async function pinAccountHashStale<T extends { docRef: FirebaseFirestore.DocumentReference; data: Record<string, any> }>(
+  payload: T,
+): Promise<{ stale: boolean; data?: Record<string, any> }> {
+  const fresh = await payload.docRef.get();
+  if (!fresh.exists) return { stale: true };
+  const data = fresh.data()!;
+  if (data.pinHash !== payload.data.pinHash) return { stale: true };
+  return { stale: false, data };
+}
+
+/**
  * Ensures staff_accounts is non-empty. Auto-seeding with random unknown
  * credentials is gated behind `LUNA_SEED_STAFF_ACCOUNTS=1`: without the flag
  * an accidentally cleared collection fails loud (`internal`) instead of
@@ -398,6 +415,22 @@ async function verifyPinLoginReserved(
     const candidates = pinIndexScanCandidates(staffAccountDocs, pinFp, legacyPinFp);
     if (candidates.length > 0) {
       match = await findMatchingPinAccount(pin, candidates);
+      // A scan-cache hit can be up to STAFF_SCAN_CACHE_TTL_MS stale on this
+      // instance: a PIN rotation on another instance invalidates only its own
+      // cache, so the old PIN could still verify against the cached hash.
+      // Re-read the matched account before accepting — one get on the rare
+      // success path — and drop the match if the hash rotated under us
+      // (mirrors the backfill guard below).
+      if (match) {
+        const check = await pinAccountHashStale(match.entry.payload);
+        if (check.stale || !check.data) {
+          match = null;
+        } else {
+          // Refresh the cached payload so the token below mints from the
+          // current role/username, not the TTL-window snapshot.
+          match.entry.payload.data = check.data;
+        }
+      }
     } else {
       // No fingerprint matches this PIN and every account is fingerprinted:
       // the PIN belongs to nobody. One dummy scrypt keeps timing uniform

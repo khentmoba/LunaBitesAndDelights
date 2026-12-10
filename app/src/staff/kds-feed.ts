@@ -6,6 +6,7 @@ import { staffCall, type StaffCaller } from './call.ts';
 import {
   KDS_LIMIT,
   isClosedKdsStatus,
+  kdsOrderSignature,
   kdsSnapshotSignature,
   mergeKdsOrders,
   preservePolledOnTruncatedLive,
@@ -43,6 +44,8 @@ export interface KdsFeedSnapshot {
   pollMs: number;
   /** Increments only when `orders` changes so the board avoids redundant DOM rebuilds. */
   ordersVersion: number;
+  /** Per-order slices of the board signature, keyed by order id. */
+  cardSignatures: Map<string, string>;
 }
 
 export interface KdsLiveEvent {
@@ -149,6 +152,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
   let ordersVersion = 0;
   /** Signature of the last published `orders` projection; null until the first publish. */
   let publishedOrdersSignature: string | null = null;
+  /** Per-order slices of the board signature from the last publish(). */
+  let cardSignatures = new Map<string, string>();
 
   let disposed = false;
   let fetchInFlight = false;
@@ -191,6 +196,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       scanned,
       pollMs: pollIntervalMs,
       ordersVersion,
+      cardSignatures,
     };
   }
 
@@ -287,6 +293,16 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     if (nextSignature !== publishedOrdersSignature) {
       publishedOrdersSignature = nextSignature;
       ordersVersion++;
+    }
+    // Per-card signatures keyed by order id, kept for kdsCardCacheKey so
+    // renderBoard does not rebuild each card's signature from scratch. Built
+    // from the per-order helper, never by splitting the joined board
+    // signature: a field (e.g. a multi-line delivery address) can itself
+    // contain the '\n' join separator and would shift every later slice.
+    cardSignatures = new Map<string, string>();
+    for (const o of orders) {
+      const id = String(o.id ?? '');
+      if (id) cardSignatures.set(id, kdsOrderSignature(o));
     }
     const now = clock.now();
     if (lastCacheWriteAt === null || now - lastCacheWriteAt >= CACHE_WRITE_THROTTLE_MS) {

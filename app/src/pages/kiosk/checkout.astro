@@ -299,6 +299,8 @@ const fresh = (): CheckoutDraft => ({
 });
 let draft: CheckoutDraft = fresh();
 let loading = false;
+/** True while a submit() has not settled; restore() must not re-enable the form. */
+let submitInFlight = false;
 /** session.isStaff: a signed-in staff member rings walk-ins up here (POS checkout). */
 let isStaff = false;
 /**
@@ -491,7 +493,11 @@ function restore() {
     draft.paymentMethod = 'Cash';
   }
   if (!isStaff && (draft.orderType === 'Walk-In' || draft.orderType === 'Others')) draft.orderType = 'Pickup';
-  if (draft.paymentMethod === 'GCash') {
+  // Only a cancelled payment converts GCash→Cash (and clears pending, letting
+  // the server dedupe expire that order). Every other restore keeps the
+  // method: converting here would discard the idempotency key and a resubmit
+  // would mint a second order next to the still-AWAITING_PAYMENT one.
+  if (draft.paymentMethod === 'GCash' && draft.gcashCancelled) {
     draft.paymentMethod = 'Cash';
     clearPending();
     persist();
@@ -510,7 +516,11 @@ function restore() {
       persist();
     }
   }
-  loading = false;
+  // A BFCache restore mid-submit must not re-enable the form: the page state
+  // machine would lie while placeOrder is still in flight (the server dedupe
+  // is what actually protects us). submit()'s finally clears loading when it
+  // settles and re-renders.
+  loading = submitInFlight;
   renderForm();
   renderPhoneState(false);
   if (draft.gcashCancelled) {
@@ -528,13 +538,22 @@ function selectCheckoutTile(tile: HTMLElement): void {
   // live order. The server fingerprints fulfilment corrections (type / pin /
   // address) out of the dedupe identity and persists them while the order is
   // still Pending, so keeping the key turns this into a correction, not a
-  // duplicate. (The GCash->Cash tile path is separate: restore() already
-  // converts a GCash draft to Cash with clearPending() on return from the
-  // GCash page — by design, since the unpaid order just expires.)
+  // duplicate. (The GCash->Cash path is separate: restore() converts a
+  // GCash draft to Cash with clearPending() only when the GCash page flagged
+  // a cancellation, so a plain return keeps the key and dedupes instead.)
   if (tile.dataset.group === 'type') {
     draft.orderType = tile.dataset.value as OrderType;
   } else {
-    draft.paymentMethod = tile.dataset.value as PaymentMethod;
+    const next = tile.dataset.value as PaymentMethod;
+    // paymentMethod is part of the server dedupe fingerprint, so switching
+    // methods on a pending order would reuse the old key against a new
+    // fingerprint (already-exists, needs a second tap). Clear pending on an
+    // actual change — mirroring the cancelled-restore path — so the next
+    // submit mints a fresh key immediately.
+    if (next !== draft.paymentMethod && (draft.pendingDocId !== null || draft.idempotencyKey)) {
+      clearPending();
+    }
+    draft.paymentMethod = next;
   }
   persist();
   renderForm();
@@ -619,6 +638,7 @@ form.addEventListener('submit', (e) => {
 
 async function submit() {
   loading = true;
+  submitInFlight = true;
   renderForm();
 
   let outcome: Awaited<ReturnType<typeof submitCheckoutOrder>>;
@@ -658,6 +678,7 @@ async function submit() {
     return;
   } finally {
     loading = false;
+    submitInFlight = false;
     renderForm();
   }
 
