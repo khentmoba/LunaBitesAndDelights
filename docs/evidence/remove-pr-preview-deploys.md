@@ -39,5 +39,6 @@ npx firebase-tools hosting:channel:list --project lunaexpress --site lunabitesan
 
 - `npm run ci -- --job=site` locally: all 6 executed steps passed
   (secret scan is linux-only; PR-proof step skipped without PR context).
-- Committed diff vs `origin/main`: single-file deletion
-  (`.github/workflows/firebase-hosting-pull-request.yml`).
+- Committed diff vs `origin/main`: two files — the workflow deletion
+  (`.github/workflows/firebase-hosting-pull-request.yml`, 47 lines) plus this
+  evidence doc, nothing else.
