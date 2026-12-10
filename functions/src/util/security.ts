@@ -422,16 +422,6 @@ export async function checkAndRecordWindowFailure(
 
 // ─── Password hashing: scrypt with per-user salt (#10) ───
 
-/**
- * @deprecated Blocks the event loop for the full scrypt cost. Kept for tests
- * and tooling seeding; production paths must use `hashPasswordAsync`.
- */
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 32).toString('hex');
-  return `scrypt$${salt}$${hash}`;
-}
-
 export async function hashPasswordAsync(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = (await scryptAsync(password, salt, 32)) as Buffer;
@@ -455,13 +445,6 @@ function verifyLegacySha256(password: string, stored: string): 'ok-legacy' | 'ba
 }
 
 /** Verifies scrypt hashes; also accepts legacy unsalted sha256 for migration. */
-export function verifyPassword(password: string, stored: string): 'ok' | 'ok-legacy' | 'bad' {
-  if (!stored.startsWith('scrypt$')) return verifyLegacySha256(password, stored);
-  const parsed = parseScryptHash(stored);
-  if (!parsed) return 'bad';
-  return compareScrypt(crypto.scryptSync(password, parsed.salt, 32), parsed.hashBuf);
-}
-
 export async function verifyPasswordAsync(password: string, stored: string): Promise<'ok' | 'ok-legacy' | 'bad'> {
   if (!stored.startsWith('scrypt$')) return verifyLegacySha256(password, stored);
   const parsed = parseScryptHash(stored);

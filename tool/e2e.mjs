@@ -73,12 +73,17 @@ function newestMtimeMs(paths) {
   return newest;
 }
 
-function runCommand(cmd, args, { env = process.env, cwd = root } = {}) {
+function runCommand(cmd, args, { env = process.env, cwd = root, timeoutMs = 15 * 60 * 1000 } = {}) {
   const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const res =
     process.platform === 'win32'
-      ? spawnSync([cmd, ...args].map(quote).join(' '), { cwd, env, stdio: 'inherit', shell: true })
-      : spawnSync(cmd, args, { cwd, env, stdio: 'inherit' });
+      ? spawnSync([cmd, ...args].map(quote).join(' '), { cwd, env, stdio: 'inherit', shell: true, timeout: timeoutMs })
+      : spawnSync(cmd, args, { cwd, env, stdio: 'inherit', timeout: timeoutMs });
+  if (res.error) {
+    console.error(`Command failed to run or timed out after ${timeoutMs}ms: ${cmd} ${args.join(' ')}`);
+    console.error(res.error);
+    process.exit(1);
+  }
   if (res.status !== 0) process.exit(res.status ?? 1);
 }
 
@@ -114,7 +119,7 @@ async function deleteWithRetry(url) {
   let lastErr;
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      const res = await fetch(url, { method: 'DELETE', headers: { connection: 'close' } });
+      const res = await fetch(url, { method: 'DELETE', headers: { connection: 'close' }, signal: AbortSignal.timeout(10_000) });
       if (res.ok) return;
       lastErr = new Error(`Failed to reset emulator (${res.status} ${url})`);
     } catch (err) {
@@ -153,10 +158,15 @@ async function runInnerSuites({ suites, siteDir, outDir }) {
       const res = spawnSync(
         process.execPath,
         [script, `--site=${siteDir}`, `--out=${targetOut}`],
-        { cwd: root, env: process.env, stdio: 'inherit' },
+        { cwd: root, env: process.env, stdio: 'inherit', timeout: 10 * 60 * 1000 },
       );
       const secs = ((Date.now() - t0) / 1000).toFixed(1);
       const ok = res.status === 0;
+      if (!ok) {
+        const why = res.error ? `: ${res.error.message}` : res.signal ? ` (signal ${res.signal})` : '';
+        console.log(`FAIL  e2e:${name} (${secs}s)${why}`);
+        if (res.error) console.log(res.error);
+      }
       if (!ok) failed++;
       summary.push({ name, ok, secs });
       console.log(`${ok ? 'PASS' : 'FAIL'}  e2e:${name} (${secs}s)`);

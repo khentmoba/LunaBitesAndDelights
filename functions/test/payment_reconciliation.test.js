@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const {
   resolveOrderDocId,
   verifyPaymongoSignature,
+  verifyPaymongoSignatureDetailed,
   extractPaymongoWebhookEvent,
 } = require('../lib/payments/webhook');
 const {
@@ -145,6 +146,26 @@ test('verifyPaymongoSignature validates HMAC-SHA256 and timestamp replay window 
   assert.strictEqual(verifyPaymongoSignature(`t=${t},te=${'z'.repeat(64)}`, rawBody, secret, nowSec), false);
   assert.strictEqual(verifyPaymongoSignature(`t=${t},te=short`, rawBody, secret, nowSec), false);
   assert.strictEqual(verifyPaymongoSignature(undefined, rawBody, secret, nowSec), false);
+});
+
+test('verifyPaymongoSignatureDetailed distinguishes stale-authentic from invalid (F7)', () => {
+  const secret = 'whsec_test_123';
+  const rawBody = JSON.stringify({ data: { id: 'cs_1' } });
+  const t = '1700000000';
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+  // Fresh + valid HMAC.
+  assert.strictEqual(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, secret, 1700000050), 'valid');
+  // Valid HMAC but outside the freshness window (past and future): authentic
+  // delivery that must be rejected yet recorded for reconciliation.
+  assert.strictEqual(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, secret, 1700000400), 'stale-timestamp');
+  assert.strictEqual(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, secret, 1699999600), 'stale-timestamp');
+  // Wrong HMAC, missing secret, and malformed headers stay 'invalid'.
+  assert.strictEqual(verifyPaymongoSignatureDetailed(`t=${t},te=${'0'.repeat(64)}`, rawBody, secret, 1700000050), 'invalid');
+  assert.strictEqual(verifyPaymongoSignatureDetailed(`t=${t},te=${sig}`, rawBody, undefined, 1700000050), 'invalid');
+  assert.strictEqual(verifyPaymongoSignatureDetailed(undefined, rawBody, secret, 1700000050), 'invalid');
+  assert.strictEqual(verifyPaymongoSignatureDetailed('not-a-valid-header', rawBody, secret, 1700000050), 'invalid');
+  // The boolean wrapper only accepts 'valid'.
+  assert.strictEqual(verifyPaymongoSignature(`t=${t},te=${sig}`, rawBody, secret, 1700000400), false);
 });
 
 test('getPaymentExceptions is staff-only and lists OPEN newest-first with bounds', async () => {

@@ -1,37 +1,37 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
-const { hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
+const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
 const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, pinAccountHashStale, verifyStaff, NEW_PIN_RE } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
-  test('hashes and verifies a 4-digit PIN', () => {
+  test('hashes and verifies a 4-digit PIN', async () => {
     const staffPin = '8888';
-    const staffHash = hashPassword(staffPin);
+    const staffHash = await hashPasswordAsync(staffPin);
     assert.ok(staffHash.startsWith('scrypt$'), 'Hash should be formatted as scrypt');
-    assert.equal(verifyPassword(staffPin, staffHash), 'ok');
-    assert.equal(verifyPassword('0000', staffHash), 'bad');
+    assert.equal(await verifyPasswordAsync(staffPin, staffHash), 'ok');
+    assert.equal(await verifyPasswordAsync('0000', staffHash), 'bad');
 
     const adminPin = '0524';
-    const adminHash = hashPassword(adminPin);
-    assert.equal(verifyPassword(adminPin, adminHash), 'ok');
-    assert.equal(verifyPassword('1234', adminHash), 'bad');
+    const adminHash = await hashPasswordAsync(adminPin);
+    assert.equal(await verifyPasswordAsync(adminPin, adminHash), 'ok');
+    assert.equal(await verifyPasswordAsync('1234', adminHash), 'bad');
   });
 
-  test('hashes and verifies a staff password', () => {
+  test('hashes and verifies a staff password', async () => {
     const pw = 'superSecretStaffPass123';
-    const hash = hashPassword(pw);
-    assert.equal(verifyPassword(pw, hash), 'ok');
-    assert.equal(verifyPassword('wrongPassword', hash), 'bad');
+    const hash = await hashPasswordAsync(pw);
+    assert.equal(await verifyPasswordAsync(pw, hash), 'ok');
+    assert.equal(await verifyPasswordAsync('wrongPassword', hash), 'bad');
   });
 
-  test('timing-safe comparison rejects tampered or mismatched-length hash cleanly', () => {
-    const hash = hashPassword('1234');
+  test('timing-safe comparison rejects tampered or mismatched-length hash cleanly', async () => {
+    const hash = await hashPasswordAsync('1234');
     const tampered = hash.slice(0, -4) + '0000';
-    assert.equal(verifyPassword('1234', tampered), 'bad');
-    assert.equal(verifyPassword('1234', 'scrypt$ab$short'), 'bad');
-    assert.equal(verifyPassword('1234', 'scrypt$ab$' + 'g'.repeat(64)), 'bad');
-    assert.equal(verifyPassword('1234', 'too-short-legacy'), 'bad');
+    assert.equal(await verifyPasswordAsync('1234', tampered), 'bad');
+    assert.equal(await verifyPasswordAsync('1234', 'scrypt$ab$short'), 'bad');
+    assert.equal(await verifyPasswordAsync('1234', 'scrypt$ab$' + 'g'.repeat(64)), 'bad');
+    assert.equal(await verifyPasswordAsync('1234', 'too-short-legacy'), 'bad');
   });
 
   test('async scrypt hashes and verifies without blocking', async () => {
@@ -201,11 +201,8 @@ describe('staff auth: scrypt PIN and password verification', () => {
   });
 
   test('rejects malformed or non-64-hex scrypt hashes', async () => {
-    const { verifyPassword } = require('../lib/util/security');
     const oddHex = `scrypt$abcd$${'a'.repeat(65)}`;
     const shortHex = `scrypt$abcd$${'a'.repeat(32)}`;
-    assert.equal(verifyPassword('secret', oddHex), 'bad');
-    assert.equal(verifyPassword('secret', shortHex), 'bad');
     assert.equal(await verifyPasswordAsync('secret', oddHex), 'bad');
     assert.equal(await verifyPasswordAsync('secret', shortHex), 'bad');
   });

@@ -20,7 +20,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
-const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
+const { hashPasswordAsync } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
 
 const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
@@ -49,8 +49,8 @@ for (const collection of ['login_attempts', 'rate_limits']) {
 await db.doc('staff_accounts/anna').set({
   username: 'anna',
   role: 'staff',
-  pinHash: hashPassword(PIN),
-  passwordHash: hashPassword(PASSWORD),
+  pinHash: await hashPasswordAsync(PIN),
+  passwordHash: await hashPasswordAsync(PASSWORD),
   createdAt: new Date(),
 });
 for (let i = 0; i < 3; i += 1) {

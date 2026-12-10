@@ -407,6 +407,19 @@ test('dashboard View-all sheet tells staff when a refresh raced it', () => {
   assert.match(src, /Refreshing orders — tap View all again/);
 });
 
+test('staff session sentinel: known-signed-out (null) never resurrects the cached snapshot (F6)', () => {
+  const sessionSrc = readSrc('../../app/src/staff/session.ts');
+  // currentStaff and the bind-retry preserved read must distinguish "unknown
+  // yet" (undefined) from "known signed-out" (null) — the ?? form conflated
+  // them and re-painted staff from a leftover snapshot after sign-out.
+  assert.match(sessionSrc, /export const currentStaff = \(\): Staff \| null => \(current === undefined \? cachedStaff\(\) : current\);/);
+  assert.doesNotMatch(sessionSrc, /current \?\? cachedStaff\(\)/);
+  assert.match(sessionSrc, /const preserved = current === undefined \? cachedStaff\(\) : current;/);
+  // The unknown-yet branch still falls back to the snapshot (offline cold load).
+  assert.match(sessionSrc, /let current: Staff \| null \| undefined;/);
+  assert.match(sessionSrc, /if \(current !== undefined\) fn\(current\);/);
+});
+
 test('staff dialog teardown also closes the fee sheet', () => {
   const uiSrc = readSrc('../../app/src/staff/ui.ts');
   assert.match(uiSrc, /closeAllDialogs\(\): void \{\n\s*\/\/[^}]*closeFeeSheet\(\);/s);

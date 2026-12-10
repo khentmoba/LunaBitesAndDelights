@@ -269,7 +269,7 @@ function bindWithRetry(): void {
       // cleanup), so a fresh mount after a full unmount still restarts the
       // ladder from the top (F5).
       bindRetryAttempt = BIND_RETRY_DELAYS_MS.length - 1;
-      const preserved = current ?? cachedStaff();
+      const preserved = current === undefined ? cachedStaff() : current;
       if (preserved) emit(preserved);
       else emit(null);
     }
@@ -297,7 +297,7 @@ export function watchStaff(fn: Listener): () => void {
   };
 }
 
-export const currentStaff = (): Staff | null => current ?? cachedStaff();
+export const currentStaff = (): Staff | null => (current === undefined ? cachedStaff() : current);
 
 /** Ends the Firebase staff session too (custom token from verifyStaff). */
 export async function logout(): Promise<void> {

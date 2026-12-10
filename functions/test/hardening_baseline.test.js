@@ -520,7 +520,15 @@ test('every process.env read in functions/src is declared via defineSecret or ex
     true,
     'webhook.ts must preserve PayMongo API verification after HMAC validation',
   );
-  assert.match(webhookSrc, /if \(!webhookSecret\) return false;/);
+  // HMAC is mandatory: an unset webhook secret must never validate, and a
+  // stale-but-authentic PAID delivery must persist a durable reconciliation
+  // row (F7) while still being rejected — never silently dropped. Non-paid
+  // stale events stay log-only so the queue holds verified money only.
+  assert.match(webhookSrc, /if \(!webhookSecret\) return 'invalid';/);
+  assert.match(webhookSrc, /verdict === 'stale-timestamp'/);
+  assert.match(webhookSrc, /const isPaidEvent = staleEvent\?\.type === 'checkout_session\.payment\.paid';/);
+  assert.match(webhookSrc, /if \(isPaidEvent && staleSessionId\) \{/);
+  assert.match(webhookSrc, /recordPaymentException\(getFirestore\(\), \{\s*sessionId: staleSessionId,/);
 });
 
 test('only util/security.ts reads x-forwarded-for directly and secrets are centralized and bound', () => {

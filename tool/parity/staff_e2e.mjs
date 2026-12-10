@@ -20,7 +20,7 @@ const require = createRequire(join(root, 'functions', 'package.json'));
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
-const { hashPassword } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
+const { hashPasswordAsync } = require(join(root, 'functions', 'lib', 'util', 'security.js'));
 
 const args = parseCliArgs();
 const siteDir = resolve(args.site ?? join(root, 'build', 'app'));
@@ -35,7 +35,7 @@ const db = getFirestore();
 
 const PIN = '246810';
 const ORDER_ID = 'e2e-staff-1';
-await db.doc('staff_accounts/anna').set({ username: 'anna', role: 'staff', pinHash: hashPassword(PIN), passwordHash: hashPassword('kitchen-e2e'), createdAt: new Date() });
+await db.doc('staff_accounts/anna').set({ username: 'anna', role: 'staff', pinHash: await hashPasswordAsync(PIN), passwordHash: await hashPasswordAsync('kitchen-e2e'), createdAt: new Date() });
 const now = new Date();
 await db.doc(`orders/${ORDER_ID}`).set({
   orderId: 'LU-E2E-001', customerName: 'Ana Reyes', customerPhone: '09171234567', customerAddress: 'Purok 5, Poblacion Magallanes',
