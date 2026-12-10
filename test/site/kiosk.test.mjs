@@ -824,6 +824,61 @@ test('newIdempotencyKey falls back to crypto.getRandomValues when randomUUID is 
   }
 });
 
+test('newIdempotencyKey fails closed when no CSPRNG exists (keys double as checkout access proofs)', async () => {
+  const { newIdempotencyKey } = await import('../../app/src/kiosk/order.ts');
+  const origUUID = crypto.randomUUID;
+  const origGRV = crypto.getRandomValues;
+  try {
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true, writable: true });
+    Object.defineProperty(crypto, 'getRandomValues', { value: undefined, configurable: true, writable: true });
+    assert.throws(
+      () => newIdempotencyKey(),
+      /Secure random generation is unavailable/,
+      'a predictable Math.random() key would let third parties mint checkout sessions against another order',
+    );
+  } finally {
+    Object.defineProperty(crypto, 'randomUUID', { value: origUUID, configurable: true, writable: true });
+    Object.defineProperty(crypto, 'getRandomValues', { value: origGRV, configurable: true, writable: true });
+  }
+});
+
+test('submitCheckoutOrder returns a retry when idempotency key generation fails closed', async () => {
+  const { submitCheckoutOrder } = await import('../../app/src/kiosk/checkout-submit.ts');
+  const { menuItems } = await import('../../app/src/data/menu.ts');
+  const sampleItem = [...menuItems.values()][0];
+  let submitted = 0;
+  const outcome = await submitCheckoutOrder(
+    {
+      items: [{ id: sampleItem.id, menuItemId: sampleItem.id, name: sampleItem.name, variant: '', price: sampleItem.price, quantity: 1 }],
+      orderType: 'Pickup',
+      paymentMethod: 'Cash',
+      rawName: 'Ana Reyes',
+      rawPhone: '09171234567',
+      rawAddress: '',
+      lat: null,
+      lng: null,
+      distance: 0,
+      isStaff: false,
+      fees: [],
+      total: sampleItem.price,
+      cartKey: 'k1',
+      pendingDocId: null,
+      pendingNumber: null,
+      pendingCart: null,
+      idempotencyKey: null,
+      catalogItems: [...menuItems.values()],
+    },
+    {
+      generateIdempotencyKey: () => { throw new Error('Secure random generation is unavailable.'); },
+      submitOrder: async () => { submitted++; return { docId: 'should-not-place' }; },
+    },
+  );
+  assert.equal(outcome.kind, 'retry');
+  assert.equal(outcome.clearPending, false);
+  assert.equal(outcome.message, 'We could not save your order. Please check the connection and try again.');
+  assert.equal(submitted, 0, 'must not place an order without a CSPRNG idempotency key');
+});
+
 test('fitLabels does not shrink text to 0px or NaNpx when parent width is zero or padding is NaN', async () => {
   const { JSDOM } = await import('jsdom');
   const { fitLabels } = await import('../../app/src/kiosk/fit.ts');

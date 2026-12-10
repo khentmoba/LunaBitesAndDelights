@@ -9,7 +9,7 @@
 // without a bump serves the old bytes on returning devices until background
 // revalidation lands. Reviewers: flag a fonts/images/img change with no
 // CACHE bump.
-const CACHE = 'luna-staff-v4';
+const CACHE = 'luna-staff-v5';
 const MAX_ASTRO_ENTRIES = 40;
 const MAX_NAVIGATION_ENTRIES = 8;
 
@@ -75,7 +75,10 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  const fontAsset = url.pathname.startsWith('/kiosk/fonts/');
+  // Fonts and logos are unhashed: serve cache-first and revalidate in the
+  // background (like the kiosk worker) instead of blocking first paint on a
+  // network-first logo fetch on every staff page load.
+  const fontAsset = url.pathname.startsWith('/kiosk/fonts/') || url.pathname.startsWith('/kiosk/images/luna_logo') || url.pathname.startsWith('/img/luna-logo-');
   if (fontAsset) {
     event.respondWith(
       matchCache(req).then((hit) => {
@@ -95,7 +98,7 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  const shell = req.mode === 'navigate' || url.pathname.startsWith('/kiosk/images/luna_logo') || url.pathname.startsWith('/img/luna-logo-');
+  const shell = req.mode === 'navigate';
   if (!shell) return;
   event.respondWith(
     fetch(req)

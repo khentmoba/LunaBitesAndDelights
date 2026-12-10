@@ -183,6 +183,11 @@ async function compressItemImage(file: File): Promise<string> {
   assertImageFileWithinLimits(file);
   // Reject oversized rasters from header metadata before any full decode on
   // a low-end tablet: createImageBitmap reads dimensions without rasterizing.
+  // Without the probe API at all, big files get the same rejection — the
+  // <img> path's pixel check runs only AFTER full decode.
+  if (typeof createImageBitmap !== 'function' && file.size > 2 * 1024 * 1024) {
+    throw new Error('Could not read that image file. Please try a smaller photo.');
+  }
   if (typeof createImageBitmap === 'function') {
     try {
       const probe = await createImageBitmap(file);
@@ -194,7 +199,13 @@ async function compressItemImage(file: File): Promise<string> {
       }
     } catch (err) {
       if (err instanceof Error && err.message === 'That photo is too large. Please choose a smaller photo.') throw err;
-      // fall through to the <img> decode path
+      // createImageBitmap exists but failed: never fall through to the full
+      // <img> decode for a big file — the pixel check there runs only AFTER
+      // rasterization, so a 15 MB JPEG can still blow up tablet memory.
+      // Small files keep the fallback (probe flakes on tiny/odd files).
+      if (file.size > 2 * 1024 * 1024) {
+        throw new Error('Could not read that image file. Please try a smaller photo.');
+      }
     }
   }
   const objectUrl = URL.createObjectURL(file);

@@ -16,15 +16,21 @@
   var idempotencyKey = '';
   var idempotencyFingerprint = '';
   var newIdempotencyKey = function () {
+    // CSPRNG only, with the same `fb-` shape the server accepts: a predictable
+    // Math.random() key can be pre-claimed by a third party, which then blocks
+    // the victim's differing-payload note under the idempotency fingerprint.
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
-    return (
-      'fb-' +
-      Date.now().toString(36) +
-      '-' +
-      Math.random().toString(36).slice(2) +
-      '-' +
-      Math.random().toString(36).slice(2)
-    );
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      var bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      var hex = '';
+      for (var i = 0; i < bytes.length; i++) {
+        var h = bytes[i].toString(16);
+        hex += (h.length === 1 ? '0' : '') + h;
+      }
+      return 'fb-' + hex;
+    }
+    throw new Error('Secure random generation is unavailable.');
   };
   var showErr = function (t) {
     err.textContent = t;
@@ -60,6 +66,22 @@
       chips[next].focus();
     });
   }
+  // bfcache: a page restored after an in-flight submit can come back with the
+  // send button still disabled in "Sending..." state, wedging the dialog.
+  // Reset the stuck state on restore; a late-settling fetch then simply
+  // completes against the fresh state.
+  var resetSending = function () {
+    if (!sending) return;
+    sending = false;
+    send.disabled = false;
+    send.textContent = 'Send note';
+  };
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) resetSending();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') resetSending();
+  });
   var openDlg = function () {
     form.hidden = false;
     done.hidden = true;
@@ -117,7 +139,19 @@
     var fingerprint = JSON.stringify([selected, text, contactValue, pageValue, '']);
     if (fingerprint !== idempotencyFingerprint) {
       idempotencyFingerprint = fingerprint;
-      idempotencyKey = newIdempotencyKey();
+      idempotencyKey = ''; // minted below; may throw on a CSPRNG-less WebView
+    }
+    if (!idempotencyKey) {
+      try {
+        idempotencyKey = newIdempotencyKey();
+      } catch (keyErr) {
+        showErr('Could not send your note right now. Please try again in a moment.');
+        sending = false;
+        send.disabled = false;
+        send.textContent = 'Send note';
+        idempotencyFingerprint = '';
+        return;
+      }
     }
     var ac = typeof AbortController === 'function' ? new AbortController() : null;
     // 45s: the server awaits Telegram delivery (retries up to ~31.5s worst
