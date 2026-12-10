@@ -110,7 +110,7 @@ html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; ri
 .staff-shell { min-height: 100dvh; display: flex; flex-direction: column; }
 .staff-shell--locked { height: 100dvh; overflow: hidden; }
 .staff-shell--locked > .kds { flex: 1 1 0; min-height: 0; height: auto; }
-.staff-shell > .rep, .staff-shell > .smenu, .staff-shell > .snotes { flex: 1 1 auto; min-height: 0; }
+.staff-shell > .rep, .staff-shell > .smenu, .staff-shell > .snotes, .staff-shell > .spay { flex: 1 1 auto; min-height: 0; }
 
 .snav { position: sticky; top: 0; z-index: 40; flex: none; background: var(--paper); border-bottom: 1.5px solid var(--rule); color: var(--ink); }
 .snav__inner { display: flex; align-items: center; gap: 12px; min-height: var(--snav-h); max-width: 1440px; margin: 0 auto; padding: 0 16px; }
@@ -155,6 +155,7 @@ html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; ri
   .staff-shell .kbar__actions--wide .kbar__ib--exit,
   .staff-shell .smenu__bar [data-act='back'],
   .staff-shell .snotes__bar [data-act='back'],
+  .staff-shell .spay__bar [data-act='back'],
   .staff-shell .rbar__back { display: none; }
 }
 
@@ -163,7 +164,7 @@ html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; ri
   .snav { position: fixed; top: auto; left: 0; right: 0; bottom: 0; border-bottom: 0; border-top: 1.5px solid var(--rule); box-shadow: 0 -4px 16px rgb(42 15 30 / .08); padding-bottom: env(safe-area-inset-bottom); }
   .snav__inner { min-height: var(--snav-mobile-h); padding: 0 4px; gap: 0; }
   .snav__brand, .snav__utils { display: none; }
-  .snav__links { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; width: 100%; overflow: visible; }
+  .snav__links { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; width: 100%; overflow: visible; }
   .snav__link { flex-direction: column; gap: 2px; min-height: 54px; padding: 6px 2px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.1; }
   .snav__link.is-active { background: transparent; color: var(--pink-ink); }
   .snav__link.is-active::after { top: 0; bottom: auto; left: 16%; right: 16%; height: 3px; border-radius: 0 0 2px 2px; }

@@ -54,6 +54,15 @@ await db.doc('paymentExceptions/cs_e2e_exc_1').set({
   lastSeenAt: new Date().toISOString(), expireAt: Timestamp.fromMillis(Date.now() + 180 * 24 * 3600_000),
 });
 
+// Seeded payment exception so the Payments screen has something to render:
+// a verified GCash payment that could not attach to any order.
+await db.doc('paymentExceptions/cs_e2e_exception').set({
+  sessionId: 'cs_e2e_exception', paymentId: 'pay_e2e_1', orderDocId: '', referenceNumber: 'PAYE2E001',
+  paidCentavos: 26300, expectedCentavos: 25000, reason: 'Amount mismatch: paid ₱263.00, expected ₱250.00',
+  source: 'webhook', status: 'OPEN', lastSeenAt: new Date().toISOString(),
+  expireAt: Timestamp.fromDate(new Date(Date.now() + 180 * 86400_000)),
+});
+
 const { server, port } = await startEmulatorSiteServer(siteDir);
 
 const profileDir = mkdtempSync(join(tmpdir(), 'luna-staff-e2e-'));
@@ -148,7 +157,10 @@ try {
     line: await evaluate(`document.querySelector('.pexception__line')?.textContent.trim()`),
     screenshot: await shoot('ts-staff-e2e-payment-exception-1440.png'),
   });
-  await evaluate(`document.querySelector('button[data-act="resolve-exception"]')?.click(), true`);
+  // The tile the script just waited for is the amount_mismatch one
+  // (cs_e2e_exc_1); click ITS resolve button, not whichever tile is first
+  // (the Payments screen seed is also OPEN and may sort above it).
+  await evaluate(`(() => { const btn = [...document.querySelectorAll('button[data-act="resolve-exception"]')].find((b) => b.closest('.pexception')?.querySelector('.pexception__line')?.textContent.includes('amount_mismatch')); (btn ?? document.querySelector('button[data-act="resolve-exception"]'))?.click(); return true; })()`);
   {
     const t0 = Date.now();
     let saved;
@@ -163,7 +175,28 @@ try {
     savedStatus: (await db.doc('paymentExceptions/cs_e2e_exc_1').get()).data()?.status,
     cardGone: await evaluate(`!document.querySelector('.pexception')`),
   });
+  // Payments screen: the seeded OPEN exception must render with its amounts.
+  // SPA navigation (no document reload — the session must survive), with a
+  // generous wait: on a loaded CI emulator the lazy chunk plus the callable
+  // can take longer than the default 20s.
+  await evaluate(`document.querySelector('.snav__link[href="/staff/payments/"]')?.click(), true`);
+  await waitFor(`!!document.querySelector('.spay-card') || !!document.querySelector('[data-act="refresh"]')`, 45000);
+  await waitFor(`!!document.querySelector('.spay-card')`, 45000);
+  await sleep(600);
+  step('payments', {
+    cards: await evaluate(`[...document.querySelectorAll('.spay-card')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim())`),
+    screenshot: await shoot('ts-staff-e2e-payments-1440.png'),
+  });
+  await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await sleep(600);
+  step('payments narrow', { screenshot: await shoot('ts-staff-e2e-payments-390.png') });
+  await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+
   // Logout must clear the Auth row before leaving, or the kiosk still sees staff.
+  await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/staff/dashboard/` });
+  await waitFor(`!!document.querySelector('.dhead__logout')`);
+  await sleep(400);
   await evaluate(`document.querySelector('.dhead__logout').click(), true`);
   await waitFor(`location.pathname === '/'`);
   await sleep(300);

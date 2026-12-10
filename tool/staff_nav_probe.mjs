@@ -135,6 +135,7 @@ const DESTINATIONS = [
   { name: 'Menu', path: '/staff/menu/', content: '.smenu [data-menu-list] .smenu-item' },
   { name: 'Reports', path: '/staff/analytics/', content: '.rep .rep__main .rcard' },
   { name: 'Notes', path: '/staff/notes/', content: '.snotes [data-notes-body] .snotes-card' },
+  { name: 'Payments', path: '/staff/payments/', content: '.spay [data-payments-body]' },
   { name: 'Live Orders', path: '/staff/kds/', content: '.kds [data-board] .kcol' },
 ];
 
