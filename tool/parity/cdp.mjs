@@ -1,7 +1,9 @@
 // Shared Chrome DevTools Protocol client, CLI flag parser, and emulator static
 // site server for E2E and parity scripts in tool/.
-import { createServer } from 'node:http';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { REWRITTEN_TYPES, rewriteEmulatorPorts } from './emulator_ports.mjs';
 
@@ -38,6 +40,65 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
 
 /** Per-call deadline for CDP sends; a dead Chrome must fail fast, not hang the suite. */
 export const CDP_SEND_TIMEOUT_MS = 30_000;
+
+/** Resolves a currently-free TCP port on 127.0.0.1 (ephemeral hand-out). */
+export async function freePort() {
+  const srv = createNetServer();
+  await new Promise((resolveFn, rejectFn) => {
+    srv.once('error', rejectFn);
+    srv.listen(0, '127.0.0.1', resolveFn);
+  });
+  const port = srv.address().port;
+  await new Promise((resolveFn) => srv.close(resolveFn));
+  return port;
+}
+
+/**
+ * Spawns headless Chrome and waits for its DevTools endpoint, retrying the
+ * whole spawn on a fresh port/profile when Chrome fails to come up. The
+ * debug port is picked before Chrome binds it, so it can be grabbed in
+ * between (concurrent worktrees are a supported workflow here); the old
+ * `9300 + random*500` one-shot pick turned that race into a confusing
+ * "Chrome DevTools did not start" instead of a fresh port. Mirrors the
+ * `launchChrome` retry in `tool/screenshot.mjs`. Returns
+ * `{ chrome, debugPort, browser }` with the browser CDP session already
+ * connected; the caller kills `chrome` in its `finally`.
+ */
+export async function waitForChromeDebugPort({ chromePath, profileDir, extraFlags = [], attempts = 3 }) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const debugPort = await freePort();
+    // Fresh profile dir per attempt: reusing one after `chrome.kill()` can
+    // leave a stale SingletonLock that makes the respawn exit immediately
+    // and burn every retry (tool/screenshot.mjs picks a per-attempt dir).
+    const attemptProfileDir = join(profileDir, `attempt-${attempt}`);
+    mkdirSync(attemptProfileDir, { recursive: true });
+    const chrome = spawn(chromePath, [
+      '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--mute-audio',
+      '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+      '--hide-scrollbars', '--force-color-profile=srgb',
+      ...extraFlags,
+      `--remote-debugging-port=${debugPort}`,
+      `--user-data-dir=${attemptProfileDir}`,
+      'about:blank',
+    ], { stdio: 'ignore' });
+    try {
+      let version;
+      for (let i = 0; i < 80 && !version; i++) {
+        try { version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json(); } catch { await sleep(150); }
+      }
+      if (!version?.webSocketDebuggerUrl) throw new Error('Chrome DevTools did not start (no /json/version)');
+      const browser = await connectCdp(version.webSocketDebuggerUrl);
+      return { chrome, debugPort, browser };
+    } catch (err) {
+      try { chrome.kill(); } catch {}
+      if (attempt === attempts) throw err;
+      await sleep(250);
+      try { rmSync(attemptProfileDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+  throw new Error('unreachable');
+}
 
 /** Opens a JSON-RPC WebSocket session to a Chrome DevTools target. */
 export async function connectCdp(wsUrl, { sendTimeoutMs = CDP_SEND_TIMEOUT_MS } = {}) {
@@ -136,7 +197,7 @@ export async function startEmulatorSiteServer(siteDir, { fallback404 = false, he
   assertEmulatorBuild(siteDir);
   const root = resolve(siteDir);
   const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  const server = createServer((req, res) => {
+  const server = createHttpServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://x');
     let decoded;
     try {

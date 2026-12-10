@@ -11,14 +11,13 @@
 // browser is killed before the process exits.
 
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync } from 'node:fs';
 import { dirname, join, extname, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp } from './parity/cdp.mjs';
+import { connectCdp, waitForChromeDebugPort } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = Object.fromEntries(
@@ -306,23 +305,13 @@ try {
   if (!resolveFile('/')) throw new Error(`No index.html under ${siteDir}`);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  const debugPort = 9400 + (port % 300);
   const profile = join(tmpdir(), `luna-perf-probe-${process.pid}`);
-  chrome = spawn(chromePath, [
-    '--headless=new', '--disable-gpu', '--mute-audio', '--no-first-run',
-    '--no-default-browser-check', '--disable-background-networking',
-    '--disable-component-update', '--disable-sync', '--no-sandbox', '--disable-dev-shm-usage',
-    `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`,
-    'about:blank',
-  ], { stdio: 'ignore' });
-
-  let version;
-  for (let i = 0; i < 80; i += 1) {
-    try { version = parseJson(await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).text(), null); if (version) break; }
-    catch { await sleep(0); }
-    await sleep(150);
-  }
-  if (!version) throw new Error('Chrome DevTools did not start');
+  const launched = await waitForChromeDebugPort({
+    chromePath, profileDir: profile,
+    extraFlags: ['--disable-gpu', '--disable-component-update', '--disable-sync'],
+  });
+  chrome = launched.chrome;
+  const debugPort = launched.debugPort;
   const pages = parseJson(await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).text(), []);
   const page = pages.find((p) => p.type === 'page');
   const session = await cdp(page.webSocketDebuggerUrl);

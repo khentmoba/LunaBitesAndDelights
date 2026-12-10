@@ -2,7 +2,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { requireStaff, validDocId, cleanStr, optStr } from '../util/security';
-import { finiteNumber } from '../util';
+import { finiteNumber, isMissingIndexError } from '../util';
 import { isDailyStatsBackfilled } from '../reporting/daily_stats';
 
 export const KDS_COLLECTION = 'kds_orders';
@@ -382,20 +382,42 @@ export async function fetchActiveOrders(
   // budget, so a truncation never reads a second MAX_SCAN_DOCS worth.
   let prescanned = 0;
 
-  // Fast path: active-only KDS queries use a single-field `status in [...]`
-  // query (no composite index needed), reading only live tickets instead of
-  // scanning up to 2,000 completed/cancelled orders in memory.
+  // Fast path: active-only KDS queries prefer the composite `(status, ts)`
+  // index (declared in firestore.indexes.json) ordered newest-first, capped
+  // at the caller's limit plus one sentinel so the KDS board poll
+  // (`includeCompleted: false`, kds-feed.ts — the dashboard's
+  // includeCompleted:true calls never reach this path) stops reading after
+  // the newest page instead of every active mirror (the unordered
+  // single-field form read up to MAX_SCAN_DOCS + 1 docs per poll). The index is declared
+  // but prod-gated (DEPLOYMENT_STATE.md §8: indexes deploy separately from
+  // the auto-deploying functions deploy), so a missing-index failure falls
+  // back to the pre-index unordered form below, which reads the full active
+  // window exactly as before.
   if (useMirror && !includeCompleted) {
-    let q = db.collection(KDS_COLLECTION)
-      .where('status', 'in', ['Pending', 'Preparing', 'Ready'])
-      .limit(MAX_SCAN_DOCS + 1);
-    if (summaryOnly) {
-      q = q.select(...SUMMARY_KDS_FIELDS);
+    const fastPathLimit = maxDocs + 1;
+    const fastPath = async (ordered: boolean) => {
+      let q = db.collection(KDS_COLLECTION)
+        .where('status', 'in', ['Pending', 'Preparing', 'Ready']);
+      if (ordered) q = q.orderBy('ts', 'desc');
+      q = q.limit(ordered ? fastPathLimit : MAX_SCAN_DOCS + 1);
+      if (summaryOnly) {
+        q = q.select(...SUMMARY_KDS_FIELDS);
+      }
+      return q.get();
+    };
+    let snapshot: FirebaseFirestore.QuerySnapshot | null = null;
+    let orderedFastPath = true;
+    try {
+      snapshot = await fastPath(true);
+    } catch (err) {
+      if (!isMissingIndexError(err)) throw err;
+      logger.warn('getActiveOrders (status, ts) index missing; falling back to unordered fast path. Run `firebase deploy --only firestore:indexes` to enable the bounded indexed fast path.');
+      orderedFastPath = false;
+      snapshot = await fastPath(false);
     }
-    const snapshot = await q.get();
     prescanned = snapshot.docs.length;
     const lookbackMs = lookbackThreshold.getTime();
-    const truncated = snapshot.docs.length > MAX_SCAN_DOCS;
+    const truncated = snapshot.docs.length > (orderedFastPath ? fastPathLimit : MAX_SCAN_DOCS);
     if (!truncated) {
       const activeOrders = snapshot.docs
         .map((doc) => {
@@ -415,11 +437,10 @@ export async function fetchActiveOrders(
         .map((entry) => entry.projected);
       return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
     }
-    // The unordered fast path capped out: its document-ID-ordered subset can
-    // miss still-active tickets entirely. Fall through to the ts-ordered
-    // paged scan below, which walks newest-first within the same scan
-    // budget; the composite (status, ts) index (REL-01) remains the durable
-    // fix for making this fast path itself safe.
+    // The bounded fast path capped out (or the unordered fallback read the
+    // whole scan budget): its subset can miss still-active tickets entirely.
+    // Fall through to the ts-ordered paged scan below, which walks
+    // newest-first within the same scan budget.
     logger.warn('getActiveOrders fast path truncated; falling back to ts-ordered scan', { scanned: snapshot.docs.length });
   }
 

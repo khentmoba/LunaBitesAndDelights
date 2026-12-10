@@ -195,10 +195,14 @@ export async function fetchMenuConfig(
     // rejection that every caller handles never also surfaces as an unhandled
     // rejection (CDP "exceptionThrown" in E2E). The promise itself still
     // rejects for each awaiter.
-    void promise.catch(() => {});
-    void promise.finally(() => {
-      if (menuConfigInFlight.get(endpoint) === promise) menuConfigInFlight.delete(endpoint);
-    });
+    // One derived branch handles cleanup for both outcomes: `.finally()` on
+    // the shared promise would mint a second, also-rejecting branch, and a
+    // `void`-discarded one surfaces as an unhandled rejection on every failed
+    // cached fetch (throwOnError callers: kiosk menu, checkout refresh).
+    void promise.then(
+      () => { if (menuConfigInFlight.get(endpoint) === promise) menuConfigInFlight.delete(endpoint); },
+      () => { if (menuConfigInFlight.get(endpoint) === promise) menuConfigInFlight.delete(endpoint); },
+    );
   }
   return promise;
 }
