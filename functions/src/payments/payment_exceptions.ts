@@ -88,7 +88,9 @@ export function normalizePaymentExceptionDoc(id: string, data: Record<string, an
  * yet. Lives in its own secret-free file so a PayMongo secret outage cannot
  * take down the reconciliation reader: it reads no secret.
  */
-export const getPaymentExceptions = onCall(async (request) => {
+// 120s: the fallback pages up to 1000 docs on a cold instance; the staff
+// clients allow 60s (payments.ts, dashboard.ts), so the server outlives them.
+export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (request) => {
   requireStaff(request);
   const rawStatus = typeof request.data?.status === 'string' ? request.data.status.trim().toUpperCase() : 'OPEN';
   const status = rawStatus === 'RESOLVED' || rawStatus === 'ALL' ? rawStatus : 'OPEN';
@@ -157,7 +159,7 @@ export const getPaymentExceptions = onCall(async (request) => {
 });
 
 /** Marks one OPEN exception RESOLVED (staff only); RESOLVED is terminal for the writer. */
-export const resolvePaymentException = onCall(async (request) => {
+export const resolvePaymentException = onCall({ timeoutSeconds: 120 }, async (request) => {
   const uid = requireStaff(request);
   const sessionId = typeof request.data?.sessionId === 'string' ? request.data.sessionId.trim().slice(0, 128) : '';
   if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
