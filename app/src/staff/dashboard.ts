@@ -308,7 +308,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     // The Payments queue caches each filter view (payments:{filter}); drop
     // those entries so it does not repaint this item as OPEN until refresh.
     for (const f of ['OPEN', 'RESOLVED', 'ALL'] as const) {
-      const cached = peekCache<{ exceptions: PaymentExceptionTile[] }>(`payments:${f}`);
+      const cached = peekCache<{ exceptions: PaymentExceptionTile[]; hasMore?: boolean }>(`payments:${f}`);
       if (!cached) continue;
       // Mirror payments.ts: OPEN drops the tile, RESOLVED gains it (it is
       // the newest resolved), ALL flips its status. The dashboard tile is a
@@ -323,7 +323,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
             ? cached.exceptions.map((e) => (e.id === tile.id ? { ...(tile as PaymentExceptionTile & { status?: string }), ...e, status: 'RESOLVED' } : e))
             : [resolvedExceptionForCache(tile) as unknown as PaymentExceptionTile, ...cached.exceptions]
           : cached.exceptions.map((e) => (e.id === tile.id ? { ...(e as PaymentExceptionTile & { status?: string }), status: 'RESOLVED' } : e));
-      writeCache(`payments:${f}`, { exceptions: next });
+      // Carry the server-reported hasMore through unchanged (review round
+      // 1, D3): a local resolve never proves older exceptions absent.
+      writeCache(`payments:${f}`, { exceptions: next, hasMore: cached.hasMore === true });
     }
     render();
     snack('Payment exception resolved.', { color: SUCCESS, square: true });

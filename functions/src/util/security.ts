@@ -216,9 +216,6 @@ export async function clearWindowBudget(key: string): Promise<void> {
   });
 }
 
-/** Fixed-window budget keys keyed above this count are lockouts, not refunds. */
-const WINDOW_REFUND_MAX_COUNT = 5;
-
 /**
  * Returns one reserved failure slot after the guarded action succeeded. A
  * successful login must not erase failures recorded for other attempts, or an
@@ -251,8 +248,12 @@ export async function releaseWindowSlot(key: string, windowMs?: number): Promise
  * live one. Used on global failure budgets (PIN login, account lockout, PIN
  * update): a success landing minutes later, after the fixed window rolled
  * over, must not erode the fresh window's budget or delete its counter doc.
- * Counts above {@link WINDOW_REFUND_MAX_COUNT} are lockouts whose slots stay
- * held until the window expires, mirroring the per-IP lockout at 5 fails.
+ * There is deliberately no count ceiling here: each caller reserves exactly
+ * one slot before verifying credentials, so refunding one slot on success
+ * only ever undoes that attempt's own reservation. Capping the refund at a
+ * fixed count made every success after 5 earlier failures net +1 (its slot
+ * stayed charged), ratcheting the remaining budget away until the window
+ * reset; the live-window check above is the guard R-06 actually needs.
  */
 export async function releaseWindowSlotIfCurrent(key: string, windowMs: number): Promise<void> {
   const db = getFirestore();
@@ -264,7 +265,6 @@ export async function releaseWindowSlotIfCurrent(key: string, windowMs: number):
     const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
     if (Date.now() - windowStart >= windowMs) return;
     const count = typeof d.count === 'number' ? d.count : 0;
-    if (count > WINDOW_REFUND_MAX_COUNT) return;
     if (count <= 1) {
       tx.delete(ref);
       return;

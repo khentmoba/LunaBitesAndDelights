@@ -28,6 +28,7 @@ const {
   normalizePaymentExceptionDoc,
   paymentExceptionListQuery,
   countOpenPaymentExceptions,
+  backfillMissingOpenStatus,
   PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT,
 } = require('../lib/payments/payment_exceptions');
 const { isOrderVisibleInKds, toIsoTimestamp, clampOrdersLimit, isAllowedStatusTransition } = require('../lib/orders/kds');
@@ -208,6 +209,141 @@ test('getPaymentExceptions is staff-only and lists OPEN newest-first with bounds
   }
 });
 
+test('getPaymentExceptions reports hasMore only when a probe doc exists beyond the page (audit P3)', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mk = (id, day) => ({
+    id,
+    data: () => ({
+      sessionId: `cs_${id}`, paymentId: `pay_${id}`, orderDocId: `ord_${id}`,
+      referenceNumber: `LU-${id}`, paidCentavos: 6000, expectedCentavos: 6000,
+      reason: 'amount_mismatch', source: 'webhook', status: 'OPEN',
+      lastSeenAt: `2026-12-${String(day).padStart(2, '0')}T05:00:00.000Z`,
+    }),
+  });
+  // Exactly at the cap: 100 OPEN, nothing older. hasMore must be false.
+  const exactDocs = Array.from({ length: PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT }, (_, i) => mk(`e${i}`, 28 - (i % 28)));
+  // One past the cap: 101 OPEN.
+  const overDocs = [...exactDocs, mk('one-more', 1)];
+  const makeCol = (allDocs) => ({
+    where() {
+      return {
+        orderBy() {
+          return {
+            limit(n) {
+              return {
+                async get() {
+                  const sorted = [...allDocs].sort((a, b) => (a.data().lastSeenAt < b.data().lastSeenAt ? 1 : -1));
+                  return { docs: sorted.slice(0, n) };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    orderBy() {
+      return { limit: (n) => ({ async get() { return { docs: allDocs.slice(0, n) }; } }) };
+    },
+  });
+  const asStaff = (data) => ({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  try {
+    firestoreMod.getFirestore = () => ({ collection: () => makeCol(exactDocs) });
+    const exact = await getPaymentExceptions.run(asStaff({ status: 'OPEN' }));
+    assert.strictEqual(exact.exceptions.length, PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT);
+    assert.strictEqual(exact.hasMore, false, 'exactly 100 with nothing older is not truncated');
+
+    firestoreMod.getFirestore = () => ({ collection: () => makeCol(overDocs) });
+    const over = await getPaymentExceptions.run(asStaff({ status: 'OPEN' }));
+    assert.strictEqual(over.exceptions.length, PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT);
+    assert.strictEqual(over.hasMore, true, 'a 101st doc means older exceptions exist');
+
+    firestoreMod.getFirestore = () => ({ collection: () => makeCol(exactDocs.slice(0, 3)) });
+    const small = await getPaymentExceptions.run(asStaff({ status: 'OPEN', limit: 10 }));
+    assert.strictEqual(small.hasMore, false);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('backfillMissingOpenStatus stamps only missing-status rows and is idempotent (audit P3)', async () => {
+  // Round 2 (D6): stamping is a per-doc CAS transaction — re-read, write
+  // only if the status is still missing — so a RESOLVE landing between the
+  // scan read and the stamp is never overwritten back to OPEN.
+  const store = new Map([
+    ['a', { status: 'OPEN' }],
+    ['b', {}],
+    ['c', { status: 'RESOLVED' }],
+    ['d', { status: '' }],
+  ]);
+  const snapOf = (id) => ({ exists: store.has(id), data: () => ({ ...store.get(id) }) });
+  const docs = [...store.keys()].map((id) => ({ id, ref: { id }, data: () => ({ ...store.get(id) }) }));
+  const db = {
+    collection() {
+      return {
+        orderBy() {
+          const query = {
+            limit: (n) => ({ async get() { return { docs: docs.slice(0, n) }; } }),
+            startAfter: () => ({ limit: () => ({ async get() { return { docs: [] }; } }) }),
+          };
+          return query;
+        },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async (ref) => snapOf(ref.id),
+        update(ref, patch) { store.set(ref.id, { ...store.get(ref.id), ...patch }); },
+      });
+    },
+  };
+  const dry = await backfillMissingOpenStatus(db, { log: () => {} });
+  assert.deepStrictEqual(dry, { scanned: 4, missingStatusFound: 2, stamped: 0, capped: false });
+  assert.strictEqual('status' in store.get('b'), false, 'dry run writes nothing');
+
+  const applied = await backfillMissingOpenStatus(db, { apply: true, log: () => {} });
+  assert.strictEqual(applied.stamped, 2);
+  assert.strictEqual(store.get('b').status, 'OPEN');
+  assert.strictEqual(store.get('d').status, 'OPEN');
+  assert.strictEqual(store.get('c').status, 'RESOLVED', 'RESOLVED rows are never touched');
+
+  const again = await backfillMissingOpenStatus(db, { apply: true, log: () => {} });
+  assert.strictEqual(again.missingStatusFound, 0, 'second run finds nothing to stamp');
+  assert.strictEqual(again.stamped, 0);
+
+  // D6 race: doc 'e' reads as missing-status at scan time but is RESOLVED
+  // by stamp time (staff resolved it in between). CAS must skip it.
+  store.set('e', {});
+  const raceDocs = [...docs, { id: 'e', ref: { id: 'e' }, data: () => ({}) }];
+  const raceDb = {
+    collection() {
+      return {
+        orderBy() {
+          const query = {
+            limit: (n) => ({ async get() { return { docs: raceDocs.slice(0, n) }; } }),
+            startAfter: () => ({ limit: () => ({ async get() { return { docs: [] }; } }) }),
+          };
+          return query;
+        },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async (ref) => {
+          // Simulate the racing resolve landing between scan and stamp.
+          if (ref.id === 'e') store.set('e', { status: 'RESOLVED' });
+          return snapOf(ref.id);
+        },
+        update(ref, patch) { store.set(ref.id, { ...store.get(ref.id), ...patch }); },
+      });
+    },
+  };
+  for (const id of ['a', 'b', 'c', 'd']) store.delete(id);
+  const raced = await backfillMissingOpenStatus(raceDb, { apply: true, log: () => {} });
+  assert.strictEqual(store.get('e').status, 'RESOLVED', 'CAS re-read prevents resurrecting a concurrently-resolved doc');
+  assert.strictEqual(raced.stamped, 0, 'the raced doc is not stamped');
+});
+
 // H2: without the composite index the fallback must page past a newest-first
 // window full of RESOLVED rows instead of starving older OPEN exceptions.
 test('getPaymentExceptions fallback pages past RESOLVED rows to find OPEN', async () => {
@@ -262,6 +398,60 @@ test('getPaymentExceptions fallback pages past RESOLVED rows to find OPEN', asyn
     const res = await getPaymentExceptions.run(asStaff({ status: 'OPEN', limit: 5 }));
     assert.strictEqual(res.success, true);
     assert.deepStrictEqual(res.exceptions.map((e) => e.id), ['ancient-open'], 'paged fallback must reach the old OPEN beyond the newest-400 window');
+    assert.strictEqual(res.hasMore, false, 'a complete sub-cap scan proves nothing older exists');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('getPaymentExceptions capped fallback scan reports hasMore true (unknown is not absent)', async () => {
+  // Round 3 (D11): the newest 1,000 docs (the fallback scan cap) are
+  // RESOLVED, one OPEN sits past the window. hasMore must be true because
+  // the capped scan cannot prove nothing older exists — the staff banner
+  // must show. Distinct descending timestamps put the OPEN strictly last.
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mk = (i) => ({
+    id: `d${i}`,
+    data: () => ({
+      sessionId: `cs_d${i}`, paymentId: `pay_d${i}`, orderDocId: `ord_d${i}`,
+      referenceNumber: `LU-d${i}`, paidCentavos: 6000, expectedCentavos: 6000,
+      reason: 'amount_mismatch', source: 'webhook',
+      status: i === 1000 ? 'OPEN' : 'RESOLVED',
+      // Strictly decreasing instants ensure a total newest-first order.
+      lastSeenAt: new Date(Date.UTC(2027, 0, 1, 0, 0, 0) - i * 1000).toISOString(),
+    }),
+  });
+  const allDocs = Array.from({ length: 1001 }, (_, i) => mk(i));
+  const indexOf = (doc) => allDocs.indexOf(doc);
+  const col = {
+    where() {
+      return { orderBy() { return { limit() { return { async get() { const e = new Error('requires an index'); e.code = 9; throw e; } }; } }; } };
+    },
+    orderBy(field, dir) {
+      assert.strictEqual(field, 'lastSeenAt');
+      assert.strictEqual(dir, 'desc');
+      let afterIdx = -1;
+      const query = {
+        startAfter(doc) { afterIdx = indexOf(doc); return query; },
+        limit(n) {
+          return {
+            async get() {
+              return { docs: allDocs.slice(afterIdx + 1, afterIdx + 1 + n) };
+            },
+          };
+        },
+      };
+      return query;
+    },
+  };
+  firestoreMod.getFirestore = () => ({ collection: () => col });
+  const asStaff = (data) => ({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  try {
+    const res = await getPaymentExceptions.run(asStaff({ status: 'OPEN', limit: 5 }));
+    assert.strictEqual(res.success, true);
+    assert.deepStrictEqual(res.exceptions.map((e) => e.id), [], 'the only OPEN sits past the 1,000-doc scan window');
+    assert.strictEqual(res.hasMore, true, 'a capped scan cannot prove nothing older exists');
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
   }

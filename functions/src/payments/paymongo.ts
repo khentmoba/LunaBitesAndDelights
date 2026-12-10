@@ -322,9 +322,21 @@ export async function recordPaymentException(
   // poll must not flip it back to OPEN and make reconciled money look outstanding.
   // Read-modify-write inside a transaction so a concurrent RESOLVE landing
   // between the read and the write cannot be overwritten by a stale snapshot.
-  // A failed read must not overwrite a status we could not inspect.
-  const withStatus = (priorStatus: string, readFailed: boolean): Record<string, unknown> =>
-    readFailed || (priorStatus && priorStatus !== 'OPEN') ? record : { ...record, status: 'OPEN' };
+  // A failed in-transaction read must NOT blind-stamp `status: 'OPEN'`: the
+  // merge write would overwrite a stored RESOLVED that landed after the
+  // failed read (review rounds 1-2, D4/D6). Throw to abort the transaction
+  // instead: the exception propagates to the caller, whose webhook path
+  // returns 500 so PayMongo redelivers (and a verify poll re-runs settlement),
+  // and the redelivery re-reads cleanly. The non-transaction fake path below
+  // writes no status on read failure either — a missing status is
+  // normalized to OPEN by every reader and stamped later by the one-time
+  // backfill (backfillMissingOpenStatus), so leaving it absent on an
+  // unreadable row costs at most a scan-window read, never a resurrection.
+  const withStatus = (priorStatus: string): Record<string, unknown> =>
+    (priorStatus && priorStatus !== 'OPEN') ? record : { ...record, status: 'OPEN' };
+  const abortOnReadFailure = (readFailed: boolean): void => {
+    if (readFailed) throw new Error('paymentExceptions read failed inside transaction; aborting for retry');
+  };
   if (typeof db.runTransaction === 'function') {
     await db.runTransaction(async (tx) => {
       let priorStatus = '';
@@ -335,15 +347,23 @@ export async function recordPaymentException(
       } catch {
         readFailed = true;
       }
-      tx.set(ref, withStatus(priorStatus, readFailed), { merge: true });
+      abortOnReadFailure(readFailed);
+      tx.set(ref, withStatus(priorStatus), { merge: true });
     });
     return;
   }
   // Minimal fakes without runTransaction keep the previous direct write path.
+  // A failed read writes no status: readers normalize a missing status to
+  // OPEN and the backfill stamps it later, so an unreadable RESOLVED can
+  // never be resurrected here.
   const existing = await ref.get().catch(() => null);
   const readFailed = existing === null;
   const priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
-  await ref.set(withStatus(priorStatus, readFailed), { merge: true });
+  if (readFailed) {
+    await ref.set(record, { merge: true });
+    return;
+  }
+  await ref.set(withStatus(priorStatus), { merge: true });
 }
 
 /** Expected PayMongo checkout total in PHP: prefers verifiedTotal (food-only) over totalAmount. */

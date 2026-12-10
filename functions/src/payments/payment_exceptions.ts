@@ -3,6 +3,13 @@ import { logger } from 'firebase-functions/v2';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { requireStaff } from '../util/security';
 import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';
+import { FieldValue } from 'firebase-admin/firestore';
+
+export const OPEN_STATUS_BACKFILL_COLLECTION = PAYMENT_EXCEPTIONS_COLLECTION;
+/** Batch size for the one-time missing-status backfill scan. */
+export const OPEN_STATUS_BACKFILL_PAGE_SIZE = 500;
+/** Hard cap on docs one backfill run will scan (re-run safe: idempotent). */
+export const OPEN_STATUS_BACKFILL_MAX_SCAN = 5000;
 
 export const PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT = 100;
 /** Fallback scan page size when the composite index is not deployed. */
@@ -106,8 +113,13 @@ export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (reque
   const rawLimit = request.data?.limit;
   const n = typeof rawLimit === 'number' ? rawLimit : Number(rawLimit);
   const limit = Number.isFinite(n) && n > 0
-    ? Math.min(PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT, Math.max(1, Math.trunc(n)))
+    ? Math.max(1, Math.trunc(n))
     : PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT;
+  // Probe one extra doc so the client can tell "exactly N" from "N more
+  // exist": the old page returned at most `limit` with no hasMore signal, so
+  // the staff banner claimed truncation at exactly 100. The server still
+  // caps the returned page at PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT.
+  const fetchLimit = Math.min(PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT + 1, limit + 1);
 
   const col = getFirestore().collection(PAYMENT_EXCEPTIONS_COLLECTION);
   const matches = (data: Record<string, any>): boolean => {
@@ -117,8 +129,9 @@ export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (reque
   };
 
   let docs: { id: string; data(): Record<string, any> | undefined }[] = [];
+  let fallbackCapped = false;
   try {
-    const query = paymentExceptionListQuery(col as never, status, limit) as { get(): Promise<{ docs: typeof docs }> };
+    const query = paymentExceptionListQuery(col as never, status, fetchLimit) as { get(): Promise<{ docs: typeof docs }> };
     const snap = await query.get();
     docs = snap.docs as typeof docs;
   } catch (err: any) {
@@ -135,7 +148,7 @@ export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (reque
     let scanned = 0;
     let cursor: { id: string; data(): Record<string, any> | undefined } | null = null;
     let capped = false;
-    while (docs.length < limit && scanned < PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN) {
+    while (docs.length < fetchLimit && scanned < PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN) {
       const pageSize = Math.min(PAYMENT_EXCEPTIONS_FALLBACK_PAGE_SIZE, PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN - scanned);
       const base = col.orderBy('lastSeenAt', 'desc') as unknown as {
         limit(n: number): { get(): Promise<{ docs: typeof docs }> };
@@ -149,23 +162,129 @@ export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (reque
       for (const doc of snap.docs) {
         if (matches(doc.data() ?? {})) {
           docs.push(doc);
-          if (docs.length >= limit) break;
+          if (docs.length >= fetchLimit) break;
         }
       }
       if (snap.docs.length < pageSize) break;
       cursor = snap.docs[snap.docs.length - 1];
-      if (docs.length < limit && scanned >= PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN) capped = true;
+      if (docs.length < fetchLimit && scanned >= PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN) capped = true;
     }
     if (capped) {
+      fallbackCapped = true;
       logger.warn('getPaymentExceptions fallback scan capped before collecting limit matches', { status, limit, scanned });
     }
   }
   docs.sort((a, b) => exceptionTimeMs(b.data() ?? {}) - exceptionTimeMs(a.data() ?? {}));
+  const cappedLimit = Math.min(limit, PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT);
+  // A capped pre-index fallback scan cannot prove nothing older exists
+  // (older matches may sit past the scan window); unknown counts as more
+  // so the truncation banner shows instead of hiding (round 2, D8).
+  const hasMore = docs.length > cappedLimit || fallbackCapped;
   return {
     success: true,
-    exceptions: docs.slice(0, limit).map((doc) => normalizePaymentExceptionDoc(doc.id, doc.data())),
+    hasMore,
+    exceptions: docs.slice(0, cappedLimit).map((doc) => normalizePaymentExceptionDoc(doc.id, doc.data())),
   };
 });
+
+/**
+ * One-time backfill for the missing-status OPEN marker. Legacy rows written
+ * on the writer's read-failure path omit `status`; readers normalize them to
+ * OPEN, but the `status == 'OPEN'` count aggregate cannot see them, which
+ * forced {@link countOpenPaymentExceptions} to page up to 2,000 docs on
+ * every report. This backfill sets `status: 'OPEN'` wherever it is missing
+ * (bounded, idempotent — rows already stamped are skipped). Each stamp is a
+ * compare-and-swap transaction that re-reads the doc and writes only when
+ * the status is still missing, so a staff RESOLVE landing between the scan
+ * read and the stamp can never be overwritten back to OPEN (round 2, D6).
+ * Run once after deploy via
+ * `functions/scripts/backfill-payment-exception-status.js`; the count's
+ * missing-status scan stays as the pre-migration fallback until the run
+ * reports `missingStatusFound: 0` (retiring that scan is a separate
+ * operator-gated follow-up once the run verifies clean, D9).
+ */
+export async function backfillMissingOpenStatus(
+  db: Pick<FirebaseFirestore.Firestore, 'collection'> & {
+    runTransaction?: FirebaseFirestore.Firestore['runTransaction'];
+  },
+  opts: { apply?: boolean; log?: (msg: string) => void } = {},
+): Promise<{ scanned: number; missingStatusFound: number; stamped: number; capped: boolean }> {
+  const apply = opts.apply ?? false;
+  const log = opts.log ?? ((msg: string) => console.log(msg));
+  const col = db.collection(OPEN_STATUS_BACKFILL_COLLECTION);
+  const hasTx = typeof db.runTransaction === 'function';
+  let scanned = 0;
+  let missingStatusFound = 0;
+  let stamped = 0;
+  let capped = false;
+  const stampOne = async (doc: { ref: unknown }): Promise<boolean> => {
+    if (hasTx) {
+      let applied = false;
+      await db.runTransaction!(async (tx) => {
+        // Reset per attempt (round 3, D10): a contended commit retries this
+        // callback, and a stale `applied = true` from attempt 1 would
+        // overstate the stamped count when attempt 2 skips on a racing
+        // RESOLVE. The outcome is derived from the final callback run.
+        applied = false;
+        const fresh = (await tx.get(doc.ref as never)) as unknown as {
+          exists: boolean;
+          data(): Record<string, any> | undefined;
+        };
+        if (!fresh.exists) return;
+        const status = fresh.data()?.status;
+        if (typeof status === 'string' && status.length > 0) return;
+        tx.update(doc.ref as never, {
+          status: 'OPEN',
+          statusBackfilledAt: FieldValue.serverTimestamp(),
+        });
+        applied = true;
+      });
+      return applied;
+    }
+    // Minimal fakes without transactions stamp directly; production always
+    // takes the CAS path above.
+    const ref = doc.ref as { update?: (patch: Record<string, unknown>) => Promise<unknown> };
+    if (typeof ref?.update === 'function') {
+      await ref.update({ status: 'OPEN', statusBackfilledAt: FieldValue.serverTimestamp() });
+      return true;
+    }
+    return false;
+  };
+  let cursor: { id: string } | null = null;
+  while (scanned < OPEN_STATUS_BACKFILL_MAX_SCAN) {
+    const pageSize = Math.min(
+      OPEN_STATUS_BACKFILL_PAGE_SIZE,
+      OPEN_STATUS_BACKFILL_MAX_SCAN - scanned,
+    );
+    const base = col.orderBy('lastSeenAt', 'desc') as unknown as {
+      limit(m: number): { get(): Promise<{ docs: { id: string; ref: unknown; data(): Record<string, any> | undefined }[] }> };
+      startAfter(doc: unknown): {
+        limit(m: number): { get(): Promise<{ docs: { id: string; ref: unknown; data(): Record<string, any> | undefined }[] }> };
+      };
+    };
+    const snap: { docs: { id: string; ref: unknown; data(): Record<string, any> | undefined }[] } = cursor
+      ? await base.startAfter(cursor).limit(pageSize).get()
+      : await base.limit(pageSize).get();
+    if (snap.docs.length === 0) break;
+    scanned += snap.docs.length;
+    for (const doc of snap.docs) {
+      const status = doc.data()?.status;
+      if (typeof status === 'string' && status.length > 0) continue;
+      missingStatusFound += 1;
+      if (!apply) continue;
+      if (await stampOne(doc)) stamped += 1;
+    }
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+    if (scanned >= OPEN_STATUS_BACKFILL_MAX_SCAN && snap.docs.length === pageSize) {
+      const probe = await base.startAfter(cursor).limit(1).get();
+      if (probe.docs.length > 0) capped = true;
+    }
+  }
+  const summary = { scanned, missingStatusFound, stamped, capped };
+  log(`backfillMissingOpenStatus ${apply ? 'apply' : 'dry-run'} ${JSON.stringify(summary)}`);
+  return summary;
+}
 
 /**
  * Counts OPEN payment exceptions (verified money that could not attach to an
