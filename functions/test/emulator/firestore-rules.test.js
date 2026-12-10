@@ -115,12 +115,17 @@ describe('kds_orders: staff read the kitchen mirror, nobody writes', () => {
   });
 });
 
-describe('config: public read-only', () => {
-  test('anon can read, cannot write', async () => {
-    await seed('config/app', { open: true });
-    await assertSucceeds(getDoc(doc(anon(), 'config/app')));
+describe('config: public read of the menu projections only, no enumeration', () => {
+  test('anon can get the two menu docs, cannot get others, list, or write', async () => {
+    await seed('config/menuOverrides', { open: true });
+    await seed('config/menuPublic', { open: true });
+    await seed('config/secretThing', { open: true });
+    await assertSucceeds(getDoc(doc(anon(), 'config/menuOverrides')));
+    await assertSucceeds(getDoc(doc(anon(), 'config/menuPublic')));
+    await assertFails(getDoc(doc(anon(), 'config/secretThing')));
+    await assertFails(getDocs(collection(anon(), 'config')));
     await assertFails(setDoc(doc(anon(), 'config/hack'), { open: false }));
-    await assertFails(updateDoc(doc(anon(), 'config/app'), { open: false }));
+    await assertFails(updateDoc(doc(anon(), 'config/menuOverrides'), { open: false }));
   });
 });
 
@@ -134,32 +139,34 @@ describe('staff_accounts + login_attempts: server only', () => {
   });
 });
 
-describe('pasugo: hardened cancel and chat message authorization', () => {
-  test('unauthenticated callers cannot cancel pasugo_errands; staff and approved riders can', async () => {
-    await seed('pasugo_errands/e1', {
-      customerName: 'Ana',
-      customerPhone: '09171234567',
-      pinHash: 'abc',
-      message: 'Pick up meds',
-      status: 'available',
-    });
-    await assertFails(updateDoc(doc(anon(), 'pasugo_errands/e1'), { status: 'cancelled' }));
-    await assertFails(updateDoc(doc(user('cust1'), 'pasugo_errands/e1'), { status: 'cancelled' }));
-    await assertSucceeds(updateDoc(doc(user('staff_ana', { role: 'staff' }), 'pasugo_errands/e1'), { status: 'cancelled' }));
+// SEC-02: the pasugo board feature was removed (56daf4c) and its rule blocks
+// deleted; the collections are empty in prod and fall through to default deny.
+describe('pasugo_errands / pasugo_sessions / riders: removed feature, fully denied', () => {
+  const errand = {
+    customerName: 'Ana',
+    customerPhone: '09171234567',
+    pinHash: 'abc',
+    message: 'Pick up meds',
+    status: 'available',
+  };
+  test('nobody can list, create, or touch errands any more', async () => {
+    await seed('pasugo_errands/e1', errand);
+    for (const db of [anon(), user('cust1'), user('staff_ana', { role: 'staff' })]) {
+      await assertFails(getDocs(collection(db, 'pasugo_errands')));
+      await assertFails(addDoc(collection(db, 'pasugo_errands'), errand));
+      await assertFails(getDoc(doc(db, 'pasugo_errands/e1')));
+      await assertFails(updateDoc(doc(db, 'pasugo_errands/e1'), { status: 'cancelled' }));
+    }
   });
 
-  test('only session rider or staff can post pasugo_sessions messages', async () => {
-    await seed('pasugo_sessions/s1', {
-      errandId: 'e1',
-      riderId: 'rider_1',
-      customerPhone: '09171234567',
-      status: 'active',
-    });
+  test('sessions, chat, and rider accounts are denied too', async () => {
+    await seed('pasugo_sessions/s1', { errandId: 'e1', riderId: 'rider_1', customerPhone: '09171234567', status: 'active' });
     const msg = { sender: 'rider', text: 'On the way', timestamp: Timestamp.now(), type: 'text' };
     await assertFails(addDoc(collection(anon(), 'pasugo_sessions/s1/messages'), msg));
-    await assertFails(addDoc(collection(user('stranger'), 'pasugo_sessions/s1/messages'), msg));
-    await assertSucceeds(addDoc(collection(user('rider_1'), 'pasugo_sessions/s1/messages'), msg));
-    await assertSucceeds(addDoc(collection(user('staff_ana', { role: 'staff' }), 'pasugo_sessions/s1/messages'), msg));
+    await assertFails(addDoc(collection(user('rider_1'), 'pasugo_sessions/s1/messages'), msg));
+    await assertFails(addDoc(collection(user('staff_ana', { role: 'staff' }), 'pasugo_sessions/s1/messages'), msg));
+    await assertFails(getDoc(doc(user('rider_1'), 'riders/rider_1')));
+    await assertFails(setDoc(doc(user('rider_1'), 'riders/rider_1'), { status: 'pending', isActive: true, name: 'R', phone: '0917' }));
   });
 });
 

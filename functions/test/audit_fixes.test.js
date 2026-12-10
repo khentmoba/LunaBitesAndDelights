@@ -13,7 +13,25 @@ const { fetchActiveOrders, kdsMirrorDoc } = require('../lib/orders/kds');
 const { isStaleUnpaidOrder, STALE_UNPAID_AGE_MS } = require('../lib/orders/expire_unpaid');
 const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
 const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
+const { isValidPhMobile, phoneRateKeyPart } = require('../lib/orders/place_order');
 const { evaluateProdConfigHealth } = require('../scripts/check-prod-config');
+
+test('REL-2: the per-person budget key is scoped to IP+phone (D1)', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/orders/place_order.ts'), 'utf8');
+  assert.match(src, /orders:place:phone:\$\{clientIp\}:\$\{phoneRateKeyPart\(customerPhone\)\}/);
+  assert.doesNotMatch(src, /orders:place:phone:\$\{phoneRateKeyPart\(customerPhone\)\}/);
+});
+
+test('REL-2: phoneRateKeyPart normalizes every accepted PH mobile spelling to one budget', () => {
+  const expected = '639171234567';
+  for (const spelling of ['09171234567', '+639171234567', '639171234567', '63 917 123 4567', '0917 123 4567', '+63 917-123-4567']) {
+    assert.equal(isValidPhMobile(spelling), true, spelling);
+    assert.equal(phoneRateKeyPart(spelling), expected, spelling);
+  }
+  // Distinct numbers stay distinct budgets (the shared-NAT fix depends on it).
+  assert.notEqual(phoneRateKeyPart('09181234567'), expected);
+  assert.notEqual(phoneRateKeyPart('639171234568'), expected);
+});
 
 test('B2: applyOrderFees refuses unpaid GCash orders and allows paid GCash or Cash orders', async () => {
   const makeDb = (docData) => {
