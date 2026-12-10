@@ -7,13 +7,12 @@
 //     --only auth,firestore,functions "node ../tool/parity/shoot.mjs"
 //
 // Output: docs/evidence/parity/<target>/<screen>-<width>.png
-import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './cdp.mjs';
+import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -158,12 +157,10 @@ try {
 
   const { server, port } = await startEmulatorSiteServer(siteDir, { fallback404: true });
   serverToClose = server;
-  const debugPort = 9500 + (port % 100);
-  chrome = spawn(chromePath, ['--headless=new', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-    '--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--hide-scrollbars', '--force-color-profile=srgb', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, 'about:blank'], { stdio: 'ignore' });
-  let version;
-  for (let i = 0; i < 80 && !version; i++) { try { version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json(); } catch { await sleep(150); } }
-  const browser = await cdp(version.webSocketDebuggerUrl);
+  const launched = await waitForChromeDebugPort({ chromePath, profileDir, extraFlags: ['--enable-unsafe-swiftshader'] });
+  chrome = launched.chrome;
+  const debugPort = launched.debugPort;
+  const browser = launched.browser;
   const errors = [];
   const timedOut = [];
   const manifest = { target, capturedAt: new Date().toISOString(), viewports: VIEWPORTS, screens: [] };

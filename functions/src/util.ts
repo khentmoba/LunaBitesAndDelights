@@ -6,6 +6,23 @@ export function phtDateLabel(d = new Date()): string {
   return `${pht.getUTCFullYear()}-${m}-${day}`;
 }
 
+/**
+ * Detects Firestore missing-composite-index errors (gRPC code 9 FAILED_PRECONDITION).
+ * Shared by the callables that degrade to a bounded single-field scan until
+ * their composite index deploys (feedbacks, KDS fast path; the payments
+ * reader keeps its own inline twin).
+ */
+export function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = e.code;
+  if (code === 9 || code === "9" || code === "failed-precondition" || code === "FAILED_PRECONDITION") {
+    return true;
+  }
+  const msg = typeof e.message === "string" ? e.message.toLowerCase() : "";
+  return msg.includes("requires an index") || msg.includes("failed_precondition");
+}
+
 /** Coerces a numeric field to a finite number, defaulting invalid/NaN values to 0. */
 export function finiteNumber(v: unknown): number {
   const n = typeof v === "number" ? v : Number(v);

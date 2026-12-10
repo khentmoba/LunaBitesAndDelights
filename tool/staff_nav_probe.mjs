@@ -20,13 +20,12 @@
 // Chrome runs --headless=new with audio muted; no window is opened and the
 // browser is killed before the process exits.
 
-import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { assertEmulatorBuild, connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './parity/cdp.mjs';
+import { assertEmulatorBuild, connectCdp as cdp, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './parity/cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -140,39 +139,14 @@ const DESTINATIONS = [
 ];
 
 const profileDir = mkdtempSync(join(tmpdir(), 'luna-staff-nav-'));
-const debugPort = 9300 + Math.floor(Math.random() * 500);
-const chrome = spawn(
-  chromePath,
-  [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-dev-shm-usage',
-    '--mute-audio',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--hide-scrollbars',
-    '--force-color-profile=srgb',
-    `--remote-debugging-port=${debugPort}`,
-    `--user-data-dir=${profileDir}`,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
 
 const errors = [];
 const runs = [];
-let browser;
+const launched = await waitForChromeDebugPort({ chromePath, profileDir });
+const chrome = launched.chrome;
+const debugPort = launched.debugPort;
+let browser = launched.browser;
 try {
-  let version;
-  for (let i = 0; i < 80 && !version; i += 1) {
-    try {
-      version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
-    } catch {
-      await sleep(150);
-    }
-  }
-  browser = await cdp(version.webSocketDebuggerUrl);
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
   const s = await cdp(list.find((p) => p.id === targetId).webSocketDebuggerUrl);

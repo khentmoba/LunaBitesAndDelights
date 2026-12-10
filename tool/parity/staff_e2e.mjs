@@ -8,13 +8,12 @@
 //   npm run build --prefix functions
 //   cd functions && npx firebase-tools emulators:exec --project demo-lunaexpress \
 //     --only auth,firestore,functions "node ../tool/parity/staff_e2e.mjs --out=../docs/evidence"
-import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer } from './cdp.mjs';
+import { connectCdp as cdp, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(join(root, 'functions', 'package.json'));
@@ -66,16 +65,11 @@ await db.doc('paymentExceptions/cs_e2e_exception').set({
 const { server, port } = await startEmulatorSiteServer(siteDir);
 
 const profileDir = mkdtempSync(join(tmpdir(), 'luna-staff-e2e-'));
-const debugPort = 9300 + Math.floor(Math.random() * 500);
-const chrome = spawn(chromePath, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-  '--hide-scrollbars', '--force-color-profile=srgb', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`, 'about:blank'], { stdio: 'ignore' });
 const steps = [];
 const errors = [];
 const step = (name, data) => { steps.push({ step: name, ...data }); console.log(name, JSON.stringify(data)); };
+const { chrome, browser, debugPort } = await waitForChromeDebugPort({ chromePath, profileDir });
 try {
-  let version;
-  for (let i = 0; i < 80 && !version; i++) { try { version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json(); } catch { await sleep(150); } }
-  const browser = await cdp(version.webSocketDebuggerUrl);
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
   const s = await cdp(list.find((p) => p.id === targetId).webSocketDebuggerUrl);

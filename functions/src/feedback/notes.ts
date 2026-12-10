@@ -3,6 +3,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
+import { isMissingIndexError } from '../util';
 import { telegramToken, telegramChatIds } from '../secrets';
 import { sendToAll, hasTelegramConfig, isPermanentTelegramError } from '../telegram_api';
 import {
@@ -248,17 +249,8 @@ export function parseTelegramChatIds(raw: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
-/** Detects Firestore missing-composite-index errors (gRPC code 9 / failed-precondition). */
-export function isMissingIndexError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { code?: unknown; message?: unknown };
-  const code = e.code;
-  if (code === 9 || code === '9' || code === 'failed-precondition' || code === 'FAILED_PRECONDITION') {
-    return true;
-  }
-  const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
-  return msg.includes('requires an index') || msg.includes('failed_precondition');
-}
+/** Detects Firestore missing-composite-index errors (gRPC code 9 / failed-precondition). Shared impl in `../util`; re-exported for the existing import surface (and its tests). */
+export { isMissingIndexError } from '../util';
 
 export interface FeedbackQueryDoc {
   id: string;
@@ -664,14 +656,21 @@ export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (reques
 
   const db = getFirestore();
   const col = db.collection(FEEDBACK_COLLECTION);
-  const notes = await fetchFeedbackNotesList(col, rawStatus as 'all' | FeedbackStatus, limit);
+  // Probe one extra note past `limit` so the count derivation below can
+  // tell "exactly `limit` exist" from "`limit` more exist" — the old
+  // `notes.length >= limit` test paid both count aggregations on every
+  // exactly-full page even when nothing older existed (the payments
+  // reader got the same probe in PR #174). The extra doc is sliced off
+  // before returning and never reaches the client.
+  const fetched = await fetchFeedbackNotesList(col, rawStatus as 'all' | FeedbackStatus, limit + 1);
+  const hasMore = fetched.length > limit;
+  const notes = hasMore ? fetched.slice(0, limit) : fetched;
   // Counts: when the full snapshot fits in the fetched page, derive them
   // from the page itself instead of paying two count aggregations per
   // fetch. A truncated page needs exact aggregations; a status-filtered
   // complete page still needs the other status aggregated, but its own
   // count comes from the page. The notes screen caches 5 min client-side,
   // so this only saves read volume on refreshes.
-  const hasMore = notes.length >= limit;
   let openCount = 0;
   let doneCount = 0;
   if (!hasMore) {

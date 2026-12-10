@@ -255,6 +255,8 @@ test('D6: a resolved exception keeps its status, and a failed read writes no sta
 
 test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
   const whereCalls = [];
+  const orderByCalls = [];
+  const limitCalls = [];
   const fakeDb = {
     collection() {
       const q = {
@@ -262,7 +264,14 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
           whereCalls.push({ field, op, val });
           return q;
         },
-        limit() { return q; },
+        orderBy(field, dir) {
+          orderByCalls.push({ field, dir });
+          return q;
+        },
+        limit(n) {
+          limitCalls.push(n);
+          return q;
+        },
         select() { return q; },
         async get() {
           return {
@@ -301,6 +310,10 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
     nowMs: Date.parse('2026-11-25T00:00:00.000Z'),
   });
   assert.deepEqual(whereCalls, [{ field: 'status', op: 'in', val: ['Pending', 'Preparing', 'Ready'] }]);
+  // P1: the indexed fast path orders by ts desc and stops at the caller's
+  // limit + 1 sentinel instead of reading the whole active window.
+  assert.deepEqual(orderByCalls, [{ field: 'ts', dir: 'desc' }]);
+  assert.deepEqual(limitCalls, [51]);
   assert.deepEqual(res.orders.map((o) => o.id), ['ord_new', 'ord_old']);
   assert.equal(res.truncated, false);
 
@@ -417,6 +430,7 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
     collection() {
       const q = {
         where() { return q; },
+        orderBy() { return q; },
         limit() { return q; },
         select() { return q; },
         async get() {
@@ -480,6 +494,58 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
     items: [],
   });
   assert.equal(mirror.ts.toDate().toISOString(), '2026-11-24T10:00:00.000Z');
+
+  // P1 (undeployed-index window): when the (status, ts) composite index is
+  // not live yet, the ordered fast path fails with a missing-index error
+  // and the callable must degrade to the pre-index unordered fast path,
+  // which serves the full active window exactly as before.
+  const fallbackDb = {
+    collection() {
+      let sawOrderBy = false;
+      const q = {
+        where() { return q; },
+        orderBy() { sawOrderBy = true; return q; },
+        limit() { return q; },
+        select() { return q; },
+        async get() {
+          if (sawOrderBy) {
+            const err = new Error('The query requires an index');
+            err.code = 9;
+            throw err;
+          }
+          return {
+            empty: false,
+            docs: [
+              {
+                id: 'ord_fallback_old',
+                data: () => ({
+                  orderNumber: 'LU-FB-1', status: 'Pending', total: 50,
+                  timestamp: '2026-11-24T08:00:00.000Z',
+                }),
+              },
+              {
+                id: 'ord_fallback_new',
+                data: () => ({
+                  orderNumber: 'LU-FB-2', status: 'Preparing', total: 90,
+                  timestamp: '2026-11-24T12:00:00.000Z',
+                }),
+              },
+            ],
+          };
+        },
+      };
+      return q;
+    },
+  };
+  const fbRes = await fetchActiveOrders(fallbackDb, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 10,
+    useMirror: true,
+    nowMs,
+  });
+  assert.deepEqual(fbRes.orders.map((o) => o.id), ['ord_fallback_new', 'ord_fallback_old']);
+  assert.equal(fbRes.truncated, false);
 });
 
 test('B7: isStaleUnpaidOrder matches both AWAITING_PAYMENT and PAYMENT_FAILED past 24h', () => {
