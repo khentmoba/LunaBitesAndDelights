@@ -74,4 +74,10 @@ test('priceOf reads item and variant prices and rejects unknown ones', () => {
   assert.throws(() => priceOf('nope'), /Unknown menu item/);
   assert.throws(() => priceOf('s1', 'Made up'), /Unknown variant/);
   assert.throws(() => priceOf('s1'), /no single price/);
+  // Multi-select flavour variants are priced 0 (the base price carries the
+  // line), so naming one must throw instead of silently returning ₱0.
+  assert.throws(() => priceOf('f3', 'Cheese'), /multi-select/);
+  assert.throws(() => priceOf('f4', 'Cheese'), /multi-select/);
+  // …but the bare base price of a multi-select item is still its single price.
+  assert.equal(priceOf('f3'), 75);
 });

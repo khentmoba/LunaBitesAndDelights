@@ -816,6 +816,7 @@ export function priceOf(id: string, variant?: string): number {
   const item = menuItems.get(id);
   if (!item) throw new Error(`Unknown menu item: ${id}`);
   if (variant !== undefined) {
+    if (item.allowMultiSelect) throw new Error(`${id} is multi-select; price depends on the chosen flavours`);
     const v = item.variants?.find((x) => x.label === variant);
     if (!v) throw new Error(`Unknown variant ${variant} on ${id}`);
     return v.price;
