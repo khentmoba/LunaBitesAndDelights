@@ -157,7 +157,10 @@ try {
     line: await evaluate(`document.querySelector('.pexception__line')?.textContent.trim()`),
     screenshot: await shoot('ts-staff-e2e-payment-exception-1440.png'),
   });
-  await evaluate(`document.querySelector('button[data-act="resolve-exception"]')?.click(), true`);
+  // The tile the script just waited for is the amount_mismatch one
+  // (cs_e2e_exc_1); click ITS resolve button, not whichever tile is first
+  // (the Payments screen seed is also OPEN and may sort above it).
+  await evaluate(`(() => { const btn = [...document.querySelectorAll('button[data-act="resolve-exception"]')].find((b) => b.closest('.pexception')?.querySelector('.pexception__line')?.textContent.includes('amount_mismatch')); (btn ?? document.querySelector('button[data-act="resolve-exception"]'))?.click(); return true; })()`);
   {
     const t0 = Date.now();
     let saved;
