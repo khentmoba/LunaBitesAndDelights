@@ -44,22 +44,58 @@ const make = (username: string, role: StaffRole): Staff => ({
 // rules and every callable still check the real session server-side.
 const SNAPSHOT_KEY = 'luna.staff.session';
 
-export function cachedStaff(): Staff | null {
+/**
+ * How long a mirrored snapshot may paint the workspace before the gate must
+ * wait for a real token verification. Mirrors the durable-receipt TTL pattern
+ * (app/src/kiosk/handoff.ts): a months-old snapshot from a revoked or demoted
+ * staffer (or a shared tablet) must not keep painting the staff workspace on
+ * first frame. Server enforcement is unaffected either way; this bounds the
+ * trust/UX leak and the doomed fetches screens gated on getStaff() would fire.
+ */
+export const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** One mirrored snapshot with its verification time (0 when unverified). */
+export interface StaffSnapshot {
+  staff: Staff;
+  /** When the token last verified this snapshot; 0 marks an unverified preserve. */
+  at: number;
+}
+
+export function cachedStaffSnapshot(): StaffSnapshot | null {
   try {
     const raw = localStorage.getItem(SNAPSHOT_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { username?: unknown; role?: unknown };
+    const parsed = JSON.parse(raw) as { username?: unknown; role?: unknown; at?: unknown };
+    // Legacy snapshots (no `at`) and stale ones read as absent, so the gate
+    // waits for Auth to verify a live token instead of painting from an
+    // unverifiable record. Expired entries are dropped so they cannot
+    // resurface if the clock moves.
+    if (typeof parsed?.at !== 'number' || !Number.isFinite(parsed.at) || Date.now() - parsed.at > SNAPSHOT_TTL_MS) {
+      localStorage.removeItem(SNAPSHOT_KEY);
+      return null;
+    }
     if (typeof parsed?.username !== 'string' || !parsed.username) return null;
     const role = staffRoleFor({ role: parsed.role });
-    return role ? make(parsed.username, role) : null;
+    return role ? { staff: make(parsed.username, role), at: parsed.at } : null;
   } catch {
     return null;
   }
 }
 
-function rememberSnapshot(staff: Staff | null): void {
+export function cachedStaff(): Staff | null {
+  return cachedStaffSnapshot()?.staff ?? null;
+}
+
+/**
+ * Mirrors `staff` to localStorage. Only token-verified emits pass a real
+ * freshness timestamp; preserved (unverified) emits carry the snapshot's
+ * original `at` so the TTL measures time since last verification, never
+ * time since last paint (review R1 D1). A preserved emit with no prior
+ * snapshot writes `at: 0`, which reads as absent on the next cold load.
+ */
+export function rememberSnapshot(staff: Staff | null, at: number): void {
   try {
-    if (staff) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ username: staff.username, role: staff.role }));
+    if (staff) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ username: staff.username, role: staff.role, at }));
     else localStorage.removeItem(SNAPSHOT_KEY);
   } catch {
     // Private mode or a full quota: the gate just waits for Auth as before.
@@ -80,11 +116,25 @@ function clearDeferredRetry() {
   deferredRetryCleanup = null;
 }
 
-function emit(next: Staff | null) {
+/**
+ * Emits the next session state. `verified` marks a token-confirmed value:
+ * only verified emits refresh the snapshot timestamp, while preserved emits
+ * keep the stored value's original `at`. A verified re-emit of the same
+ * username/role still refreshes freshness even though listeners are not
+ * notified again (review R1 D1).
+ */
+function emit(next: Staff | null, opts: { verified?: boolean } = {}) {
   if (!next) verifiedUsername = null;
-  if (current === next || (current && next && current.username === next.username && current.role === next.role)) return;
+  const same = current === next || Boolean(current && next && current.username === next.username && current.role === next.role);
+  if (opts.verified && next) rememberSnapshot(next, Date.now());
+  if (same) return;
   current = next;
-  rememberSnapshot(next);
+  if (!opts.verified) {
+    // Preserve the stored snapshot's original verification time instead of
+    // sliding the TTL forward on every unverified paint.
+    const stored = next ? cachedStaffSnapshot() : null;
+    rememberSnapshot(next, stored?.at ?? 0);
+  }
   for (const fn of listeners) fn(next);
 }
 
@@ -106,7 +156,7 @@ async function bind() {
         if (!role) void logout();
         else {
           verifiedUsername = username;
-          emit(make(username, role));
+          emit(make(username, role), { verified: true });
         }
       })
       .catch((e: unknown) => {

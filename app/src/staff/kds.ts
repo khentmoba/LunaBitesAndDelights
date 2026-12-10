@@ -403,7 +403,7 @@ ${staffNav('kds', getStaff())}
       <h1 class="kbar__name"><span class="kbar__long">LUNA LIVE OPERATIONS</span><span class="kbar__short">LIVE KDS</span></h1>
       <div class="kbar__status">
         <span class="kbar__dot${snap.mode === 'live' ? ' is-live' : ''}" style="background:${feedInfo.color}"></span>
-        <span class="kbar__feed mb" role="status" aria-label="${esc(feedInfo.label)}"><span class="kbar__long">Purok 5 Kiosk · ${esc(feedInfo.long)}</span><span class="kbar__short">${esc(feedInfo.short)}</span></span>
+        <span class="kbar__feed mb" role="status" aria-label="${esc(feedInfo.label)}"><span class="kbar__long" aria-hidden="true">Purok 5 Kiosk · ${esc(feedInfo.long)}</span><span class="kbar__short">${esc(feedInfo.short)}</span></span>
         <span class="kbar__role${admin ? ' kbar__role--admin' : ''}">${admin ? 'ADMIN' : 'STAFF'}</span>
       </div>
     </div>
@@ -536,7 +536,7 @@ ${staffNav('kds', getStaff())}
       board.className = 'kboard kboard--tabs';
       board.innerHTML = `
 <div class="ktabs" role="tablist">${COLUMNS.map((c, i) => `<button type="button" class="ktab" role="tab" id="ktab-${i}" aria-controls="kpane-${i}" data-tab="${i}"><span class="ktab__in"><span>${c.tab}</span><span data-tabcount="${i}"></span></span></button>`).join('')}</div>
-<div class="kpanes" data-panes>${COLUMNS.map((c, i) => `<div class="kpane" role="tabpanel" id="kpane-${i}" aria-labelledby="ktab-${i}" data-list="${c.status}"></div>`).join('')}</div>`;
+<div class="kpanes" data-panes>${COLUMNS.map((c, i) => `<div class="kpane" role="tabpanel" tabindex="0" id="kpane-${i}" aria-labelledby="ktab-${i}" data-list="${c.status}"></div>`).join('')}</div>`;
       const panes = board.querySelector<HTMLElement>('[data-panes]')!;
       panes.scrollLeft = tab * panes.clientWidth;
       panes.addEventListener('pointerdown', clearScrollLock, { passive: true });

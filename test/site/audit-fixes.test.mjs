@@ -9,6 +9,7 @@ import { createSerialQueue } from '../../app/src/staff/menu-manager.ts';
 import { DASHBOARD_SHEET_LIMIT, orderSheetCountLabel } from '../../app/src/staff/dashboard.ts';
 import { reportViewState } from '../../app/src/staff/reports.ts';
 import { kdsCardCacheKey, pruneKdsCardCache, renderKdsCard, renderKdsCardCached } from '../../app/src/staff/kds-view.ts';
+import { scrollKeyFor } from '../../app/src/staff/router.ts';
 
 test('A5: normalizeFeeList enforces the total fees cap even when individual lines are legal', () => {
   const raw = [
@@ -373,9 +374,12 @@ test('storefront picks stay in the URL until the live config loads', () => {
 });
 
 test('staff router restores scroll position for query-string paths', () => {
-  const src = readSrc('../../app/src/staff/router.ts');
-  assert.match(src, /scrollMemo\.set\(location\.pathname, window\.scrollY\)/, 'scroll is saved keyed by pathname');
-  assert.match(src, /scrollMemo\.get\(path\.split\('\?'\)\[0\] \?\? path\)/, 'scroll is restored pathname-only, so a ?search URL still finds it');
+  // Behavior, not source shape (A8): the scroll key strips the query string
+  // so a save under the pathname finds the restore under a ?search URL.
+  assert.equal(scrollKeyFor('/staff/kds'), '/staff/kds');
+  assert.equal(scrollKeyFor('/staff/kds?tab=ready'), '/staff/kds');
+  assert.equal(scrollKeyFor('/staff/dashboard?range=7d'), '/staff/dashboard');
+  assert.equal(scrollKeyFor('/staff/kds?'), '/staff/kds');
 });
 
 test('dashboard recent-orders empty state is not scoped to today', () => {

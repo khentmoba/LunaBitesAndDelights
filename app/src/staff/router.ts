@@ -97,6 +97,11 @@ let running = false;
 /** The ground the first document shipped, restored when the workspace unmounts. */
 let documentBlush: boolean | null = null;
 const scrollMemo = new Map<string, number>();
+
+/** Pathname-only key for scroll save/restore: a query-string URL must find the same entry the pathname saved. */
+export function scrollKeyFor(path: string): string {
+  return path.split('?')[0] ?? path;
+}
 const loads = new WeakMap<StaffScreen, Promise<StaffMount>>();
 
 /** Imports a screen once; later navigations reuse the resolved module. */
@@ -327,7 +332,7 @@ async function show(s: StaffScreen, path: string, opts: { replace?: boolean; scr
   }
   // scrollMemo is keyed by pathname (see the save above); a path carrying a
   // query string must look up the same key or the restore position is lost.
-  window.scrollTo(0, opts.scrollTo ?? scrollMemo.get(path.split('?')[0] ?? path) ?? 0);
+  window.scrollTo(0, opts.scrollTo ?? scrollMemo.get(scrollKeyFor(path)) ?? 0);
   noteAppNavigation();
   announce(mounted ? s.label : `${s.label} failed to load`);
   focusScreen(host);

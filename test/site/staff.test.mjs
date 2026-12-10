@@ -2518,7 +2518,7 @@ test('watchStaff deferred offline check preserves the mirrored staff session ins
   const prevLocalStorage = globalThis.localStorage;
   globalThis.window = dom.window;
   globalThis.localStorage = dom.window.localStorage;
-  dom.window.localStorage.setItem('luna.staff.session', JSON.stringify({ username: 'admin', role: 'admin' }));
+  dom.window.localStorage.setItem('luna.staff.session', JSON.stringify({ username: 'admin', role: 'admin', at: Date.now() }));
 
   let attempts = 0;
   const fakeUser = {
@@ -2569,11 +2569,10 @@ export const signInWithCustomToken = async () => {};`,
       await new Promise((r) => setTimeout(r, 30));
       assert.deepEqual(seen[seen.length - 1], { username: 'admin', role: 'admin', isAdmin: true }, 'mirrored session stays painted while offline verification defers');
       assert.ok(!seen.includes(null), 'defer must not emit null over a matching cached session');
-      assert.equal(
-        dom.window.localStorage.getItem('luna.staff.session'),
-        JSON.stringify({ username: 'admin', role: 'admin' }),
-        'the snapshot the next load paints from is not wiped',
-      );
+      const kept = JSON.parse(dom.window.localStorage.getItem('luna.staff.session'));
+      assert.equal(kept.username, 'admin', 'the snapshot the next load paints from is not wiped');
+      assert.equal(kept.role, 'admin');
+      assert.equal(typeof kept.at, 'number', 'snapshot carries its freshness timestamp');
       // The preserved snapshot must not masquerade as a verified session:
       // the first deferred retry (still offline) has to re-defer, not stop,
       // so a later `online` event still re-runs token verification.
@@ -4171,23 +4170,33 @@ test('the mirrored staff role boots the workspace but never invents one', async 
   const prevLocalStorage = globalThis.localStorage;
   globalThis.localStorage = dom.window.localStorage;
   try {
-    const { cachedStaff } = await import('../../app/src/staff/session.ts');
+    const { cachedStaff, SNAPSHOT_TTL_MS } = await import('../../app/src/staff/session.ts');
     const key = 'luna.staff.session';
     assert.equal(cachedStaff(), null, 'nothing mirrored yet');
+    const now = Date.now();
 
-    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff' }));
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff', at: now }));
     assert.deepEqual(cachedStaff(), { username: 'anna', role: 'staff', isAdmin: false });
 
-    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'admin', role: 'admin' }));
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'admin', role: 'admin', at: now }));
     assert.equal(cachedStaff()?.isAdmin, true);
 
     // A role the rules would not accept must not mount a screen.
-    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'customer' }));
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'customer', at: now }));
     assert.equal(cachedStaff(), null);
-    dom.window.localStorage.setItem(key, JSON.stringify({ role: 'staff' }));
+    dom.window.localStorage.setItem(key, JSON.stringify({ role: 'staff', at: now }));
     assert.equal(cachedStaff(), null);
     dom.window.localStorage.setItem(key, '{not json');
     assert.equal(cachedStaff(), null);
+
+    // A9/A4: legacy snapshots without `at` and snapshots older than the TTL
+    // read as absent, so a revoked/demoted staffer's months-old record (or a
+    // shared tablet's) cannot keep painting the workspace on first frame.
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff' }));
+    assert.equal(cachedStaff(), null, 'legacy snapshot without a timestamp reads as absent');
+    dom.window.localStorage.setItem(key, JSON.stringify({ username: 'anna', role: 'staff', at: now - SNAPSHOT_TTL_MS - 1 }));
+    assert.equal(cachedStaff(), null, 'snapshot past the TTL reads as absent');
+    assert.equal(dom.window.localStorage.getItem(key), null, 'stale snapshot is dropped, not kept for a later clock move');
   } finally {
     globalThis.localStorage = prevLocalStorage;
     dom.window.close();

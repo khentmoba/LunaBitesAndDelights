@@ -11,6 +11,12 @@ import {
 export { STATS_META_DOC };
 
 const FALLBACK_PAGE_SIZE = 1000;
+/**
+ * Pages one lifetime fallback scan may read inside the 120s callable
+ * timeout. At 20,000+ total orders the scan fails loud with the backfill
+ * remedy instead of understating totals; running the derived-views backfill
+ * (docs/DEPLOYMENT_STATE.md §8) retires this path entirely (A1).
+ */
 const MAX_FALLBACK_PAGES = 20;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 

@@ -47,8 +47,11 @@ registerKioskServiceWorker();
 // order (the receipt page itself, or an in-flow navigation back to the
 // splash while waiting, still re-reads storage before this point matters)
 // while ending the cross-session leak. PENDING stays durable: abandoning a
-// GCash handoff mid-flow must still resume.
-save(RECEIPT, null);
+// GCash handoff mid-flow must still resume. A prerendered copy must never
+// clear the receipt: speculative prerenders execute page JS before the
+// customer activates the page, so a prerender of /kiosk/ from the storefront
+// would wipe a live durable receipt the customer still needs.
+if (!(document as Document & { prerendering?: boolean }).prerendering) save(RECEIPT, null);
 
 const routes: Record<string, string> = {
   '#/menu': '/kiosk/menu/', '#/cart': '/kiosk/cart/', '#/checkout_process': '/kiosk/checkout/',

@@ -119,6 +119,9 @@ export async function runDailySalesReport(
   // reconciliation even on a quiet day. Best-effort read; failures log and
   // omit. A capped scan surfaces even at count 0 (D3) so a starved window
   // never reads as a clean queue.
+  // Non-null reports already carry the aggregator's count (counted once,
+  // after the aggregator confirmed a body exists); only the zero-order path
+  // counts here, so a quiet day pays exactly one bounded scan (A2).
   let openExceptions = 0;
   let openExceptionsCapped = false;
   if (!report) {
