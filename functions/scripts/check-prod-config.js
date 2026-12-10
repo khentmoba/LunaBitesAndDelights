@@ -312,12 +312,17 @@ const REQUIRED_SECRETS = [
 function evaluateSecretManagerHealth(report) {
   const issues = [];
   const secrets = Array.isArray(report?.secretManager) ? report.secretManager : [];
-  const byName = new Map(secrets.map((s) => [s.name, s]));
+  // Skip malformed (non-object / nameless) entries instead of throwing or
+  // keying on undefined; a required secret reachable only through a
+  // malformed entry reads as missing (fail closed).
+  const byName = new Map(
+    secrets.filter((s) => s && typeof s === 'object' && typeof s.name === 'string').map((s) => [s.name, s]),
+  );
   for (const name of REQUIRED_SECRETS) {
     const entry = byName.get(name);
     if (!entry) {
       issues.push(`Required secret ${name} is missing from Secret Manager — re-provision it (firebase functions:secrets:set ${name})`);
-    } else if (!(entry.enabledVersions || []).length) {
+    } else if (!Array.isArray(entry.enabledVersions) || entry.enabledVersions.length === 0) {
       issues.push(`Required secret ${name} has no ENABLED version in Secret Manager — enable a version or re-provision it`);
     }
   }

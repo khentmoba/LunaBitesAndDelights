@@ -64,11 +64,12 @@ function read(): CartItem[] {
 
 let storageWarned = false;
 
-function write(items: CartItem[]): void {
+function write(items: CartItem[], opts: { warnOnPersistFailure?: boolean } = {}): void {
   const normalized = items.map(normalizeCartLine);
   // Storage blocked (private mode) or full: the cart lives for this page only.
-  // Warn once per page load so the shopper knows a reload starts an empty
-  // order instead of silently losing the cart.
+  // Warn once per page load (only from cart-preserving writes like `add` /
+  // `replace`, never from a `clear()` teardown) so the shopper knows a
+  // reload starts an empty order instead of silently losing the cart.
   let persistFailed = false;
   try {
     sessionStorage.setItem(KEY, JSON.stringify(normalized));
@@ -76,7 +77,7 @@ function write(items: CartItem[]): void {
     persistFailed = true;
   }
   memory = normalized;
-  if (persistFailed && !storageWarned) {
+  if (persistFailed && opts.warnOnPersistFailure && !storageWarned) {
     storageWarned = true;
     try {
       void import('./snackbar').then(({ snack }) => {
@@ -130,7 +131,7 @@ export const cart = {
     } else {
       next.push({ ...incoming, quantity: clampQty(item.quantity) });
     }
-    write(next);
+    write(next, { warnOnPersistFailure: true });
   },
 
   remove(id: string): void {
@@ -155,7 +156,7 @@ export const cart = {
   },
 
   replace(next: CartItem[]): void {
-    write(next.map((c) => ({ ...c, quantity: clampQty(c.quantity) })));
+    write(next.map((c) => ({ ...c, quantity: clampQty(c.quantity) })), { warnOnPersistFailure: true });
   },
 
   /**

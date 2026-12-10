@@ -80,8 +80,9 @@ against source before fixing; prod-gated items deferred with rationale below.
 
 - **H1** `firebase deploy --only firestore:indexes` (composites + TTLs) and
   its verification. AGENTS.md forbids running `firebase deploy` without
-  explicit user instruction; the merge workflow now asserts indexes/TTLs
-  via `check:prod-config -- --strict` so the undeployed state is loud.
+  explicit user instruction; the merge workflow now surfaces indexes/TTLs
+  (warn-only `check:prod-config -- --strict` until this lands, then
+  tighten) so the undeployed state is loud without half-deploying.
 - **M2** Rotate legacy 4-digit staff PINs to 6–8 digits (ops via
   `reset-staff-credentials.js`), then optionally sunset 4-digit acceptance.
   Cannot be done from repo code alone.
@@ -97,8 +98,9 @@ against source before fixing; prod-gated items deferred with rationale below.
 
 ## Validation (this session)
 
-- `npm --prefix functions run build && lint && test` — 337/337 pass
-  (includes new drift-TTL tests and the reconciler orderBy fakes).
+- `npm --prefix functions run build && lint && test` — 339/339 pass
+  (includes new drift-TTL tests, the reconciler orderBy fakes, and the
+  secret-manager health assertions incl. malformed-shape cases).
 - `npm run ci -- --job=site` — 5 executed steps pass (secret scan + PR-proof
   SKIP locally by design).
 - `npm --prefix functions run test:rules` — 12/12 pass.

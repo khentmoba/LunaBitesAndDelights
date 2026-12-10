@@ -264,6 +264,17 @@ test('evaluateSecretManagerHealth flags missing or disabled required secrets (D1
 
   // STAFF_PIN_PEPPER is deliberately not required (declared, unprovisioned).
   assert.doesNotMatch(evaluateSecretManagerHealth({}).join('\n'), /STAFF_PIN_PEPPER/);
+
+  // Malformed shapes fail closed instead of reading healthy (D7): a string
+  // `enabledVersions` is not an array, and a null entry must not throw.
+  const stringVersions = evaluateSecretManagerHealth({
+    secretManager: healthySecrets.map((s) => (
+      s.name === 'PAYMONGO_WEBHOOK_SECRET' ? { ...s, enabledVersions: '1' } : s
+    )),
+  });
+  assert.equal(stringVersions.length, 1);
+  assert.match(stringVersions[0], /PAYMONGO_WEBHOOK_SECRET has no ENABLED version/);
+  assert.equal(evaluateSecretManagerHealth({ secretManager: [null, {}, ...healthySecrets] }).length, 0);
 });
 
 test('evaluateProdConfigHealth folds secret issues into the strict gate (D1)', () => {
