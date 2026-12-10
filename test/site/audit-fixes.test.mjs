@@ -386,7 +386,12 @@ test('dashboard recent-orders empty state is not scoped to today', () => {
 
 test('GCash cancel keeps the placed order pending instead of claiming none was saved', () => {
   const gcashSrc = readSrc('../../app/src/pages/kiosk/gcash.astro');
-  assert.doesNotMatch(gcashSrc, /pendingDocId: null/, 'cancel-back must keep idempotency state so a retry dedupes');
+  // Backing out (cancel) keeps the idempotency state so a retry dedupes; the
+  // failed-precondition bounce is the one path that must clear it, or the
+  // resubmit dedupes back to the stale order and loops forever.
+  const cancelBlock = gcashSrc.slice(gcashSrc.indexOf('function cancel'), gcashSrc.indexOf('function cancel') + 1200);
+  assert.doesNotMatch(cancelBlock, /pendingDocId: null/, 'cancel-back must keep idempotency state so a retry dedupes');
+  assert.match(gcashSrc, /delete rest\.idempotencyKey/, 'price/expiry bounce clears the stale key so the next submit mints a fresh order');
   const checkoutSrc = readSrc('../../app/src/pages/kiosk/checkout.astro');
   assert.doesNotMatch(checkoutSrc, /No order was saved/);
   const cancelSrc = readSrc('../../app/src/pages/payment/cancel/index.astro');

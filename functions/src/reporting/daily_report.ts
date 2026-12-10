@@ -7,10 +7,12 @@ import { telegramToken, telegramChatIds } from '../secrets';
 import { logger } from 'firebase-functions';
 
 const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
-// The lease must outlive one invocation (60s default timeout) so a concurrent
-// retry cannot double-send, but expire soon after a killed invocation so the
-// scheduler's retries can reclaim the day instead of exhausting inside a
-// 5-minute lease and losing the report for that date.
+// The lease must outlive one invocation (120s configured timeout) so a
+// concurrent retry cannot double-send, but expire soon after a killed
+// invocation so the scheduler's retries can reclaim the day instead of
+// exhausting inside a longer lease and losing the report for that date.
+// TTL and timeout are equal by design here: a killed invocation's lease is
+// immediately reclaimable by the next scheduled retry.
 const DAILY_REPORT_CLAIM_TTL_MS = 2 * 60 * 1000;
 const DAILY_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SENT_CACHE_MAX_ENTRIES = 30;
@@ -217,6 +219,7 @@ export const dailySalesReport = onSchedule({
   schedule: '5 0 * * *', // 12:05 AM PHT, aggregating the previous complete day
   timeZone: 'Asia/Manila',
   memory: '256MiB',
+  timeoutSeconds: 120,
   secrets: [telegramToken, telegramChatIds],
   // A transient Telegram failure marks the guard `failed` (aggregation runs
   // before the claim and writes nothing on failure); the next attempt

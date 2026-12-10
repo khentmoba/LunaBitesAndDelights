@@ -391,6 +391,69 @@ test('getPaymentExceptions falls back to a bounded scan when the composite index
   }
 });
 
+test('getPaymentExceptions fallback pages past 400 newer RESOLVED docs to find an older OPEN one', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const baseMs = Date.parse('2026-12-01T00:00:00.000Z');
+  const mkDoc = (id, status, i) => ({
+    id,
+    data: () => ({
+      sessionId: `cs_${id}`,
+      paymentId: `pay_${id}`,
+      orderDocId: '',
+      referenceNumber: '',
+      paidCentavos: null,
+      expectedCentavos: null,
+      reason: 'amount_mismatch',
+      source: 'webhook',
+      status,
+      lastSeenAt: new Date(baseMs + i * 1000).toISOString(),
+    }),
+  });
+  const oldOpen = mkDoc('old-open', 'OPEN', 0);
+  const many = [];
+  for (let i = 1; i <= 500; i++) many.push(mkDoc(`r${i}`, 'RESOLVED', i));
+  const allDocs = [oldOpen, ...many];
+  const sortedDesc = [...allDocs].sort((a, b) => (a.data().lastSeenAt < b.data().lastSeenAt ? 1 : -1));
+  const indexError = () => {
+    const err = new Error('9 FAILED_PRECONDITION: The query requires an index.');
+    err.code = 9;
+    return err;
+  };
+  const col = {
+    where() {
+      return {
+        orderBy() {
+          return { limit() { return { async get() { throw indexError(); } }; } };
+        },
+      };
+    },
+    orderBy() {
+      const q = {
+        _cursor: null,
+        startAfter(doc) { q._cursor = doc; return q; },
+        limit(n) {
+          q._n = n;
+          return {
+            async get() {
+              const start = q._cursor ? sortedDesc.indexOf(q._cursor) + 1 : 0;
+              return { docs: sortedDesc.slice(start, start + n) };
+            },
+          };
+        },
+      };
+      return q;
+    },
+  };
+  firestoreMod.getFirestore = () => ({ collection: () => col });
+  try {
+    const res = await getPaymentExceptions.run({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data: { limit: 10 } });
+    assert.deepStrictEqual(res.exceptions.map((e) => e.id), ['old-open'], 'paged fallback must reach the OPEN doc past newer RESOLVED ones');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('normalizePaymentExceptionDoc caps fields and nulls non-numeric amounts', () => {
   const dto = normalizePaymentExceptionDoc('x1', {
     sessionId: 'cs_1',
@@ -1942,15 +2005,21 @@ test('releaseCheckoutCreationLease only clears the lease its own caller claimed'
   assert.strictEqual(docState.checkoutCreatingAt, null);
 });
 
-test('verifyCheckoutPayment rejects a PAID order when the session does not belong to it', async () => {
+test('verifyCheckoutPayment reports a PAID order without re-checking a rotated session', async () => {
   const firestoreMod = require('firebase-admin/firestore');
   const { verifyCheckoutPayment } = require('../lib/payments/verify_payment');
   const origGetFirestore = firestoreMod.getFirestore;
+  // The paid session rotated out of the bounded list (not primary/initial):
+  // the webhook settled it, so the held order must still report PAID instead
+  // of throwing permission-denied off the pre-fetch list gate.
   const orderData = {
     orderId: 'LU-TEST-1',
     paymentStatus: 'PAID',
-    checkoutSessionId: 'cs_real',
-    checkoutSessionIds: ['cs_real'],
+    checkoutSessionId: 'cs_new',
+    initialCheckoutSessionId: 'cs_first',
+    checkoutSessionIds: ['cs_a', 'cs_b'],
+    verifiedTotal: 100,
+    totalAmount: 100,
   };
   const fakeDb = {
     collection(name) {
@@ -1967,17 +2036,8 @@ test('verifyCheckoutPayment rejects a PAID order when the session does not belon
   firestoreMod.getFirestore = () => fakeDb;
   const staffAuth = { uid: 'staff_anna', token: { role: 'staff' } };
   try {
-    await assert.rejects(
-      verifyCheckoutPayment.run({
-        data: { orderDocId: 'ordpaid1', checkoutSessionId: 'cs_bogus' },
-        auth: staffAuth,
-        rawRequest: { headers: {} },
-      }),
-      /Checkout session does not match order/,
-      'a bogus session id must not confirm PAID just because the order is paid',
-    );
     const ok = await verifyCheckoutPayment.run({
-      data: { orderDocId: 'ordpaid1', checkoutSessionId: 'cs_real' },
+      data: { orderDocId: 'ordpaid1', checkoutSessionId: 'cs_rotated' },
       auth: staffAuth,
       rawRequest: { headers: {} },
     });
@@ -2057,4 +2117,59 @@ test('settleVerifiedPaidSession returns typed outcomes and records exceptions on
   assert.strictEqual(refused.status, 'refused');
   assert.strictEqual(refused.reason, 'session_mismatch');
   assert.strictEqual(exceptions.length, 2);
+});
+
+test('markOrderPaidOnce settles a session rotated out of the retention list only when bindings are verified', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const mkTx = (data) => ({
+    get: async () => ({ exists: true, data: () => ({ ...data }) }),
+    set() {},
+    update() {},
+  });
+  // Paid session cs_old is neither bound, initial, nor in the retained list.
+  const orderData = {
+    paymentStatus: 'AWAITING_PAYMENT',
+    checkoutSessionId: 'cs_new',
+    initialCheckoutSessionId: 'cs_first',
+    checkoutSessionIds: ['cs_a', 'cs_b'],
+    verifiedTotal: 150,
+    totalAmount: 150,
+  };
+  try {
+    firestoreMod.getFirestore = () => ({
+      runTransaction: (fn) => fn(mkTx(orderData)),
+      collection: () => ({ doc: () => ({}) }),
+    });
+    const refused = await markOrderPaidOnce({ id: 'ord_rot' }, 'pay_1', '', 'cs_old', 15000);
+    assert.deepStrictEqual(refused, { transitioned: false, alreadyPaid: false }, 'unverified caller still refuses a rotated session');
+    const applied = await markOrderPaidOnce(
+      { id: 'ord_rot' }, 'pay_1', '', 'cs_old', 15000,
+      { bindingsVerified: true },
+    );
+    assert.deepStrictEqual(applied, { transitioned: true, alreadyPaid: false }, 'API-verified binding settles despite rotation');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('settleVerifiedPaidSession forwards bindingsVerified to markOrderPaidOnce', async () => {
+  const payments = [{ id: 'pay_1', attributes: { status: 'paid', amount: 15000, currency: 'PHP' } }];
+  let seenOpts;
+  const outcome = await settleVerifiedPaidSession(
+    {
+      orderRef: { id: 'ord_settle_2' }, orderDocId: 'ord_settle_2', sessionId: 'cs_old',
+      payments, referenceNumber: 'LU-2', source: 'webhook', bindingsVerified: true,
+    },
+    {
+      db: {},
+      markPaid: async (_ref, _pid, _refNo, _sid, _amt, opts) => {
+        seenOpts = opts;
+        return { transitioned: true, alreadyPaid: false };
+      },
+      recordException: async () => {},
+    },
+  );
+  assert.strictEqual(outcome.status, 'applied');
+  assert.strictEqual(seenOpts?.bindingsVerified, true);
 });

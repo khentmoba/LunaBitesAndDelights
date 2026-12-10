@@ -57,12 +57,15 @@ export const verifyCheckoutPayment = onCall(
       orderId: d.orderId,
       idempotencyKey: d.idempotencyKey,
     });
-    if (!hasMatchingCheckoutSession(orderData, sessionId)) {
-      throw new HttpsError('permission-denied', 'Checkout session does not match order');
-    }
     if (orderData.paymentStatus === 'PAID') {
+      // A paid order reports PAID without the session ever being re-checked:
+      // the webhook may have settled a session that has since rotated out of
+      // the bounded retention list.
       return { paid: true, paymentStatus: 'PAID' };
     }
+    // No pre-fetch list gate: a session rotated out of the bounded list (and
+    // not primary/initial) stays settleable here because the metadata check
+    // after the API fetch below proves the binding authoritatively.
 
     const auth = paymongoAuthHeader(true);
 
@@ -93,6 +96,7 @@ export const verifyCheckoutPayment = onCall(
         referenceNumber: String(orderData.orderId || ''),
         source: 'verify_callable',
         expectedTotalPhp: expectedPaidAmountPhp(orderData),
+        bindingsVerified: true,
       });
       if (outcome.status === 'amount_mismatch') {
         throw new HttpsError('failed-precondition', 'Paid amount does not match order total');

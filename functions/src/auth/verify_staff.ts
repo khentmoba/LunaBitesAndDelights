@@ -534,43 +534,63 @@ async function verifyPasswordLogin(
     return { success: false, message: GENERIC_FAIL };
   };
 
-  const staffRef = db.collection('staff_accounts').doc(username);
-  const doc = await staffRef.get();
-  if (!doc.exists) {
-    // Run scrypt even for unknown usernames to prevent timing-based username enumeration.
-    await verifyPasswordAsync(password, DUMMY_SCRYPT_HASH);
-    logger.info('Staff login failed: unknown user');
-    return fail();
-  }
+  // From here the failure slot is reserved. Any unexpected throw before a
+  // verdict (transient Firestore error, token-mint failure) must refund it
+  // uncapped: an infrastructure flake is not a bad password and must not lock
+  // the account out for the window (mirrors verifyPinLogin). The flag keeps
+  // the refund single-shot against the capped success refund below.
+  let slotRefunded = false;
+  const refundSlot = async (uncapped: boolean): Promise<void> => {
+    if (slotRefunded) return;
+    slotRefunded = true;
+    if (uncapped) {
+      await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {});
+    } else {
+      await releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {});
+    }
+  };
+  try {
+    const staffRef = db.collection('staff_accounts').doc(username);
+    const doc = await staffRef.get();
+    if (!doc.exists) {
+      // Run scrypt even for unknown usernames to prevent timing-based username enumeration.
+      await verifyPasswordAsync(password, DUMMY_SCRYPT_HASH);
+      logger.info('Staff login failed: unknown user');
+      return fail();
+    }
 
-  const data = doc.data()!;
-  if (!data.passwordHash) {
-    logger.error('Staff account missing passwordHash');
-    // The account cannot authenticate, so refund only this attempt's slot
-    // rather than erasing failures recorded for earlier guesses.
-    await releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {});
-    throw new HttpsError('internal', 'Server misconfigured');
-  }
+    const data = doc.data()!;
+    if (!data.passwordHash) {
+      logger.error('Staff account missing passwordHash');
+      // The account cannot authenticate, so refund only this attempt's slot
+      // rather than erasing failures recorded for earlier guesses.
+      await refundSlot(false);
+      throw new HttpsError('internal', 'Server misconfigured');
+    }
 
-  const result = await verifyPasswordAsync(password, data.passwordHash);
-  if (result === 'bad') {
-    logger.info('Staff login failed: bad password');
-    return fail();
-  }
+    const result = await verifyPasswordAsync(password, data.passwordHash);
+    if (result === 'bad') {
+      logger.info('Staff login failed: bad password');
+      return fail();
+    }
 
-  if (result === 'ok-legacy') {
-    await staffRef.update({ passwordHash: await hashPasswordAsync(password) });
-    logger.info('Upgraded legacy staff password hash to scrypt');
-  }
+    if (result === 'ok-legacy') {
+      await staffRef.update({ passwordHash: await hashPasswordAsync(password) });
+      logger.info('Upgraded legacy staff password hash to scrypt');
+    }
 
-  const [, , , { role, customToken }] = await Promise.all([
-    clearLoginAttempts(rateKey),
-    releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {}),
-    staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
-    createStaffToken(username, data.role),
-  ]);
-  logger.info('Staff login successful');
-  return { success: true, username: data.username || username, role, customToken };
+    const [, , , { role, customToken }] = await Promise.all([
+      clearLoginAttempts(rateKey),
+      refundSlot(false),
+      staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
+      createStaffToken(username, data.role),
+    ]);
+    logger.info('Staff login successful');
+    return { success: true, username: data.username || username, role, customToken };
+  } catch (err) {
+    await refundSlot(true);
+    throw err;
+  }
 }
 
 export const verifyStaff = onCall(
@@ -627,11 +647,23 @@ export const updateStaffPin = onCall(
     throw new HttpsError('permission-denied', 'Invalid current password');
   }
 
-  const allStaffDocs = await fetchAllStaffAccountDocs(db, ['pinHash']);
+  // Narrow the conflict check by fingerprint like the login scan: a
+  // fingerprinted account whose stored fingerprint differs from the new
+  // PIN's provably cannot hold it, so only fingerprint-matching (or
+  // never-fingerprinted) accounts pay a scrypt verify.
+  const pepperForFp = staffPinPepperFromEnv();
+  const newPinFpForScan = pinIndexDocId(newPin, pepperForFp);
+  const legacyPinFpForScan = pepperForFp ? pinIndexDocId(newPin) : newPinFpForScan;
+  const allStaffDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'pinFingerprint']);
+  const conflictCandidates = allStaffDocs
+    .filter((other) => other.id !== username)
+    .filter((other) => {
+      const fp = typeof other.data().pinFingerprint === 'string' ? other.data().pinFingerprint : '';
+      return fp.length === 0 || fp === newPinFpForScan || fp === legacyPinFpForScan;
+    });
   const conflict = await findMatchingPinAccount(
     newPin,
-    allStaffDocs
-      .filter((other) => other.id !== username)
+    conflictCandidates
       .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id })),
   );
   if (conflict) {

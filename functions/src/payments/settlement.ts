@@ -23,6 +23,10 @@ export interface SettleVerifiedPaidSessionInput {
   source: PaymentSettlementSource;
   /** When supplied, enforces an exact centavos match before entering the transaction. */
   expectedTotalPhp?: number;
+  /** Webhook and verify callers API-fetch the session and resolve the order
+   * from its server-set metadata, so a session rotated out of the bounded
+   * retention list still settles (the amount check stays the money guard). */
+  bindingsVerified?: boolean;
 }
 
 export type PaymentSettlementOutcome =
@@ -42,7 +46,7 @@ export async function settleVerifiedPaidSession(
   input: SettleVerifiedPaidSessionInput,
   deps: PaymentSettlementDeps = {},
 ): Promise<PaymentSettlementOutcome> {
-  const { orderRef, orderDocId, sessionId, payments, referenceNumber, source, expectedTotalPhp } = input;
+  const { orderRef, orderDocId, sessionId, payments, referenceNumber, source, expectedTotalPhp, bindingsVerified } = input;
   const markPaid = deps.markPaid ?? markOrderPaidOnce;
   const recordException = deps.recordException ?? recordPaymentException;
   const resolveDb = () => deps.db ?? getFirestore();
@@ -92,7 +96,7 @@ export async function settleVerifiedPaidSession(
     referenceNumber,
     sessionId,
     paidCentavos,
-    { onRefusal: (info) => { refusal = info; } },
+    { onRefusal: (info) => { refusal = info; }, bindingsVerified },
   );
 
   if (paidResult.transitioned) {

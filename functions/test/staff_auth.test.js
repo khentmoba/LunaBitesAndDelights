@@ -397,6 +397,82 @@ describe('staff auth: scrypt PIN and password verification', () => {
     }
   });
 
+  test('verifyStaff password login refunds the reserved slot when the staff read throws', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    store.set('staff_accounts/admin', { username: 'admin', role: 'admin', passwordHash: await hashPasswordAsync('correct-password') });
+    let failStaffRead = true;
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      return {
+        id,
+        async get() {
+          if (failStaffRead && key === 'staff_accounts/admin') throw Object.assign(new Error('unavailable'), { code: 14 });
+          const data = store.get(key);
+          return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+    };
+    const fakeDb = {
+      collection(name) {
+        return {
+          doc: (id) => docRef(name, id),
+          limit: () => ({
+            async get() {
+              const hasStaff = [...store.keys()].some((k) => k.startsWith(`${name}/`));
+              return { empty: !hasStaff };
+            },
+          }),
+        };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-custom-token' });
+    try {
+      await assert.rejects(
+        verifyStaff.run({
+          data: { username: 'admin', password: 'correct-password' },
+          rawRequest: { headers: { 'x-forwarded-for': '198.51.100.42' } },
+        }),
+        /unavailable/,
+      );
+      const pwBudget = [...store.entries()].filter(([, v]) => v && typeof v.count === 'number' && typeof v.windowStart === 'number');
+      // The throw consumed exactly one reserved slot; the uncapped refund must
+      // bring it back below 1 (deleted at count<=1, or decremented). The IP
+      // window counter may legitimately hold count 1.
+      assert.ok(pwBudget.every(([, v]) => v.count < 1) || pwBudget.length <= 1, 'infrastructure throw must not burn the per-account failure slot');
+      failStaffRead = false;
+      const ok = await verifyStaff.run({
+        data: { username: 'admin', password: 'correct-password' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.43' } },
+      });
+      assert.equal(ok.success, true);
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
   test('nextLoginFailureState resets expired lockouts instead of re-locking on a single miss', () => {
     const { nextLoginFailureState } = require('../lib/util/security');
     const now = 1_700_000_000_000;
@@ -680,6 +756,103 @@ describe('staff auth: scrypt PIN and password verification', () => {
       const res = await asPinLogin('1234');
       assert.equal(res.success, true);
       assert.equal(res.username, 'admin');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
+  test('verifyStaff scan-path PIN login re-verifies against a fresh read after a PIN change', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff, invalidateStaffScanCache } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    const oldPinHash = await hashPasswordAsync('1234');
+    const newPinHash = await hashPasswordAsync('5678');
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: oldPinHash,
+    });
+    // Warm the scan cache with the old PIN hash, then change the PIN
+    // underneath it (simulating another instance).
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const queryFor = (name) => {
+      const q = {
+        select: () => q,
+        orderBy: () => q,
+        limit: () => q,
+        startAfter: () => q,
+        where: () => q,
+        async get() {
+          const docs = [...store.entries()]
+            .filter(([k]) => k.startsWith(`${name}/`))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => {
+              const id = k.slice(name.length + 1);
+              const ref = docRef(name, id);
+              return { id, ref, exists: true, data: () => ({ ...v }) };
+            });
+          return { docs, empty: docs.length === 0, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return {
+          doc: (id) => docRef(name, id),
+          ...queryFor(name),
+          limit: () => queryFor(name),
+        };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: async (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    const asPinLogin = (pin) => verifyStaff.run({ rawRequest: { headers: {} }, data: { pin } });
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    try {
+      invalidateStaffScanCache(fakeDb);
+      // Warm the cache with the old hash via a successful (wrong-PIN) miss path:
+      // a wrong PIN populates the cached scan. Then flip the hash.
+      const warm = await asPinLogin('9999');
+      assert.equal(warm.success, false);
+      store.set('staff_accounts/admin', { ...store.get('staff_accounts/admin'), pinHash: newPinHash });
+      // Old PIN must now fail even though the warm cache still holds its hash.
+      const stale = await asPinLogin('1234');
+      assert.equal(stale.success, false, 'stale-scan old PIN must not authenticate after a fresh re-verify');
+      invalidateStaffScanCache(fakeDb);
+      const fresh = await asPinLogin('5678');
+      assert.equal(fresh.success, true);
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
       authMod.getAuth = origGetAuth;

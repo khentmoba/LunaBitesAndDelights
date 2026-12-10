@@ -86,7 +86,7 @@ body { overflow: hidden; }
 import { cart } from '../../kiosk/cart';
 import { $ } from '../../kiosk/dom';
 import { callFn } from '../../kiosk/firebase';
-import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type PendingPayment } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type CheckoutDraft, type PendingPayment } from '../../kiosk/handoff';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { verifyPaymentErrorMessage } from '../../kiosk/order';
@@ -169,7 +169,7 @@ async function start(p: PendingPayment) {
     // re-check (10s) then the PayMongo POST (10s) sequentially; 30s could
     // abort the client while the server still creates/reuses the session
     // (retry recovers via reuse, but the first attempt would spuriously fail).
-    const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean }>('createCheckoutSession', {
+    const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
       amount: p.amount,
@@ -185,6 +185,15 @@ async function start(p: PendingPayment) {
       location.replace('/kiosk/receipt/');
       return;
     }
+    if (data.paidAmountMismatch === true) {
+      // Money surfaced but could not attach (recorded for staff review).
+      // Keep the pending/idempotency state: a resubmit must dedupe instead
+      // of minting a second order after payment.
+      sessionId = typeof data.checkoutSessionId === 'string' ? data.checkoutSessionId : null;
+      show('error');
+      $('[data-error-text]').textContent = 'Your payment was received but needs staff review. Please keep this screen or contact the kiosk.';
+      return;
+    }
     const parsed = parseCheckoutSessionResponse(data);
     checkoutUrl = parsed.checkoutUrl;
     sessionId = parsed.sessionId;
@@ -196,9 +205,27 @@ async function start(p: PendingPayment) {
     // A price moved between placement and checkout: the server refused the
     // session. Send the shopper back to checkout to review the refreshed
     // total instead of retrying the same stale snapshot forever.
-    const code = (e as { code?: unknown })?.code;
-    if (typeof code === 'string' && code.includes('failed-precondition')) {
+    const message = e instanceof Error ? e.message : '';
+    // Server-authored stale-order refusals only: the failed-precondition
+    // price/expiry messages plus the invalid-argument pricing messages
+    // (Unknown item / Price mismatch) that a stale persisted order hits
+    // instead. Already-paid surfaces differently (alreadyPaid /
+    // paidAmountMismatch succeed), so this never clears a paid order.
+    const isStaleOrder = /Menu prices changed|Persisted order total mismatch|payment session has expired|Unknown item|Price mismatch/.test(message);
+    if (isStaleOrder) {
+      // The placed order is stale (prices moved or it expired). Keeping its
+      // idempotency key would dedupe the resubmit back to the same stored
+      // order and re-throw this refusal forever, so drop the pending state
+      // like checkout's GCash→Cash conversion does: the next submit mints a
+      // fresh order at current prices and the abandoned one expires.
       save(PENDING, null);
+      const draft = normalizeDraft(load(DRAFT));
+      if (draft) {
+        const rest: CheckoutDraft = { ...draft, pendingDocId: null, pendingNumber: null };
+        delete rest.pendingCart;
+        delete rest.idempotencyKey;
+        save(DRAFT, rest);
+      }
       location.replace('/kiosk/checkout/');
       return;
     }

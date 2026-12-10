@@ -653,13 +653,15 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       const slim = await fetchPublicMenuConfig(fetch, { throwOnError: true, bypassCache: true });
       if (disposed || seq !== fetchSeq) return finishStaleLoad();
       overrides = slim.items;
-      customItems = slim.customItems;
-      if (Object.values(slim.customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
+      // Preserve locally cached photo bytes (peekCache seed / prior loads):
+      // the full doc is only needed for photos this device still lacks.
+      customItems = mergeSlimCustomMenuItems(customItems, slim.customItems);
+      if (Object.values(customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
         try {
           const full = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
           if (disposed || seq !== fetchSeq) return finishStaleLoad();
           const withPhotos: CustomMenuItemsMap = {};
-          for (const [id, slimItem] of Object.entries(slim.customItems)) {
+          for (const [id, slimItem] of Object.entries(customItems)) {
             const photo = full.customItems[id]?.imageDataUrl;
             withPhotos[id] = photo ? { ...slimItem, imageDataUrl: photo } : slimItem;
           }

@@ -963,6 +963,102 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     assert.deepEqual(summary, { checked: 0, retried: 0, sent: 0, failed: 0 });
   });
 
+  test('reconcileMissedOrderNotifications pages past the newest 200 sent orders to retry an older missed alert', async () => {
+    const { reconcileMissedOrderNotifications } = require('../lib/orders/send_notification');
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = '123456:TESTTOKEN';
+    process.env.TELEGRAM_CHAT_ID = 'chatA';
+    const nowMs = 1_750_000_000_000;
+    const mkSent = (i) => ({
+      id: `ord_sent_${i}`,
+      data: () => ({
+        orderId: `LU-SENT-${i}`,
+        customerName: 'Ana',
+        type: 'Pickup',
+        paymentMethod: 'Cash',
+        paymentStatus: 'NOT PAID',
+        status: 'Pending',
+        totalAmount: 99,
+        items: [{ name: 'Shawarma Wrap', price: 99, quantity: 1 }],
+        timestamp: { toMillis: () => nowMs - 60_000 - i * 1000, toDate: () => new Date(nowMs - 60_000 - i * 1000) },
+        telegramSent: true,
+      }),
+    });
+    const missed = {
+      id: 'ord_missed_old',
+      data: () => ({
+        orderId: 'LU-MISSED-OLD',
+        customerName: 'Ana',
+        type: 'Pickup',
+        paymentMethod: 'Cash',
+        paymentStatus: 'NOT PAID',
+        status: 'Pending',
+        totalAmount: 99,
+        items: [{ name: 'Shawarma Wrap', price: 99, quantity: 1 }],
+        timestamp: { toMillis: () => nowMs - 300_000, toDate: () => new Date(nowMs - 300_000) },
+      }),
+    };
+    const sentDocs = Array.from({ length: 250 }, (_, i) => mkSent(i));
+    const allDocsDesc = [...sentDocs, missed];
+    const notifDocs = new Map();
+    const fakeDb = {
+      collection(name) {
+        const q = {
+          _cursor: null,
+          _limit: 200,
+          doc(id) {
+            return {
+              id,
+              collection: name,
+              async set(data) { notifDocs.set(id, { ...(notifDocs.get(id) || {}), ...data }); },
+            };
+          },
+          where() { return q; },
+          orderBy() { return q; },
+          startAfter(doc) { q._cursor = doc; return q; },
+          limit(n) { q._limit = n; return q; },
+          async get() {
+            const start = q._cursor ? allDocsDesc.indexOf(q._cursor) + 1 : 0;
+            return { docs: allDocsDesc.slice(start, start + q._limit) };
+          },
+        };
+        return q;
+      },
+      async getAll(...refs) {
+        return refs.map((r) => {
+          const d = notifDocs.get(r.id);
+          const isMissed = r.id === 'ord_missed_old';
+          return { exists: !!d, data: () => d ?? (isMissed ? undefined : { telegramSent: true, telegramStatus: 'sent' }) };
+        });
+      },
+      async runTransaction(fn) {
+        return fn({
+          async get(ref) {
+            const d = notifDocs.get(ref.id);
+            return { exists: !!d, data: () => d };
+          },
+          set(ref, data) { notifDocs.set(ref.id, { ...(notifDocs.get(ref.id) || {}), ...data }); },
+          update(ref, data) { notifDocs.set(ref.id, { ...(notifDocs.get(ref.id) || {}), ...data }); },
+        });
+      },
+    };
+    const { setBot } = require('../lib/telegram_api');
+    setBot({
+      async sendMessage() { return { message_id: 1 }; },
+      async sendPhoto() { return { message_id: 2 }; },
+    });
+    try {
+      const summary = await reconcileMissedOrderNotifications(fakeDb, { nowMs, paidDocs: [], limit: 5 });
+      assert.equal(summary.sent, 1, 'older missed alert retried despite newer sent orders');
+      assert.equal(notifDocs.get('ord_missed_old')?.telegramSent, true);
+    } finally {
+      setBot(null);
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
+
   test('runOrderNotificationReconciliation runs order and payment passes sequentially with shared paidDocs', async () => {
     const { runOrderNotificationReconciliation } = require('../lib/orders/send_notification');
     const sharedDocs = [{ id: 'ord_1' }];
@@ -983,23 +1079,28 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     };
 
     const trace = [];
+    let ordersPaidDocs;
+    let paymentsPaidDocs;
     const result = await runOrderNotificationReconciliation(fakeDb, {
       nowMs: 1_700_000_000_000,
       async runOrders(_db, opts) {
         trace.push('orders:start');
-        assert.strictEqual(opts.paidDocs, sharedDocs);
+        ordersPaidDocs = opts.paidDocs;
+        assert.deepEqual(opts.paidDocs, sharedDocs);
         await new Promise((r) => setTimeout(r, 15));
         trace.push('orders:end');
         return { checked: 1, retried: 1, sent: 1, failed: 0 };
       },
       async runPayments(_db, opts) {
         trace.push('payments:start');
-        assert.strictEqual(opts.paidDocs, sharedDocs);
+        paymentsPaidDocs = opts.paidDocs;
+        assert.deepEqual(opts.paidDocs, sharedDocs);
         trace.push('payments:end');
         return { checked: 1, retried: 1, sent: 1, failed: 0 };
       },
     });
 
+    assert.strictEqual(paymentsPaidDocs, ordersPaidDocs, 'both passes receive the same paidDocs array');
     assert.equal(queryCount, 1, 'paid orders query should run once and be shared');
     assert.deepEqual(trace, ['orders:start', 'orders:end', 'payments:start', 'payments:end']);
     assert.equal(result.orders.sent, 1);
@@ -1021,6 +1122,7 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     };
 
     let paymentsRan = false;
+    let ordersPaidDocs;
     const result = await runOrderNotificationReconciliation(fakeDb, {
       nowMs: 1_700_000_000_000,
       async runOrders() {
@@ -1028,10 +1130,12 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
       },
       async runPayments(_db, opts) {
         paymentsRan = true;
-        assert.strictEqual(opts.paidDocs, sharedDocs);
+        ordersPaidDocs = opts.paidDocs;
+        assert.deepEqual(opts.paidDocs, sharedDocs);
         return { checked: 1, retried: 1, sent: 1, failed: 0 };
       },
     });
+    assert.ok(Array.isArray(ordersPaidDocs), 'payments pass still receives the shared paidDocs');
 
     assert.equal(paymentsRan, true);
     assert.deepEqual(result.orders, { checked: 0, retried: 0, sent: 0, failed: 0 });

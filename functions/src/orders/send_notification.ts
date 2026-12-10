@@ -568,7 +568,53 @@ export async function notifyOrderOnce(
 // above the busiest 2-hour window so unresolved orders are not starved by newer
 // ones being returned first.
 const RECONCILE_BATCH_LIMIT = 200;
+// Cursor-page cap for the lookback scan: on a >200-order/6h day the newest-200
+// cut would starve older missed alerts, so paging reads cheap docs until this
+// scanned-doc bound (the send budget below still bounds Telegram work).
+export const RECONCILE_SCAN_MAX_DOCS = 1000;
 const RECONCILE_CONCURRENCY = 5;
+
+type OrderScanQuery = {
+  where(field: string, op: string, value: unknown): OrderScanQuery;
+  orderBy(field: string, direction?: string): OrderScanQuery;
+  startAfter(doc: FirebaseFirestore.QueryDocumentSnapshot): OrderScanQuery;
+  limit(n: number): OrderScanQuery;
+  get(): Promise<{ docs: FirebaseFirestore.QueryDocumentSnapshot[] }>;
+};
+
+/**
+ * Pages a timestamp/paidAt desc query with a cursor until `collect` matched
+ * docs are found or the scanned-doc cap is hit. Supplied `paidDocs` callers
+ * skip this entirely; fakes without `startAfter` still page via `limit`.
+ */
+async function scanRecentOrdersPaged(
+  base: OrderScanQuery,
+  limit: number,
+  maxScanned: number,
+  collect: (doc: FirebaseFirestore.QueryDocumentSnapshot) => boolean,
+): Promise<FirebaseFirestore.QueryDocumentSnapshot[]> {
+  const matched: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+  let scanned = 0;
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  while (matched.length < limit && scanned < maxScanned) {
+    const pageSize: number = Math.min(limit, maxScanned - scanned);
+    const query: OrderScanQuery = cursor && typeof base.startAfter === 'function'
+      ? base.startAfter(cursor).limit(pageSize)
+      : base.limit(pageSize);
+    const snap: { docs: FirebaseFirestore.QueryDocumentSnapshot[] } = await query.get();
+    if (snap.docs.length === 0) break;
+    scanned += snap.docs.length;
+    for (const doc of snap.docs) {
+      if (collect(doc)) {
+        matched.push(doc);
+        if (matched.length >= limit) break;
+      }
+    }
+    if (snap.docs.length < pageSize || matched.length >= limit) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return matched;
+}
 // Wall-clock budget for one sweep (scheduled timeout is 540s). Each failed
 // send can take ~31.5s (text) to ~86s (split delivery), so an unbounded
 // 200-candidate sweep at concurrency 5 could run ~1260s: the platform kill
@@ -726,28 +772,7 @@ export async function reconcileMissedOrderNotifications(
   const concurrency = Math.max(1, opts.concurrency ?? RECONCILE_CONCURRENCY);
 
   const cutoffMs = nowMs - lookbackMs;
-  const [recentSnap, paidDocs] = await Promise.all([
-    db.collection('orders')
-      .where('timestamp', '>=', Timestamp.fromMillis(cutoffMs))
-      .orderBy('timestamp', 'desc')
-      .limit(limit)
-      .get(),
-    opts.paidDocs
-      ? Promise.resolve(opts.paidDocs)
-      : db.collection('orders')
-          .where('paidAt', '>=', new Date(cutoffMs).toISOString())
-          .orderBy('paidAt', 'desc')
-          .limit(limit)
-          .get()
-          .then((snap) => snap.docs),
-  ]);
-
-  const seenDocs = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
-  for (const doc of recentSnap.docs) seenDocs.set(doc.id, doc);
-  for (const doc of paidDocs) seenDocs.set(doc.id, doc);
-  const docs = Array.from(seenDocs.values());
-
-  const candidates = docs.filter((doc) => {
+  const isOrderCandidate = (doc: FirebaseFirestore.QueryDocumentSnapshot): boolean => {
     const data = doc.data();
     if (!isOrderVisibleInKds(data)) return false;
     if (data.telegramSent === true) return false;
@@ -760,7 +785,35 @@ export async function reconcileMissedOrderNotifications(
     if (readyMs > 0 && nowMs - readyMs < minAgeMs) return false;
     if (isSettledCached(ORDER_NOTIFICATION_KIND, db, doc.id, nowMs)) return false;
     return true;
-  });
+  };
+
+  const suppliedPaid = opts.paidDocs;
+  const [recentDocs, paidDocs] = await Promise.all([
+    scanRecentOrdersPaged(
+      db.collection('orders')
+        .where('timestamp', '>=', Timestamp.fromMillis(cutoffMs))
+        .orderBy('timestamp', 'desc') as OrderScanQuery,
+      limit,
+      RECONCILE_SCAN_MAX_DOCS,
+      isOrderCandidate,
+    ),
+    suppliedPaid
+      ? Promise.resolve(suppliedPaid.filter(isOrderCandidate))
+      : scanRecentOrdersPaged(
+          db.collection('orders')
+            .where('paidAt', '>=', new Date(cutoffMs).toISOString())
+            .orderBy('paidAt', 'desc') as OrderScanQuery,
+          limit,
+          RECONCILE_SCAN_MAX_DOCS,
+          isOrderCandidate,
+        ),
+  ]);
+
+  const seenDocs = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  for (const doc of recentDocs) seenDocs.set(doc.id, doc);
+  for (const doc of paidDocs) seenDocs.set(doc.id, doc);
+  const docs = Array.from(seenDocs.values());
+  const candidates = docs;
 
   return reconcileNotificationBatch(ORDER_NOTIFICATION_KIND, db, candidates, docs.length, {
     nowMs,
@@ -808,13 +861,7 @@ export async function reconcileMissedPaymentNotifications(
   const concurrency = Math.max(1, opts.concurrency ?? RECONCILE_CONCURRENCY);
   const cutoff = new Date(nowMs - lookbackMs).toISOString();
 
-  const paidDocs = opts.paidDocs ?? (await db.collection('orders')
-    .where('paidAt', '>=', cutoff)
-    .orderBy('paidAt', 'desc')
-    .limit(limit)
-    .get()).docs;
-
-  const docs = paidDocs.filter((doc) => {
+  const isPaymentCandidate = (doc: FirebaseFirestore.QueryDocumentSnapshot): boolean => {
     const data = doc.data();
     if (data.entryType === 'Staff') return false;
     if (String(data.paymentMethod || '').toLowerCase() !== 'gcash' || data.paymentStatus !== 'PAID') {
@@ -824,7 +871,18 @@ export async function reconcileMissedPaymentNotifications(
     if (Number.isFinite(paidAtMs) && nowMs - paidAtMs < minAgeMs) return false;
     if (isSettledCached(PAYMENT_NOTIFICATION_KIND, db, doc.id, nowMs)) return false;
     return true;
-  });
+  };
+
+  const docs = opts.paidDocs
+    ? opts.paidDocs.filter(isPaymentCandidate)
+    : await scanRecentOrdersPaged(
+        db.collection('orders')
+          .where('paidAt', '>=', cutoff)
+          .orderBy('paidAt', 'desc') as OrderScanQuery,
+        limit,
+        RECONCILE_SCAN_MAX_DOCS,
+        isPaymentCandidate,
+      );
 
   return reconcileNotificationBatch(PAYMENT_NOTIFICATION_KIND, db, docs, docs.length, {
     nowMs,
@@ -854,11 +912,14 @@ export async function runOrderNotificationReconciliation(
   const totalBudgetMs = opts.budgetMs ?? RECONCILE_BUDGET_MS;
   const startedAtMs = clock();
   const remainingBudgetMs = () => Math.max(0, totalBudgetMs - (clock() - startedAtMs));
-  const paidSnap = await db.collection('orders')
-    .where('paidAt', '>=', new Date(nowMs - RECONCILE_LOOKBACK_MS).toISOString())
-    .orderBy('paidAt', 'desc')
-    .limit(RECONCILE_BATCH_LIMIT)
-    .get();
+  const paidSnap = { docs: await scanRecentOrdersPaged(
+    db.collection('orders')
+      .where('paidAt', '>=', new Date(nowMs - RECONCILE_LOOKBACK_MS).toISOString())
+      .orderBy('paidAt', 'desc') as OrderScanQuery,
+    RECONCILE_BATCH_LIMIT,
+    RECONCILE_SCAN_MAX_DOCS,
+    () => true,
+  ) };
   // Run sequentially so a paid order missing both alerts does not contend on
   // the same `order_notifications/{orderDocId}` document or double Telegram bursts.
   const runOrders = opts.runOrders ?? reconcileMissedOrderNotifications;

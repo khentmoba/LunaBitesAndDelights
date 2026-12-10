@@ -364,7 +364,12 @@ export async function markOrderPaidOnce(
   _fallbackOrderLabel = '',
   expectedSessionId?: string,
   paidAmountCentavos?: number,
-  opts?: { onRefusal?: (info: { reason: string; expectedCentavos?: number }) => void },
+  opts?: {
+    onRefusal?: (info: { reason: string; expectedCentavos?: number }) => void;
+    /** Callers that already API-fetched the session and resolved the order
+     * from its server-set metadata may skip the bounded-list check. */
+    bindingsVerified?: boolean;
+  },
 ): Promise<{ transitioned: boolean; alreadyPaid: boolean }> {
   const db = getFirestore();
   let refusalInfo: { reason: string; expectedCentavos?: number } | null = null;
@@ -394,7 +399,7 @@ export async function markOrderPaidOnce(
       }
       return { transitioned: false, alreadyPaid: true };
     }
-    if (expectedSessionId && !hasMatchingCheckoutSession(data, expectedSessionId)) {
+    if (expectedSessionId && !opts?.bindingsVerified && !hasMatchingCheckoutSession(data, expectedSessionId)) {
       logger.warn(`Refusing to mark order ${orderRef.id} PAID: checkout session mismatch`);
       refusalInfo = { reason: 'session_mismatch' };
       return { transitioned: false, alreadyPaid: false };
