@@ -109,7 +109,9 @@ async function sweepExpiredOrders(
       // next sweep starts at the first document again.
       if (cursorId) {
         await db.collection(SWEEP_CURSOR_COLLECTION).doc(SWEEP_CURSOR_DOC)
-          .delete().catch(() => {});
+          .delete().catch((e) => {
+            logger.warn('Could not clear stale-unpaid sweep cursor; next sweep resumes mid-backlog', e);
+          });
       }
       break;
     }

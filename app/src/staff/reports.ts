@@ -264,8 +264,8 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
     const d = showDialog(
       `<form method="dialog" class="rrange">
   <h2 class="rrange__title">Select range</h2>
-  <label class="rrange__field"><span>Start date</span><input type="date" name="start" min="2020-01-01" max="${today}" value="${start}" required></label>
-  <label class="rrange__field"><span>End date</span><input type="date" name="end" min="2020-01-01" max="${today}" value="${end}" required></label>
+  <label class="rrange__field"><span>Start date</span><input type="date" name="start" min="2020-01-01" max="${esc(today)}" value="${esc(start)}" required></label>
+  <label class="rrange__field"><span>End date</span><input type="date" name="end" min="2020-01-01" max="${esc(today)}" value="${esc(end)}" required></label>
   <div class="rrange__actions"><button type="button" class="rrange__btn" data-cancel>Cancel</button><button class="rrange__btn" value="ok">Save</button></div>
 </form>`,
       'sdialog rrange__dialog',

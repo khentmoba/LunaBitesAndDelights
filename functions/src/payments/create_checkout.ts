@@ -752,7 +752,9 @@ export const createCheckoutSession = onCall(
       // #17: only what the client needs to redirect.
       return { success: true, checkoutUrl: resolvedCheckoutUrl, checkoutSessionId: resolvedSessionId };
     } catch (error: any) {
-      await releaseCheckoutCreationLease(getFirestore(), orderRef, claimMs).catch(() => {});
+      await releaseCheckoutCreationLease(getFirestore(), orderRef, claimMs).catch((e) => {
+        logger.warn(`Checkout-creation lease release failed for order ${orderId}; a stale lease may block checkout retries until it lapses`, e);
+      });
       if (error instanceof HttpsError) throw error;
       logger.error('Error creating PayMongo checkout:', error);
       throw new HttpsError('internal', 'Failed to create checkout session');

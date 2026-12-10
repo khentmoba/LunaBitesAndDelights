@@ -1894,6 +1894,111 @@ test('paymongoWebhook answers 500 (not 200) when the payment-exception write fai
   }
 });
 
+test('paymongoWebhook asks PayMongo to retry (500) when a verified paid event\'s session lookup returns 404', async () => {
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret, paymongoSecret } = require('../lib/secrets');
+  const origSecret = paymongoWebhookSecret.value;
+  const origPaymongoSecret = paymongoSecret.value;
+  const origFetch = global.fetch;
+  // The signature is verified before this point, so a `payment.paid` event
+  // whose session lookup 404s (PayMongo replication lag right after payment)
+  // is verified money. Acking 200 drops it forever; 500 makes PayMongo
+  // redeliver and settlement is idempotent per markOrderPaidOnce.
+  global.fetch = async () => ({
+    ok: false,
+    status: 404,
+    statusText: 'Not Found',
+    json: async () => ({ errors: [{ code: 'resource_not_found', detail: 'No checkout session found.' }] }),
+  });
+  const secret = 'whsec_test_secret';
+  const t = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({
+    data: {
+      attributes: {
+        type: 'checkout_session.payment.paid',
+        data: { id: 'cs_lagging' },
+      },
+    },
+  });
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+  let statusCode = null;
+  let responseBody = null;
+  const req = {
+    method: 'POST',
+    headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+    rawBody: Buffer.from(body),
+    body: JSON.parse(body),
+    ip: '203.0.113.13',
+  };
+  const res = {
+    status(code) { statusCode = code; return this; },
+    send(msg) { responseBody = msg; return this; },
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    paymongoSecret.value = () => 'sk_test_123';
+    await paymongoWebhook(req, res);
+    assert.strictEqual(statusCode, 500, 'a not-found lookup on a verified paid event must not ack 200');
+    assert.strictEqual(responseBody, 'Retry');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    paymongoSecret.value = origPaymongoSecret;
+    global.fetch = origFetch;
+  }
+});
+
+test('paymongoWebhook asks PayMongo to retry (500) when a payment.failed event\'s session lookup returns 404', async () => {
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret, paymongoSecret } = require('../lib/secrets');
+  const origSecret = paymongoWebhookSecret.value;
+  const origPaymongoSecret = paymongoSecret.value;
+  const origFetch = global.fetch;
+  // Symmetric to the payment.paid twin: a verified payment.failed event
+  // whose session lookup 404s (replication lag) must not ack 200 and leave
+  // the order AWAITING_PAYMENT until the 24h expiry sweep.
+  global.fetch = async () => ({
+    ok: false,
+    status: 404,
+    statusText: 'Not Found',
+    json: async () => ({ errors: [{ code: 'resource_not_found', detail: 'No checkout session found.' }] }),
+  });
+  const secret = 'whsec_test_secret';
+  const t = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({
+    data: {
+      attributes: {
+        type: 'checkout_session.payment.failed',
+        data: { id: 'cs_lagging_failed' },
+      },
+    },
+  });
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+  let statusCode = null;
+  let responseBody = null;
+  const req = {
+    method: 'POST',
+    headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+    rawBody: Buffer.from(body),
+    body: JSON.parse(body),
+    ip: '203.0.113.14',
+  };
+  const res = {
+    status(code) { statusCode = code; return this; },
+    send(msg) { responseBody = msg; return this; },
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    paymongoSecret.value = () => 'sk_test_123';
+    await paymongoWebhook(req, res);
+    assert.strictEqual(statusCode, 500, 'a not-found lookup on a verified payment.failed event must not ack 200');
+    assert.strictEqual(responseBody, 'Retry');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    paymongoSecret.value = origPaymongoSecret;
+    global.fetch = origFetch;
+  }
+});
+
 test('countOpenPaymentExceptions counts OPEN via the indexed aggregate, with a bounded fallback scan', async () => {
   // Indexed path: count() aggregate reports the backlog directly; the
   // missing-status scan finds nothing (D4 population parity).

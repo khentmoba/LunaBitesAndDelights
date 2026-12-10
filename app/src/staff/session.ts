@@ -197,6 +197,12 @@ function bindWithRetry(): void {
     if (listeners.size === 0) return;
     const delay = BIND_RETRY_DELAYS_MS[bindRetryAttempt];
     if (delay === undefined) {
+      // Backoff ladder exhausted. Reset the attempt counter so the NEXT
+      // fresh mount (watchStaff entry with no pending retry) starts the
+      // ladder again from the top instead of reading
+      // BIND_RETRY_DELAYS_MS[attempt] === undefined forever — that stranded
+      // the gate on login until reload once the SDK chunk recovered.
+      bindRetryAttempt = 0;
       const preserved = current ?? cachedStaff();
       if (preserved) emit(preserved);
       else emit(null);

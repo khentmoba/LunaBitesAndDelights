@@ -1,96 +1,50 @@
-# Audit fixes — verified money, cart sync, menu fetch, backlog visibility (2026-12-10)
+# Audit fixes — 2026-12-10
 
-A same-model (Muse Ember 1.1, max thinking) read-only audit of the repo
-found six code-fixable issues. This change fixes all six. The remaining
-production-gated items (composite index deploys, `config/menuPublic` seed,
-alert rules) are documented in `docs/DEPLOYMENT_STATE.md` section 8 and
-need explicit owner instruction plus a coordinated deploy.
+Eight findings from a read-only audit (same-model, max-thinking subagent), fixed and verified end-to-end. No critical pricing/auth bypass found; these are narrow edges.
 
-## Findings fixed
+## F1 (bug, high) — Split-mode Telegram delivery lost itemized text
 
-- **B1 (bug):** a verified GCash payment that could not attach to an order
-  could vanish. The webhook and `settleVerifiedPaidSession` swallowed a
-  failed `paymentExceptions` write and still acked PayMongo with 200, so
-  PayMongo stopped redelivering and no reconciliation record existed.
-  `settlement.ts` now surfaces `exceptionPersistFailed` on the outcome
-  instead of swallowing the failure; the webhook answers 500 in that case
-  (the writer is idempotent by session-derived doc id, so the retry is
-  safe). The unattachable-session branch in `webhook.ts` gets the same
-  treatment directly. The verify callable and checkout reuse keep the
-  log-and-continue behavior, since their clients retry and re-record.
-  Proof: `functions/test/payment_reconciliation.test.js` — new webhook
-  test (500 + `Retry` on a failing write), settlement flag tests on all
-  three exception branches, and the clean-write path still reports `false`.
-- **B2 (bug):** a stored GCash checkout draft with no in-flight payment
-  restored as GCash and reached checkout through the disabled "coming
-  soon" tile. `normalizeDraft` tested the raw `pendingDocId` while the
-  output field was validated, so a numeric or oversized id kept GCash with
-  `pendingDocId: null`. The validated (trimmed) id is now computed once
-  and used for both the guard and the output. GCash survives only with a
-  real pending order or the cancellation flag, preserving the idempotency
-  key for confirmed in-flight payments.
-  Proof: `test/site/kiosk.test.mjs` — numeric, oversize, and
-  whitespace-only pending ids all coerce to Cash.
-- **B3/D2/D7 (bug):** multi-select cart lines that the server rejects as
-  `Invalid variant` wiped the whole cart at checkout. Sync now mirrors
-  `validateAndPriceItems` exactly: unfiltered trimmed parts, no empty
-  segments, distinct labels, at most `maxSelect`, all labels known. A
-  missing `maxSelect` defaults to 1 (the server catalog default) instead
-  of unlimited.
-  Proof: `test/site/menu-overrides.test.mjs` — trailing-comma,
-  leading-comma, empty-segment, duplicate, over-max, and no-`maxSelect`
-  fixtures drop the line; well-formed lines still reprice.
-- **P1 (performance):** the kiosk menu page downloaded the full ~900 KB
-  menu doc (base64 photos) on every load even when no photo bytes were
-  needed. `fetchLiveConfig` now starts the full fetch only when the slim
-  doc shows a custom photo this device lacks, mirroring the staff menu
-  manager. A fresh photo mirror makes the fetch a no-op for paint.
-  Verification: the menu page renders identically at 390px (screenshot
-  below, published to the `evidence` branch); typecheck, build, and site
-  tests pass.
-- **R1 (reliability):** best-effort staff writes swallowed errors
-  silently (`lastLoginAt` stamps, login-attempt clears, rate-limit budget
-  clears, slot refunds). They stay non-fatal but now log, so a Firestore
-  degradation window is visible instead of surfacing as confusing lockouts.
-- **R2/D3/D4/D8/D10/D11 (observability):** the daily sales report now
-  surfaces the OPEN payment-exception backlog. `countOpenPaymentExceptions`
-  counts the same population on both paths (indexed aggregate plus
-  missing-status rows from the writer's read-failure path), propagates the
-  capped flag, and probes one extra doc at the scan cap so an exact-cap
-  scan stays uncapped while a truncated one reads "at least N" or "check
-  incomplete", never a clean queue. Both the aggregator and the quiet-day
-  null-report path carry the line.
-  Proof: `functions/test/payment_reconciliation.test.js` (flagged/capped/
-  exact-cap cases) and `functions/test/hardening_baseline.test.js`
-  (quiet-day "at least" line).
+`sendDeliveryNotification` in `functions/src/orders/send_notification.ts`: when the photo leg succeeded but the text leg failed, photo-only chats were merged into `deliveredChatIds`, so the retry (`photoAlreadySent` branch) skipped them and the itemized text never arrived. Split mode (`message.length > 1024`) now: (a) persists `photoSent` in the partial-photo-error path too, and (b) rethrows text-leg errors untouched so photo-only chats stay undelivered-but-photo-persisted and the retry sends them text only.
 
-## Review loop
+Tests: `LU-SPLIT-2` (photo success + text failure → retry text arrives, photo not resent), `LU-SPLIT-3` (partial photo error persists `photoSent`, photo-only chat out of `deliveredChatIds`).
 
-Three rounds, same model at max thinking, fresh reviewers. Round 1:
-CHANGES (D1 blocker, D2/D3 should, D4–D6 nits) → all fixed, D6 ignored
-after triage. Round 2: CHANGES (D7 blocker on the `maxSelect` default,
-D8 carried-over nit) → fixed, D9 ignored after triage. Round 3
-(diff-only): SHIP, with two nits (D10 coverage, D11 exact-cap shortcut)
-fixed before filing. Final ledger: no open blocker or should.
+## F2 (reliability, high; GCash dormant) — Webhook dropped paid events on 404 lookup
 
-## Validation
+`paymongoWebhook`: a verified `payment.paid` (and `payment.failed`) event whose session lookup returned 400/404 acked 200, permanently dropping verified money under PayMongo replication lag. Both branches now return 500 so PayMongo redelivers; settlement/`markOrderPaymentFailed` are idempotent. Tests mirror the paid twin for both event types (`csrf_lagging_failed` case included).
 
-- `npm run ci -- --verbose` — all 14 executed steps pass (site
-  typecheck/lint/build/tests, functions build/test/lint, Firestore rules
-  and derived-views emulator tests, E2E order/staff/fees/nav 53/53 in
-  real Chrome). Skipped: gitleaks (Linux-only, runs in CI).
-- `npm test` (functions): 323/323.
-- Menu screenshot at 390px verified by eye (see PR evidence image):
-  the page renders identically with the deferred full-doc fetch.
+## F3 (reliability, medium; prod-gated deploy) — Prod-config asserts declared indexes/TTL
 
-## Not done (production-gated)
+`functions/scripts/check-prod-config.js` now loads `firestore.indexes.json` and flags missing/not-READY composite indexes and non-live TTL overrides in `evaluateProdConfigHealth` (fails closed if the declared file is unreadable). Live indexes have the API-appended `__name__` field stripped on both sides so signatures match. The actual `firebase deploy --only firestore:indexes` remains an owner-coordinated prod step (see `docs/DEPLOYMENT_STATE.md` §8); `--strict` now surfaces it.
 
-- Deploy `firestore:indexes` (KDS status/ts, paymentExceptions
-  status/lastSeenAt, unpaid-expiry orderBy, TTL overrides) — `docs/DEPLOYMENT_STATE.md`
-  section 8 (REL-01, PERF, R-03, REL-02). The code already degrades
-  gracefully without them.
-- Seed `config/menuPublic` so fresh deploys skip the 404 + full-doc
-  fallback (P3, ops only, no code change).
-- Cloud Monitoring alert for a sustained OPEN backlog (R2 remainder;
-  the daily report now surfaces the count, so this is a paging gap, not
-  a visibility gap).
+## F4 (perf, medium) — Slim menu 404 re-downloaded the full photo doc
+
+`fetchMenuConfig` negative-caches a missing doc (404) for 60s per endpoint, so an unseeded `config/menuPublic` no longer re-downloads + re-parses the ~900KB full doc on every cold load. `bypassCache` callers still re-probe immediately. Server-side seeding of `menuPublic` remains an owner prod step (§8 P3); the code now degrades gracefully until then.
+
+## F5 (reliability, medium) — Staff bind-retry ladder exhausted permanently
+
+`bindWithRetry` in `app/src/staff/session.ts`: on ladder exhaustion the attempt counter now resets, so a later mount retries the bind instead of reading an undefined delay forever. Test drives the real ladder with fake timers (attempts 1→4 exhausted → remount = 5).
+
+## F6 (bug, low) — Inactivity watcher died on `showModal()`
+
+`watchInactivity` now catches `InvalidStateError` (another modal open) and re-arms a 1s retry; the reset prompt appears once the other dialog closes. Test: blocked modal → no throw, dialog opens after unblock.
+
+## F7 (reliability, low) — Silent `.catch(() => {})` on best-effort refunds/deletes
+
+Warn-logged with context at `place_order.ts` (rate-slot refund), `feedback/notes.ts` (rate-slot refund), `expire_unpaid.ts` (sweep-cursor delete), `create_checkout.ts` (lease release), `daily_report.ts` (guard persist). Semantics unchanged (still best-effort).
+
+## F8 (bug, low) — Unescaped date values in lifetime range dialog
+
+`reports.ts`: `start`/`end`/`today` are now passed through `esc()` per `CODING_STANDARDS.md`.
+
+## Verification
+
+- `npm run ci` — all 14 executed steps pass (functions build/lint/unit, site build + 282 site tests, rules + derived-views emulator suites, e2e order/staff/fees/nav).
+- New/changed tests: telegram LU-SPLIT-2/3, webhook paid+failed 404→500, prod-config index/TTL health (incl. `__name__` fixture), menu negative-cache, session ladder reset, inactivity modal retry; hardening baseline tightened to exactly 3 `onPhotoSent` persist sites.
+- Review: two-round review-loop (SHIP round 2; D1 blocker + D2–D4 nits fixed, D5/D6 ignored with triage, D7/D9 nits fixed after triage, D8 ignored).
+
+## Not in this PR (owner/prod steps, unchanged)
+
+- `firebase deploy --only firestore:indexes` (composites + TTL) — §8 REL-01/02/03, PERF.
+- Seed `config/menuPublic` (§8 P3) — F4 negative-cache covers until then.
+- GCash enable/retire decision (§8) — F2 lands before enablement.
+- Staff `ui.ts` `showDialog` unguarded `showModal()` (review D5, deferred follow-up).

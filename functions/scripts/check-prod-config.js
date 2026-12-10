@@ -11,6 +11,8 @@ const path = require('node:path');
 const { accessToken, getJson, normalize, PROJECT_ID } = require('./check-firestore-rules-drift');
 
 const RULES_PATH = path.resolve(__dirname, '../../firestore.rules');
+const INDEXES_PATH = path.resolve(__dirname, '../../firestore.indexes.json');
+const FIRESTORE_API = 'https://firestore.googleapis.com/v1';
 const TOKEN_CREATOR_ROLE = 'roles/iam.serviceAccountTokenCreator';
 const REQUIRED_WEB_REFERRERS = [
   'lunabitesanddelights.web.app/*',
@@ -129,16 +131,34 @@ async function main() {
     ruleset.source.files.find((f) => f.name === 'firestore.rules') || ruleset.source.files[0];
   const inSync = normalize(fs.readFileSync(RULES_PATH, 'utf8')) === normalize(liveFile.content);
 
-  // 3. Live Firestore composite indexes
+  // 3. Live Firestore composite indexes + declared TTL overrides
   const idxList = await getJson(
     `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/collectionGroups/-/indexes`,
     token,
   );
+  // Strip the API-appended `__name__` field so live signatures match the
+  // declared side's normalization (declaredFirestoreIndexes; cf.
+  // check-firestore-indexes-drift.js indexSignature).
   const compositeIndexes = (idxList.indexes || []).map((i) => ({
     collectionGroup: i.name.split('/collectionGroups/')[1]?.split('/')[0] || '',
     state: i.state,
-    fields: (i.fields || []).map((f) => `${f.fieldPath}:${f.order || f.arrayConfig}`),
+    fields: (i.fields || [])
+      .filter((f) => f.fieldPath && f.fieldPath !== '__name__')
+      .map((f) => `${f.fieldPath}:${f.order || f.arrayConfig || 'ASCENDING'}`),
   }));
+  const { declaredIndexes, declaredTtl, issues: declaredIssues } = declaredFirestoreIndexes();
+  const ttlOverrides = [];
+  for (const collectionGroup of declaredTtl) {
+    try {
+      const field = await getJson(
+        `${FIRESTORE_API}/projects/${PROJECT_ID}/databases/(default)/collectionGroups/${encodeURIComponent(collectionGroup)}/fields/expireAt`,
+        token,
+      );
+      ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: field?.ttl === true });
+    } catch {
+      ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: false });
+    }
+  }
 
   // 4. verifyStaff custom-token signing IAM readiness (iam.serviceAccounts.signBlob)
   const verifyStaffFn = await getJson(
@@ -180,6 +200,7 @@ async function main() {
       matchesRepoFirestoreRules: inSync,
     },
     compositeIndexes,
+    ttlOverrides,
     staffAuthSigning: {
       function: 'verifyStaff',
       serviceAccountEmail,
@@ -195,7 +216,7 @@ async function main() {
       allowsCanonicalHosts: Boolean(browserKey) && missingReferrers.length === 0,
     },
   };
-  const health = evaluateProdConfigHealth(report);
+  const health = evaluateProdConfigHealth(report, { declaredIndexes, declaredTtl, issues: declaredIssues });
   console.log(JSON.stringify({ ...report, health }, null, 2));
   if (process.argv.includes('--strict') && !health.ok) {
     console.error(`Strict prod-config check failed:\n- ${health.issues.join('\n- ')}`);
@@ -203,11 +224,82 @@ async function main() {
   }
 }
 
-function evaluateProdConfigHealth(report) {
+/** Declared composite indexes + TTL overrides from firestore.indexes.json.
+ * Fails closed: an unreadable/unparseable declared file returns an `issues`
+ * entry so the health check fails loudly instead of passing --strict with
+ * the index/TTL assertions silently skipped. */
+function declaredFirestoreIndexes(indexesPath = INDEXES_PATH) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(indexesPath, 'utf8'));
+    const declaredIndexes = (Array.isArray(parsed.indexes) ? parsed.indexes : []).map((idx) => ({
+      collectionGroup: idx.collectionGroup || '',
+      fields: (idx.fields || [])
+        .filter((f) => f.fieldPath && f.fieldPath !== '__name__')
+        .map((f) => `${f.fieldPath}:${f.order || f.arrayConfig || 'ASCENDING'}`),
+    }));
+    const declaredTtl = (Array.isArray(parsed.fieldOverrides) ? parsed.fieldOverrides : [])
+      .filter((o) => o.ttl === true)
+      .map((o) => o.collectionGroup)
+      .filter(Boolean);
+    return { declaredIndexes, declaredTtl, issues: [] };
+  } catch (err) {
+    return {
+      declaredIndexes: [],
+      declaredTtl: [],
+      issues: [`Declared Firestore indexes could not be read from ${indexesPath} (${err.message}) — index/TTL assertions skipped; failing closed`],
+    };
+  }
+}
+
+function indexKey(collectionGroup, fields) {
+  // Strip the API-appended `__name__` field on both sides so a live index
+  // carrying the auto field still matches its declared signature.
+  const normalized = (fields || []).filter((f) => !f.startsWith('__name__:'));
+  return `${collectionGroup}|${normalized.join(',')}`;
+}
+
+/**
+ * Flags declared composite indexes that are missing in production or not yet
+ * READY (CREATING), and declared TTL overrides that are not live (collections
+ * written with `expireAt` keep growing instead of expiring). Only runs when
+ * the caller supplies the declared set; legacy reports without one keep the
+ * previous behavior.
+ */
+function evaluateFirestoreIndexHealth(report, declared) {
+  const issues = [];
+  if (!declared) return issues;
+  issues.push(...(declared.issues || []));
+  const liveByKey = new Map();
+  for (const idx of report?.compositeIndexes || []) {
+    liveByKey.set(indexKey(idx.collectionGroup, idx.fields), idx.state || 'READY');
+  }
+  for (const want of declared.declaredIndexes || []) {
+    const key = indexKey(want.collectionGroup, want.fields);
+    if (!liveByKey.has(key)) {
+      issues.push(`Declared Firestore composite index ${want.collectionGroup} (${want.fields.join(', ')}) is missing in production — deploy with 'firebase deploy --only firestore:indexes'`);
+    } else if (liveByKey.get(key) !== 'READY') {
+      issues.push(`Declared Firestore composite index ${want.collectionGroup} (${want.fields.join(', ')}) is ${liveByKey.get(key)}, not READY`);
+    }
+  }
+  const liveTtl = new Set(
+    (report?.ttlOverrides || [])
+      .filter((o) => o.ttl === true)
+      .map((o) => o.collectionGroup),
+  );
+  for (const collectionGroup of declared.declaredTtl || []) {
+    if (!liveTtl.has(collectionGroup)) {
+      issues.push(`Declared Firestore TTL override for ${collectionGroup}.expireAt is not live in production — expireAt-bearing docs will not be deleted; deploy with 'firebase deploy --only firestore:indexes'`);
+    }
+  }
+  return issues;
+}
+
+function evaluateProdConfigHealth(report, declared) {
   const issues = [];
   if (!report?.firestoreRules?.matchesRepoFirestoreRules) {
     issues.push('Firestore rules in production do not match repo firestore.rules');
   }
+  issues.push(...evaluateFirestoreIndexHealth(report, declared));
   if (!report?.staffAuthSigning?.hasTokenCreatorRole) {
     issues.push('verifyStaff runtime service account is missing roles/iam.serviceAccountTokenCreator');
   }
@@ -238,6 +330,8 @@ if (require.main === module) {
 
 module.exports = {
   REQUIRED_WEB_REFERRERS,
+  declaredFirestoreIndexes,
+  evaluateFirestoreIndexHealth,
   evaluateProdConfigHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,

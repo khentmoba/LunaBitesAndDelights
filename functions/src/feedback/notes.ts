@@ -555,7 +555,9 @@ export const submitFeedback = onCall(
     const refundRateSlot = async (): Promise<void> => {
       if (!rateCharged) return;
       rateCharged = false;
-      await releaseWindowSlot(rateLimitKey, FEEDBACK_RATE_WINDOW_MS).catch(() => {});
+      await releaseWindowSlot(rateLimitKey, FEEDBACK_RATE_WINDOW_MS).catch((e) => {
+        logger.warn(`Feedback rate-slot refund failed for ${rateLimitKey}; shared-IP callers may see a spurious lockout until the window lapses`, e);
+      });
     };
 
     const validated = validateFeedbackInput(request.data);

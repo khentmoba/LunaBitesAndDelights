@@ -510,7 +510,9 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     rateCharged = false;
     // Window-scoped: a retry deduped in a later window refunds nothing.
     for (const key of chargedKeys) {
-      await releaseWindowSlot(key, PLACE_ORDER_RATE_WINDOW_MS).catch(() => {});
+      await releaseWindowSlot(key, PLACE_ORDER_RATE_WINDOW_MS).catch((e) => {
+        logger.warn(`Rate-slot refund failed for ${key}; shared-IP callers may see a spurious lockout until the window lapses`, e);
+      });
     }
     chargedKeys.length = 0;
   };

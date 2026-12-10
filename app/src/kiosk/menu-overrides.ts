@@ -73,6 +73,13 @@ export function parseFirestoreOverridesDoc(doc: unknown): MenuOverridesMap {
 }
 
 const MENU_CONFIG_CACHE_TTL_MS = 60_000;
+/** A 404 (doc not written yet — e.g. the slim `menuPublic` projection before
+ * its first seed) is uncached by design so the rollout fallback stays
+ * visible, but re-probing it on every page load re-downloads + re-parses the
+ * full ~900 KB photo doc each time. Negative-cache the miss for this short
+ * window instead; `bypassCache` callers still re-probe immediately. */
+const MENU_CONFIG_MISSING_CACHE_TTL_MS = 60_000;
+const menuConfigMissingCache = new Map<string, number>();
 /** Per-endpoint slots: the slim (`menuPublic`) and full (`menuOverrides`)
  * docs are fetched side by side on the menu screens, so a single shared slot
  * made each fetch evict the other's cache entry and re-download both docs on
@@ -108,6 +115,19 @@ export async function fetchMenuConfig(
     if (cached && Date.now() < cached.expiresAt) {
       return cached.data;
     }
+    // Negative cache hit: the doc 404'd moments ago. Short-circuit to the
+    // same missing shape the fetch would resolve (with the sentinel when
+    // the caller asked to throw on errors, so probe callers fall back).
+    const missingUntil = menuConfigMissingCache.get(endpoint);
+    if (missingUntil !== undefined && Date.now() < missingUntil) {
+      if (opts.throwOnError) {
+        const missing = { items: {}, customItems: {} } as MenuConfigData & { __missingDoc?: boolean };
+        missing.__missingDoc = true;
+        return missing;
+      }
+      return { items: {}, customItems: {} };
+    }
+    if (missingUntil !== undefined) menuConfigMissingCache.delete(endpoint);
   }
   // Single-flight: a second cache-using caller for the same endpoint shares
   // the pending fetch instead of starting a competing one whose older
@@ -132,10 +152,15 @@ export async function fetchMenuConfig(
     try {
       const res = await fetchImpl(endpoint, { cache: opts.bypassCache ? 'no-store' : 'default', signal: controller.signal });
       if (res.status === 404) {
-        // Missing doc is not verified-empty: do not cache it, so callers can
-        // tell "not written yet" (rollout window) from a real empty menu.
-        // Encode the status on the resolved value's shape via a sentinel
-        // property instead of throwing, so probe callers never raise.
+        // Missing doc is not verified-empty: encode it as a sentinel so
+        // probe callers can tell "not written yet" (rollout window) from a
+        // real empty menu, and negative-cache it briefly (see
+        // MENU_CONFIG_MISSING_CACHE_TTL_MS) so repeated probes do not each
+        // re-download the fallback doc. Encode the status on the resolved
+        // value's shape instead of throwing, so probe callers never raise.
+        if (canCache()) {
+          menuConfigMissingCache.set(endpoint, Date.now() + MENU_CONFIG_MISSING_CACHE_TTL_MS);
+        }
         if (opts.throwOnError) {
           const missing = { items: {}, customItems: {} } as MenuConfigData & { __missingDoc?: boolean };
           missing.__missingDoc = true;
@@ -153,6 +178,7 @@ export async function fetchMenuConfig(
       const parsed = parseFirestoreMenuConfig(json);
       if (canCache()) {
         menuConfigCache.set(endpoint, { data: parsed, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS });
+        menuConfigMissingCache.delete(endpoint);
       }
       return parsed;
     } catch (err) {
