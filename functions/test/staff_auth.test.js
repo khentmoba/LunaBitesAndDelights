@@ -308,6 +308,76 @@ describe('staff auth: scrypt PIN and password verification', () => {
     }
   });
 
+  test('unknown username and wrong password fail identically through the dummy scrypt path', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+    });
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      return {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+    };
+    const fakeDb = {
+      collection(name) {
+        return {
+          doc: (id) => docRef(name, id),
+          limit: () => ({
+            async get() {
+              const hasStaff = [...store.keys()].some((k) => k.startsWith(`${name}/`));
+              return { empty: !hasStaff };
+            },
+          }),
+        };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-custom-token' });
+    try {
+      const unknown = await verifyStaff.run({
+        data: { username: 'ghost-user', password: 'wrong-password' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.200' } },
+      });
+      const wrong = await verifyStaff.run({
+        data: { username: 'admin', password: 'wrong-password' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.201' } },
+      });
+      assert.equal(unknown.success, false);
+      assert.deepEqual(unknown, wrong, 'unknown user takes the same dummy-scrypt failure path as a bad password');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
   test('nextLoginFailureState resets expired lockouts instead of re-locking on a single miss', () => {
     const { nextLoginFailureState } = require('../lib/util/security');
     const now = 1_700_000_000_000;

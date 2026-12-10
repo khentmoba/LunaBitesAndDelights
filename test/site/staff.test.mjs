@@ -1424,6 +1424,29 @@ test('mountDashboard preserves focus and clears live Daily Summary button when f
   }
 });
 
+test('payment exception tiles normalize the DTO and render the queue line', async () => {
+  const { paymentExceptionTile, paymentExceptionLine } = await import('../../app/src/staff/dashboard.ts');
+
+  const tile = paymentExceptionTile({
+    id: 'cs_1', sessionId: 'cs_1', orderDocId: 'ord_1', referenceNumber: 'LU-1',
+    paidCentavos: 9900, expectedCentavos: 12000, reason: 'amount_mismatch', lastSeenAt: '2026-12-10T01:00:00.000Z',
+  });
+  assert.deepEqual(tile, {
+    id: 'cs_1', sessionId: 'cs_1', orderDocId: 'ord_1', referenceNumber: 'LU-1',
+    paidCentavos: 9900, expectedCentavos: 12000, reason: 'amount_mismatch',
+    lastSeenAt: '2026-12-10  09:00',
+  });
+  assert.equal(
+    paymentExceptionLine(tile),
+    'amount_mismatch · paid ₱99.00 · expected ₱120.00 · ref LU-1 · session cs_1',
+  );
+
+  const sparse = paymentExceptionTile({ id: 'cs_2', sessionId: 'cs_2', paidCentavos: 'oops', reason: '' });
+  assert.equal(sparse.paidCentavos, null);
+  assert.equal(sparse.expectedCentavos, null);
+  assert.equal(paymentExceptionLine(sparse), 'unattached payment · paid — · session cs_2');
+});
+
 test('gcash guards header back while verifying and gate closes dialogs on teardown', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const gateSrc = readFileSync(join(root, 'app/src/staff/gate.ts'), 'utf8');

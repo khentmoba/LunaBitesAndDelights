@@ -16,7 +16,7 @@ const { cart } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
 const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
-const { validReceipt, validPending } = await import('../../app/src/kiosk/handoff.ts');
+const { validReceipt, validPending, normalizeDraft } = await import('../../app/src/kiosk/handoff.ts');
 const fees = await import('../../app/src/kiosk/fees.ts');
 
 test('haversine stays finite for identical and antipodal-jitter coordinates', () => {
@@ -24,6 +24,55 @@ test('haversine stays finite for identical and antipodal-jitter coordinates', ()
   // Without clamping `a` to [0, 1], this near-antipodal pair yields a > 1 and NaN.
   const jitter = order.haversine(57.83067566547953, 65.17280422360261, -57.83067557561815, 245.17280407305347);
   assert.ok(Number.isFinite(jitter) && jitter > 20000);
+});
+
+test('normalizeDraft repairs corrupt checkout drafts instead of wedging the map or checkout', () => {
+  assert.equal(normalizeDraft(null), null);
+  assert.equal(normalizeDraft('junk'), null);
+  assert.equal(normalizeDraft(42), null);
+
+  const good = normalizeDraft({
+    name: 'Ana Reyes', phone: '09171234567', address: 'Purok 5, Brgy. X',
+    orderType: 'Delivery', paymentMethod: 'Cash',
+    lat: 9.02, lng: 125.51, pinned: true, distance: 2.5,
+    pendingDocId: 'ord_1', pendingNumber: 'LU-1',
+  });
+  assert.deepEqual(good, {
+    name: 'Ana Reyes', phone: '09171234567', address: 'Purok 5, Brgy. X',
+    orderType: 'Delivery', paymentMethod: 'Cash',
+    lat: 9.02, lng: 125.51, pinned: true, distance: 2.5,
+    pendingDocId: 'ord_1', pendingNumber: 'LU-1',
+  });
+
+  // The reported wedge: string coordinates with a pin flag.
+  const stringCoords = normalizeDraft({ lat: '9.02', lng: '125.51', pinned: true, address: 'Somewhere' });
+  assert.equal(stringCoords.pinned, false, 'string coordinates lose the pin');
+  assert.equal(Number.isFinite(stringCoords.lat), true);
+  assert.equal(Number.isFinite(stringCoords.lng), true);
+
+  // Out-of-range coordinates, bad enums and non-string fields fall back.
+  const corrupt = normalizeDraft({
+    name: 42, phone: null, address: { nope: true },
+    orderType: 'Banana', paymentMethod: 'Barter',
+    lat: 999, lng: -999, pinned: true, distance: -5,
+    pendingDocId: 123, pendingNumber: '',
+  });
+  assert.deepEqual(corrupt, {
+    name: '', phone: '', address: '',
+    orderType: 'Pickup', paymentMethod: 'Cash',
+    lat: 9.020509, lng: 125.517591, pinned: false, distance: 0,
+    pendingDocId: null, pendingNumber: null,
+  }, 'invalid coordinates fall back to the store, not (0,0)');
+
+  // Fees are normalized, optionals preserved only when well-formed.
+  const withFees = normalizeDraft({
+    fees: [{ label: 'Delivery fee', amount: 50 }, { label: '', amount: 0 }, 'junk'],
+    pendingCart: 'cart-key', idempotencyKey: 'key-1', gcashCancelled: true,
+  });
+  assert.deepEqual(withFees.fees, [{ label: 'Delivery fee', amount: 50 }]);
+  assert.equal(withFees.pendingCart, 'cart-key');
+  assert.equal(withFees.idempotencyKey, 'key-1');
+  assert.equal(withFees.gcashCancelled, true);
 });
 
 test('receipt handoff rejects corrupt shapes so the page never blanks out', () => {
@@ -941,4 +990,56 @@ test('submitCheckoutOrder classifies validation, menu resync, retry, GCash hando
   assert.equal(verifiedReset.kind, 'retry');
   assert.equal(verifiedReset.resetCart, true);
   assert.equal(verifiedReset.clearPending, true);
+
+  // Actionable server validation wording passes through verbatim instead of
+  // the generic name/phone/address copy; cart and pending state survive.
+  for (const message of [
+    'Order total is too large',
+    'Fees can total at most 50000',
+    'fees must be a list',
+    'An order can have at most 8 fees',
+    'Each fee needs a name',
+    'Valid PH mobile number is required',
+    'Delivery map pin is required',
+    'Delivery address is required',
+    'Invalid order type',
+    'Invalid payment method',
+  ]) {
+    const passed = await submitCheckoutOrder(baseInput, {
+      submitOrder: async () => ({ docId: null, errorCode: 'invalid-argument', errorMessage: message }),
+      loadMenuConfig: async () => ({ items: {}, customItems: {} }),
+    });
+    assert.equal(passed.kind, 'retry', message);
+    assert.equal(passed.message, message);
+    assert.equal(passed.clearPending, false);
+    assert.notEqual(passed.resetCart, true);
+  }
+
+  // Unlisted invalid-argument wording keeps the generic copy.
+  const generic = await submitCheckoutOrder(baseInput, {
+    submitOrder: async () => ({ docId: null, errorCode: 'invalid-argument', errorMessage: 'Something internal exploded' }),
+    loadMenuConfig: async () => ({ items: {}, customItems: {} }),
+  });
+  assert.equal(generic.kind, 'retry');
+  assert.match(generic.message, /check your name/i);
+
+  // Server placement time wins on the receipt; a missing one keeps device time.
+  const timed = await submitCheckoutOrder(baseInput, {
+    now: () => new Date('2026-01-01T00:00:00Z'),
+    generateIdempotencyKey: () => 'idem-time',
+    submitOrder: async () => ({
+      docId: 'ord_t1', orderId: 'LU-T1', totalAmount: sampleItem.price, timestampMs: Date.UTC(2026, 11, 9, 16, 30),
+    }),
+  });
+  assert.equal(timed.kind, 'placed');
+  assert.equal(timed.receipt.timeStr, '2026-12-10  00:30', 'receipt shows the server time in PHT, not the device stamp');
+  assert.equal(timed.receipt.serverTimeMs, Date.UTC(2026, 11, 9, 16, 30));
+
+  const untimed = await submitCheckoutOrder(baseInput, {
+    now: () => new Date('2026-01-01T12:34:00Z'),
+    generateIdempotencyKey: () => 'idem-untimed',
+    submitOrder: async () => ({ docId: 'ord_t2', orderId: 'LU-T2', totalAmount: sampleItem.price }),
+  });
+  assert.equal(untimed.kind, 'placed');
+  assert.equal(untimed.receipt.serverTimeMs, undefined, 'no server time means no serverTimeMs field');
 });

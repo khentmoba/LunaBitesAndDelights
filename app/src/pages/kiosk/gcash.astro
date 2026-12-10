@@ -85,7 +85,7 @@ body { overflow: hidden; }
 import { cart } from '../../kiosk/cart';
 import { $ } from '../../kiosk/dom';
 import { callFn } from '../../kiosk/firebase';
-import { DRAFT, PENDING, RECEIPT, load, save, validPending, type CheckoutDraft, type PendingPayment } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type PendingPayment } from '../../kiosk/handoff';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { verifyPaymentErrorMessage } from '../../kiosk/order';
@@ -101,7 +101,7 @@ let starting = false;
 /** Navigator.pop(context, false): back to checkout, which says the payment did not go through. */
 function cancel() {
   if (verifying) return;
-  const draft = load<CheckoutDraft>(DRAFT);
+  const draft = normalizeDraft(load(DRAFT));
   if (draft) {
     // The order was already placed before the GCash handoff, so keep its
     // pending/idempotency state: resubmitting GCash dedupes to that same

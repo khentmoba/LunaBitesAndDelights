@@ -45,6 +45,14 @@ await db.doc(`orders/${ORDER_ID}`).set({
   dateLabel: new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10), timestamp: Timestamp.fromDate(now),
 });
 for (let i = 0; i < 100 && !(await db.doc(`kds_orders/${ORDER_ID}`).get()).exists; i++) await sleep(100);
+// One OPEN payment exception so the dashboard queue and resolve flow are
+// exercised end to end (verified money that could not attach to an order).
+await db.doc('paymentExceptions/cs_e2e_exc_1').set({
+  sessionId: 'cs_e2e_exc_1', paymentId: 'pay_e2e_1', orderDocId: 'ord_missing',
+  referenceNumber: 'LU-E2E-EXC', paidCentavos: 9900, expectedCentavos: 12000,
+  reason: 'amount_mismatch', source: 'webhook', status: 'OPEN',
+  lastSeenAt: new Date().toISOString(), expireAt: Timestamp.fromMillis(Date.now() + 180 * 24 * 3600_000),
+});
 
 const { server, port } = await startEmulatorSiteServer(siteDir);
 
@@ -132,6 +140,28 @@ try {
     welcome: await evaluate(`document.querySelector('.dhead__hi')?.textContent`),
     recent: await evaluate(`[...document.querySelectorAll('.otile__num')].map((n) => n.textContent)`),
     screenshot: await shoot('ts-staff-e2e-dashboard-1440.png'),
+  });
+  await waitFor(`[...document.querySelectorAll('.pexception__line')].some((el) => el.textContent.includes('amount_mismatch'))`);
+  await evaluate(`document.querySelector('.pexception')?.scrollIntoView({ block: 'center' }), true`);
+  await sleep(400);
+  step('payment exception', {
+    line: await evaluate(`document.querySelector('.pexception__line')?.textContent.trim()`),
+    screenshot: await shoot('ts-staff-e2e-payment-exception-1440.png'),
+  });
+  await evaluate(`document.querySelector('button[data-act="resolve-exception"]')?.click(), true`);
+  {
+    const t0 = Date.now();
+    let saved;
+    while (Date.now() - t0 < 20000) {
+      saved = (await db.doc('paymentExceptions/cs_e2e_exc_1').get()).data()?.status;
+      if (saved === 'RESOLVED') break;
+      await sleep(200);
+    }
+    if (saved !== 'RESOLVED') throw new Error(`payment exception resolve did not persist (status=${saved})`);
+  }
+  step('payment exception resolved', {
+    savedStatus: (await db.doc('paymentExceptions/cs_e2e_exc_1').get()).data()?.status,
+    cardGone: await evaluate(`!document.querySelector('.pexception')`),
   });
   // Logout must clear the Auth row before leaving, or the kiosk still sees staff.
   await evaluate(`document.querySelector('.dhead__logout').click(), true`);

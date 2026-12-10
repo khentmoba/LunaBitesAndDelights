@@ -67,6 +67,17 @@ describe('reset-staff-credentials script', () => {
     });
   });
 
+  test('parseArgs throws when a flag value is missing instead of falling back to env credentials', () => {
+    assert.throws(() => parseArgs(['--username', 'admin', '--pin']), /Missing value for --pin/);
+    assert.throws(() => parseArgs(['--password', '--pin', '123456']), /Missing value for --password/);
+    assert.throws(() => parseArgs(['--role']), /Missing value for --role/);
+    // A secret value may itself start with --; only the known flags count as missing.
+    assert.deepEqual(parseArgs(['--username', 'admin', '--password', '--str0ng-pa55']), {
+      username: 'admin',
+      password: '--str0ng-pa55',
+    });
+  });
+
   test('refuses a PIN that another account already uses', async () => {
     const db = fakeDb({
       admin: { pinHash: await hashPasswordAsync('052400') },

@@ -75,8 +75,11 @@ function cacheSet<V>(map: Map<string, V>, k: string, v: V): void {
   map.set(k, v);
 }
 
-/** Full and short display strings, both empty on failure. */
+/** Full and short display strings, both empty on failure. Bad coordinates return empty instead of throwing. */
 export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal): Promise<{ full: string; short: string }> {
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { full: '', short: '' };
+  }
   const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
   const cached = reverseCache.get(cacheKey);
   if (cached) return cached;

@@ -246,6 +246,44 @@ export const PAYMENT_EXCEPTIONS_COLLECTION = 'paymentExceptions';
 /** Every sighting refreshes expireAt; TTL deletion needs the fieldOverride deploy in docs/DEPLOYMENT_STATE.md §8. */
 export const PAYMENT_EXCEPTION_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
+/** The doc id `recordPaymentException` derives from a session id. */
+export function paymentExceptionDocId(sessionId: string): string {
+  return String(sessionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) || 'unknown';
+}
+
+/**
+ * Moves one OPEN exception to RESOLVED. RESOLVED is terminal (the writer
+ * preserves any non-OPEN status), so a webhook redelivery after the resolve
+ * lands cannot reopen it. Runs only from the staff callable; the writer is
+ * the only other place that touches these docs.
+ */
+export async function resolveException(
+  db: Pick<FirebaseFirestore.Firestore, 'collection'> & { runTransaction?: FirebaseFirestore.Firestore['runTransaction'] },
+  sessionId: string,
+  uid: string,
+): Promise<{ status: 'resolved' | 'not-found' | 'already-resolved' | 'missing-session' }> {
+  if (!sessionId) return { status: 'missing-session' };
+  if (typeof db.collection !== 'function' || typeof db.runTransaction !== 'function') {
+    return { status: 'not-found' };
+  }
+  const ref = db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(paymentExceptionDocId(sessionId));
+  const nowIso = new Date().toISOString();
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return { status: 'not-found' as const };
+    const prior = String(snap.data()?.status || 'OPEN').toUpperCase();
+    if (prior !== 'OPEN') return { status: 'already-resolved' as const };
+    // The writer's expireAt stays: the resolved record expires on the same
+    // 180-day clock as every sighting, so no new TTL collection is needed.
+    tx.set(ref, {
+      status: 'RESOLVED',
+      resolvedBy: String(uid).slice(0, 128),
+      resolvedAt: nowIso,
+    }, { merge: true });
+    return { status: 'resolved' as const };
+  });
+}
+
 export interface PaymentExceptionRecord {
   sessionId: string;
   paymentId?: string;
@@ -266,9 +304,8 @@ export async function recordPaymentException(
   entry: PaymentExceptionRecord,
 ): Promise<void> {
   if (typeof db.collection !== 'function') return;
-  const docId = String(entry.sessionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) || 'unknown';
+  const ref = db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(paymentExceptionDocId(entry.sessionId));
   const nowIso = new Date().toISOString();
-  const ref = db.collection(PAYMENT_EXCEPTIONS_COLLECTION).doc(docId);
   const record: Record<string, unknown> = {
     sessionId: entry.sessionId,
     paymentId: entry.paymentId ? String(entry.paymentId).slice(0, 128) : '',

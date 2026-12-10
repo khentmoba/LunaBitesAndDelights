@@ -238,7 +238,7 @@ export function newIdempotencyKey(): string {
 export async function placeOrder(
   order: Order,
   idempotencyKey?: string,
-): Promise<{ docId: string | null; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; customerName?: string; customerPhone?: string; customerAddress?: string; errorCode?: string; errorMessage?: string }> {
+): Promise<{ docId: string | null; orderId?: string; statusToken?: string; totalAmount?: number; items?: OrderItem[]; fees?: OrderFee[]; customerName?: string; customerPhone?: string; customerAddress?: string; timestampMs?: number; errorCode?: string; errorMessage?: string }> {
   const { callFn } = await import('./firebase');
   try {
     const res = await callFn<{
@@ -252,6 +252,7 @@ export async function placeOrder(
       customerName?: string;
       customerPhone?: string;
       customerAddress?: string;
+      timestampMs?: number;
     }>('placeOrder', {
       // 45s: a cold instance reads the menu config and may run two
       // transactions; the 15s default timed out client-side while the order
@@ -289,6 +290,8 @@ export async function placeOrder(
         ...(typeof res.customerName === 'string' && res.customerName ? { customerName: res.customerName } : {}),
         ...(typeof res.customerPhone === 'string' && res.customerPhone ? { customerPhone: res.customerPhone } : {}),
         ...(typeof res.customerAddress === 'string' && res.customerAddress ? { customerAddress: res.customerAddress } : {}),
+        // Server placement time, preferred on the receipt over the device clock.
+        ...(typeof res.timestampMs === 'number' && Number.isFinite(res.timestampMs) ? { timestampMs: res.timestampMs } : {}),
       };
     }
     return { docId: null };

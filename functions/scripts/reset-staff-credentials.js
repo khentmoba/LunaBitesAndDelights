@@ -43,7 +43,14 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--username' || arg === '--role' || arg === '--password' || arg === '--pin') {
-      out[arg.slice(2)] = argv[i + 1];
+      const value = argv[i + 1];
+      // A flag without its value must fail loud: storing undefined would read
+      // as "flag absent" and silently fall back to env credentials. Only the
+      // known flags signal a missing value; a secret value may start with --.
+      if (value === undefined || value === '--username' || value === '--role' || value === '--password' || value === '--pin') {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      out[arg.slice(2)] = value;
       i += 1;
     }
   }

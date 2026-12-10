@@ -24,6 +24,7 @@ const { requireOrderAccess } = require('../lib/payments/verify_payment');
 const { isLiveCheckoutSession, shouldMarkPaymentFailed } = require('../lib/payments/paymongo');
 const {
   getPaymentExceptions,
+  resolvePaymentException,
   normalizePaymentExceptionDoc,
   paymentExceptionListQuery,
   PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT,
@@ -200,6 +201,74 @@ test('getPaymentExceptions is staff-only and lists OPEN newest-first with bounds
 
     const bogus = await getPaymentExceptions.run(asStaff({ status: 'GARBAGE' }));
     assert.deepStrictEqual(bogus.exceptions.map((e) => e.id), ['new-open', 'old-open'], 'unknown status falls back to OPEN');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('resolvePaymentException is staff-only, marks OPEN resolved, and leaves resolved docs terminal', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const store = new Map();
+  store.set('cs_open1', { sessionId: 'cs_open1', status: 'OPEN', reason: 'amount_mismatch' });
+  store.set('cs_done1', { sessionId: 'cs_done1', status: 'RESOLVED', resolvedBy: 'staff_1', resolvedAt: '2026-12-01T00:00:00.000Z' });
+  const fakeDb = {
+    collection(name) {
+      assert.strictEqual(name, 'paymentExceptions');
+      return {
+        doc(id) {
+          return { id };
+        },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async (ref) => {
+          const data = store.get(ref.id);
+          return { exists: data !== undefined, data: () => data };
+        },
+        set: (ref, payload, opts) => {
+          const prev = opts?.merge ? (store.get(ref.id) || {}) : {};
+          store.set(ref.id, { ...prev, ...payload });
+        },
+      });
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const asStaff = (data) => ({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  try {
+    await assert.rejects(
+      resolvePaymentException.run({ data: { sessionId: 'cs_open1' } }),
+      (err) => err.code === 'unauthenticated',
+    );
+    await assert.rejects(
+      resolvePaymentException.run({ auth: { uid: 'cust_1', token: { role: 'customer' } }, data: { sessionId: 'cs_open1' } }),
+      (err) => err.code === 'permission-denied',
+    );
+    await assert.rejects(
+      resolvePaymentException.run(asStaff({})),
+      (err) => err.code === 'invalid-argument',
+    );
+
+    const resolved = await resolvePaymentException.run(asStaff({ sessionId: 'cs_open1' }));
+    assert.deepStrictEqual(resolved, { success: true, status: 'resolved', sessionId: 'cs_open1', count: 1 });
+    const doc = store.get('cs_open1');
+    assert.strictEqual(doc.status, 'RESOLVED');
+    assert.strictEqual(doc.resolvedBy, 'staff_anna');
+    assert.ok(doc.resolvedAt, 'resolvedAt is stamped');
+
+    const again = await resolvePaymentException.run(asStaff({ sessionId: 'cs_open1' }));
+    assert.deepStrictEqual(again, { success: true, status: 'already-resolved', sessionId: 'cs_open1', count: 1 });
+    assert.strictEqual(store.get('cs_open1').resolvedBy, 'staff_anna', 'a second resolve keeps the first resolver');
+
+    const already = await resolvePaymentException.run(asStaff({ sessionId: 'cs_done1' }));
+    assert.deepStrictEqual(already, { success: true, status: 'already-resolved', sessionId: 'cs_done1', count: 1 });
+    assert.strictEqual(store.get('cs_done1').resolvedBy, 'staff_1', 'pre-resolved doc is untouched');
+
+    await assert.rejects(
+      resolvePaymentException.run(asStaff({ sessionId: 'cs_missing' })),
+      (err) => err.code === 'not-found',
+    );
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
   }
@@ -1515,6 +1584,101 @@ test('paymongoWebhook rejects invalid signatures before touching Firestore rate 
     assert.strictEqual(body, 'Invalid signature');
   } finally {
     paymongoWebhookSecret.value = origSecret;
+  }
+});
+
+test('paymongoWebhook records a payment exception and returns 200 when a paid session cannot attach', async () => {
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret, paymongoSecret } = require('../lib/secrets');
+  const firestoreMod = require('firebase-admin/firestore');
+  const origSecret = paymongoWebhookSecret.value;
+  const origPaymongoSecret = paymongoSecret.value;
+  const origGetFirestore = firestoreMod.getFirestore;
+  const origFetch = global.fetch;
+  const writes = new Map();
+  const fakeDb = {
+    collection(name) {
+      return {
+        doc(id) {
+          const key = `${name}/${id}`;
+          return {
+            id,
+            path: key,
+            async get() { return { exists: writes.has(key), data: () => writes.get(key) }; },
+            async set(payload, opts) {
+              const prev = opts?.merge ? (writes.get(key) || {}) : {};
+              writes.set(key, { ...prev, ...payload });
+            },
+          };
+        },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async (ref) => ref.get(),
+        set: (ref, payload) => { writes.set(ref.path, payload); },
+        update: () => {},
+      });
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  // Paid session with no order reference: checkPaidSession fails, so the
+  // webhook must persist an OPEN exception and ack 200 (no PayMongo retry),
+  // not 500.
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      data: {
+        id: 'cs_orphan_e2e',
+        attributes: {
+          status: 'paid',
+          reference_number: '',
+          metadata: {},
+          payments: [{ id: 'pay_orphan_1', attributes: { status: 'paid', amount: 9900, currency: 'PHP' } }],
+          line_items: [{ amount: 9900, currency: 'PHP' }],
+        },
+      },
+    }),
+  });
+  const secret = 'whsec_test_secret';
+  const t = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({
+    data: {
+      attributes: {
+        type: 'checkout_session.payment.paid',
+        data: { id: 'cs_orphan_e2e' },
+      },
+    },
+  });
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+  let statusCode = null;
+  let responseBody = null;
+  const req = {
+    method: 'POST',
+    headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+    rawBody: Buffer.from(body),
+    body: JSON.parse(body),
+    ip: '203.0.113.11',
+  };
+  const res = {
+    status(code) { statusCode = code; return this; },
+    send(msg) { responseBody = msg; return this; },
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    paymongoSecret.value = () => 'sk_test_123';
+    await paymongoWebhook(req, res);
+    assert.strictEqual(statusCode, 200);
+    assert.strictEqual(responseBody, 'OK');
+    const saved = writes.get('paymentExceptions/cs_orphan_e2e');
+    assert.ok(saved, 'a payment exception doc is persisted for the unattachable session');
+    assert.strictEqual(saved.status, 'OPEN');
+    assert.strictEqual(saved.source, 'webhook');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    paymongoSecret.value = origPaymongoSecret;
+    firestoreMod.getFirestore = origGetFirestore;
+    global.fetch = origFetch;
   }
 });
 

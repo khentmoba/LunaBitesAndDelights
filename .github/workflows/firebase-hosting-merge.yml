@@ -117,6 +117,8 @@ jobs:
           smoke getSalesAnalytics 'https://us-central1-lunaexpress.cloudfunctions.net/getSalesAnalytics' 401
           smoke getLifetimeSalesReport 'https://us-central1-lunaexpress.cloudfunctions.net/getLifetimeSalesReport' 401
           smoke triggerManualReport 'https://us-central1-lunaexpress.cloudfunctions.net/triggerManualReport' 401
+          smoke getPaymentExceptions 'https://us-central1-lunaexpress.cloudfunctions.net/getPaymentExceptions' 401
+          smoke resolvePaymentException 'https://us-central1-lunaexpress.cloudfunctions.net/resolvePaymentException' 401
           smoke getCustomerFeedback 'https://us-central1-lunaexpress.cloudfunctions.net/getCustomerFeedback' 401
           smoke updateFeedbackStatus 'https://us-central1-lunaexpress.cloudfunctions.net/updateFeedbackStatus' 401
           smoke updateMenuOverride 'https://us-central1-lunaexpress.cloudfunctions.net/updateMenuOverride' 401

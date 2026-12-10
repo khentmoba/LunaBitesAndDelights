@@ -98,6 +98,13 @@
 .otile__meta { margin: 3px 0 0; font-size: 11px; font-weight: 500; line-height: 1.4; color: var(--ink-muted); white-space: pre-wrap; }
 .otile__total { flex: none; font-size: 20px; font-weight: 800; letter-spacing: -.2px; line-height: 1.2; color: var(--plate); }
 
+/* Payment exceptions queue: verified GCash money that could not attach to an order. */
+.pexceptions { display: flex; flex-direction: column; gap: 12px; }
+.pexception { display: flex; align-items: center; gap: 12px; padding: 16px; border: 1px solid rgb(179 38 30 / .25); border-radius: var(--radius); background: #FFF7F7; box-shadow: var(--shadow-sm); }
+.pexception__main { flex: 1; min-width: 0; }
+.pexception__line { margin: 0; font-size: 14px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.pexception__meta { margin: 3px 0 0; font-size: 11px; font-weight: 500; line-height: 1.4; color: var(--ink-muted); }
+
 /* Order history bottom sheet: 75% tall, 10px top corners. */
 .osheet { position: fixed; inset: auto 0 0; width: 100%; max-width: 640px; height: 75dvh; max-height: none; margin: 0 auto; padding: 0; border: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--card); color: var(--ink); }
 .osheet::backdrop { background: rgb(0 0 0 / .54); }

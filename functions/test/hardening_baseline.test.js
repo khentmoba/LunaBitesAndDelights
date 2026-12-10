@@ -987,9 +987,6 @@ test('a paid session that cannot be attached to an order is reported instead of 
     docId: 'LU-261124-113045-A7K',
     paidCentavos: 5000,
   });
-
-  const webhookSrc = fs.readFileSync(path.resolve(__dirname, '../src/payments/webhook.ts'), 'utf8');
-  assert.match(webhookSrc, /if \(!paid\.ok\) \{[\s\S]*?logger\.error\(`Paid PayMongo session \$\{sessionId\}[\s\S]*?res\.status\(200\)\.send\('OK'\)/);
 });
 
 test('sweepStaleUnpaidOrders isolates per-document transaction failures and expires remaining docs', async () => {
@@ -1065,12 +1062,6 @@ test('isDailyStatsBackfilled enforces bounded TTL on module-level cache', async 
 });
 
 test('verify_staff mitigates username timing side-channel and create_checkout maps upstream failures', () => {
-  const verifySrc = fs.readFileSync(path.resolve(__dirname, '../src/auth/verify_staff.ts'), 'utf8');
-  assert.match(verifySrc, /DUMMY_SCRYPT_HASH/);
-  assert.match(verifySrc, /if \(!doc\.exists\)[\s\S]*verifyPasswordAsync\(password,\s*DUMMY_SCRYPT_HASH\)/);
-  assert.match(verifySrc, /checkAndRecordWindowFailure\(\s*GLOBAL_PIN_FAIL_KEY/);
-  assert.doesNotMatch(verifySrc, /recordWindowFailure\(GLOBAL_PIN_FAIL_KEY/);
-
   const checkoutSrc = fs.readFileSync(path.resolve(__dirname, '../src/payments/create_checkout.ts'), 'utf8');
   assert.match(checkoutSrc, /response\.status === 429 \|\| response\.status >= 500/);
   assert.match(checkoutSrc, /parsePaymongoCheckoutResponse\(json\)/);

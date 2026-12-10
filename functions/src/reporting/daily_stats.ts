@@ -113,9 +113,16 @@ export interface Contribution {
   items: DayStats['items'];
 }
 
-/** Firestore map keys may not be empty and `/` reads badly in the console. */
-export const statsItemKey = (name: string, variant: string): string =>
-  itemKey(name, variant).replace(/\//g, '∕') || 'Unknown';
+/**
+ * Firestore map keys may not be empty, contain `.` `/` `~` `*` `[` `]`, or
+ * match `__.*__`. Item names are staff free text, so a dotted custom name
+ * is swapped to the division slash rather than failing the stats write.
+ * Built-in names carry none of these characters, so their keys are stable.
+ */
+export const statsItemKey = (name: string, variant: string): string => {
+  const key = itemKey(name, variant).replace(/[./~*[\]]/g, '∕');
+  return (key && !/^__.*__$/.test(key) ? key : key.replace(/_/g, '∕')) || 'Unknown';
+};
 
 const bucket = (): ChannelBucket => ({ revenue: 0, count: 0 });
 

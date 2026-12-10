@@ -647,11 +647,10 @@ export const submitFeedback = onCall(
   },
 );
 
-// Server keeps the 60s platform default; the staff client deadline is also
-// 60s (notes.ts staffCall timeoutSecs). The list scan is bounded, so a cold
-// instance fits inside it; raising the server timeout is deferred to avoid
-// masking a pathological scan.
-export const getCustomerFeedback = onCall(async (request) => {
+// 120s vs the 60s client deadline (notes.ts staffCall timeoutSecs): a cold
+// instance must not be killed at the same instant the client gives up, or a
+// completed scan loses its response. The list scan stays bounded either way.
+export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (request) => {
   requireStaff(request);
   const rawStatus = typeof request.data?.status === 'string'
     ? request.data.status.trim().toLowerCase()
