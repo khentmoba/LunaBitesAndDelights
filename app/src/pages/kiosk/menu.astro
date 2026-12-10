@@ -3,7 +3,7 @@ import Kiosk from '../../layouts/Kiosk.astro';
 import { menuSections, type MenuItem } from '../../data/menu';
 import { itemThumb, itemThumbAvif } from '../../kiosk/dom';
 import { categoryIcon, glyph } from '../../kiosk/icons';
-import { displayPrice, promoOf } from '../../kiosk/preselect';
+import { displayPrice, hasFromPrice, promoOf } from '../../kiosk/preselect';
 import { DEFAULT_CATEGORY } from '../../kiosk/session';
 
 /** Splits a section's items into header labels and runs of cards. */
@@ -89,7 +89,7 @@ function groups(items: MenuItem[]) {
               <div class="grid" data-subgroup={g.subGroupId}>
                 {g.cards.map((item) => {
                   const promo = promoOf(item);
-                  const from = (item.variants?.length ?? 0) > 0;
+                  const from = hasFromPrice(item);
                   const eager = eagerLeft > 0;
                   if (eager) eagerLeft--;
                   const highPriority = highPriorityLeft > 0;
@@ -182,7 +182,7 @@ function groups(items: MenuItem[]) {
 .chips::-webkit-scrollbar { display: none; }
 .chip { display: inline-flex; align-items: center; gap: 8px; flex: none; height: 34px; padding: 0 18px; margin: 3px 0; background: var(--card); color: var(--ink); border: 1.5px solid var(--pink-ink); border-radius: var(--radius); font-size: 14px; font-weight: 700; line-height: 1.4; letter-spacing: .1px; white-space: nowrap; background-clip: padding-box; }
 .chip { position: relative; }
-.chip::after { content: ""; position: absolute; inset: -7px 0; }
+.chip::after { content: ""; position: absolute; inset: -3px 0; }
 .chip__check { display: none; font-size: 18px; }
 .chip[aria-pressed="true"] { background: var(--plate); border-color: var(--plate); color: var(--on-plate); padding-left: 12px; }
 .chip[aria-pressed="true"] .chip__check { display: inline-block; }
@@ -303,7 +303,7 @@ import { menuSections, type MenuItem } from '../../data/menu';
 import { cart, peso } from '../../kiosk/cart';
 import { $, $$, esc, itemThumb, itemThumbAvif } from '../../kiosk/dom';
 import { kioskSession } from '../../kiosk/session';
-import { resolvePicks, promoOf, displayPrice } from '../../kiosk/preselect';
+import { resolvePicks, promoOf, displayPrice, hasFromPrice } from '../../kiosk/preselect';
 import { glyph } from '../../kiosk/icons';
 import { resetKiosk, watchInactivity } from '../../kiosk/inactivity';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
@@ -354,10 +354,23 @@ function applyOverridesToMenu(config: MenuConfigData) {
     }
     card.hidden = false;
     const p = displayPrice(eff);
-    const from = (eff.variants?.length ?? 0) > 0;
+    const from = hasFromPrice(eff);
     const priceEl = card.querySelector('.price');
     if (priceEl) priceEl.textContent = peso(p);
     card.setAttribute('aria-label', `${eff.name}, ${from ? 'from ' : ''}${peso(p)}`);
+    // Keep the visible "From" in lockstep with the aria-label. SSR omits the
+    // span for not-from items, so create/remove it as the effective item's
+    // from-ness changes (e.g. a staff variant-price override).
+    const priceBox = card.querySelector<HTMLElement>('.card__price');
+    const fromEl = card.querySelector<HTMLElement>('.card__from');
+    if (from && !fromEl && priceBox) {
+      const span = document.createElement('span');
+      span.className = 'card__from';
+      span.textContent = 'From ';
+      priceBox.insertBefore(span, priceEl);
+    } else if (!from && fromEl) {
+      fromEl.remove();
+    }
   }
 
   const sortedCustom = Object.values(customItems).sort((a, b) =>

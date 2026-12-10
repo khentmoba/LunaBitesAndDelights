@@ -7,8 +7,11 @@ const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const STATUS_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const STATUS_RATE_WINDOW_MS = 60 * 1000;
 const STATUS_RATE_MAX = 240;
-/** Pre-auth ceiling: charges one slot per shape-valid probe before any order read. */
-export const STATUS_PROBE_RATE_MAX = 600;
+/** Pre-auth ceiling: charges one slot per shape-valid probe before any order read.
+ * Sized so legitimate receipt polling behind one carrier-NAT IP (4 polls/min/tab;
+ * ~150 concurrent tabs) can never hit it — the cap exists to bound forged-token
+ * floods, not to throttle shared-IP households. */
+export const STATUS_PROBE_RATE_MAX = 2400;
 export const STATUS_PROBE_KEY_PREFIX = 'order_status_probe:';
 
 /** Rate-limit bucket key for one pre-auth probe from `ip` (pure, testable). */
@@ -117,11 +120,13 @@ export const getOrderStatus = onCall(
     // Charge a high-ceiling pre-auth limiter before any order read, so an
     // invalid-token flood (guessed docIds, no token needed) returns
     // resource-exhausted without forcing Firestore reads at Cloud Functions
-    // speed. Every shape-valid request charges this unconditional 600/min
-    // per-IP ceiling, valid tokens included; it sits far above legitimate
-    // receipt polling (every 15s per customer) yet bounds forged-probe reads.
-    // The post-token limiter below (240/min) is the additional cap on
-    // token-valid polls only (A6, review R1 D4).
+    // speed. Every shape-valid request charges this unconditional per-IP ceiling
+    // (2400/min), valid tokens included; it sits far above legitimate receipt
+    // polling (every 15s per customer, even when many tabs share one carrier
+    // NAT) yet bounds forged-probe reads. The post-token limiter below
+    // (240/min, keyed per order) is the additional cap on token-valid polls only
+    // (A6, review R1 D4) — legit shared-IP polling is never charged against a
+    // per-IP bucket below that ceiling.
     const probeIp = clientIpFromRequest(request.rawRequest) || 'unknown';
     await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
 

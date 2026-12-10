@@ -129,6 +129,19 @@ export function displayPrice(item: MenuItem): number {
   return item.price ?? 0;
 }
 
+/**
+ * Whether the card price is a "from" price: the cheapest priced variant is
+ * below the base price (or the item has no base price at all, so the shown
+ * minimum is a variant price). Zero-price (free flavour) variants never make
+ * the shown base price a "from" price — the displayed price is then exact.
+ */
+export function hasFromPrice(item: MenuItem): boolean {
+  const variants = (item.variants ?? []).filter((v) => v.price > 0);
+  if (!variants.length) return false;
+  if (item.price === undefined || item.price === null) return true;
+  return displayPrice(item) !== item.price;
+}
+
 /** The promo tape on a card: its label, or BUY 1 TAKE 1. */
 export const promoOf = (item: MenuItem): string | null =>
   item.promoLabel ?? (item.isBuy1Take1 ? 'BUY 1 TAKE 1' : null);

@@ -18,7 +18,7 @@ globalThis.localStorage = {
   removeItem: (k) => localStore.delete(k),
 };
 
-const { resolvePicks, displayPrice } = await import('../../app/src/kiosk/preselect.ts');
+const { resolvePicks, displayPrice, hasFromPrice } = await import('../../app/src/kiosk/preselect.ts');
 const { cart, peso } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
@@ -548,6 +548,17 @@ test('a card shows its cheapest variant', () => {
   assert.equal(displayPrice({ price: 99, variants: [{ label: 'a', price: 70 }, { label: 'b', price: 60 }] }), 60);
   assert.equal(displayPrice({ price: 55, variants: [] }), 55);
   assert.equal(displayPrice({ price: null, variants: [{ label: 'a', price: 0 }] }), 0);
+});
+
+test('"From" only when a priced variant undercuts the base (or there is no base price)', () => {
+  // Priced variant below base: legitimate "From" (e.g. s1 Solo ₱60 vs B1T1 ₱99,
+  // no base price at all).
+  assert.equal(hasFromPrice({ price: null, variants: [{ label: 'Solo', price: 60 }, { label: 'Buy 1 Take 1', price: 99 }] }), true);
+  assert.equal(hasFromPrice({ price: 99, variants: [{ label: 'a', price: 70 }, { label: 'b', price: 60 }] }), true);
+  // All variants free (flavours): displayed price is exact — no "From".
+  assert.equal(hasFromPrice({ price: 50, variants: [{ label: 'Cheese', price: 0 }, { label: 'Sour Cream', price: 0 }] }), false);
+  assert.equal(hasFromPrice({ price: 99, variants: [] }), false);
+  assert.equal(hasFromPrice({ price: null, variants: [{ label: 'a', price: 0 }] }), false);
 });
 
 test('the cart merges same name and variant, and counts and totals lines', () => {

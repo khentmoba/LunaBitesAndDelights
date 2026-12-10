@@ -165,9 +165,20 @@ function row(item: CartItem): string {
 }
 
 function render() {
-  // Rebuilding the rows destroys the focused stepper button, so a keyboard or
-  // switch user would lose their place after every quantity change. Remember
-  // the focused step button and restore it (or its nearest surviving row).
+  const items = cart.items();
+  const empty = items.length === 0;
+  $<HTMLElement>('[data-empty]').hidden = !empty;
+  $<HTMLElement>('[data-filled]').hidden = empty;
+  $<HTMLElement>('[data-cancel]').hidden = empty;
+  if (empty) {
+    $('[data-rows]').innerHTML = '';
+    return;
+  }
+  const n = cart.totalCount();
+  $('[data-count]').textContent = `${n} ${n === 1 ? 'item' : 'items'}`;
+  $('[data-total]').textContent = peso(cart.totalPrice());
+  // A full rebuild destroys the focused stepper button, so remember it first
+  // (keyboard/switch users must not lose their place on add/remove).
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const activeStep = active?.closest<HTMLElement>('[data-step]');
   const activeRow = activeStep?.closest<HTMLElement>('.row');
@@ -176,19 +187,8 @@ function render() {
   const focusIndex = activeRow
     ? [...document.querySelectorAll<HTMLElement>('[data-rows] .row')].indexOf(activeRow)
     : -1;
-
-  const items = cart.items();
-  const empty = items.length === 0;
-  $<HTMLElement>('[data-empty]').hidden = !empty;
-  $<HTMLElement>('[data-filled]').hidden = empty;
-  $<HTMLElement>('[data-cancel]').hidden = empty;
-  if (empty) return;
-  const n = cart.totalCount();
-  $('[data-count]').textContent = `${n} ${n === 1 ? 'item' : 'items'}`;
-  $('[data-total]').textContent = peso(cart.totalPrice());
-  $('[data-rows]').innerHTML = items.map(row).join('');
-
-  if (focusId && focusDir) {
+  const restoreFocus = () => {
+    if (!focusId || !focusDir) return;
     const rows = [...document.querySelectorAll<HTMLElement>('[data-rows] .row')];
     const targetRow = rows.find((r) => r.dataset.id === focusId)
       ?? rows[Math.min(Math.max(focusIndex, 0), rows.length - 1)];
@@ -199,6 +199,57 @@ function render() {
       ? targetRow?.querySelector<HTMLElement>('[data-step="-1"]')
       : btn;
     fallback?.focus({ preventScroll: true });
+  };
+  // Fast path: patch rows in place when only quantities changed (the common
+  // stepper tap) — no DOM rebuild, so focus and photos survive untouched.
+  // Full rebuild when items were added/removed, or when a line's name/variant/
+  // image changed under the same id (live-config sync renames lines in place
+  // via cart.replace — the fast path must not leave stale names/aria-labels).
+  const rowsEl = $('[data-rows]');
+  const renderedRows = [...rowsEl.querySelectorAll<HTMLElement>(':scope > .row')];
+  const sameShape =
+    renderedRows.length === items.length &&
+    renderedRows.every((el, i) => {
+      const item = items[i]!;
+      if (el.dataset.id !== item.id) return false;
+      const nameEl = el.querySelector<HTMLElement>('.row__name');
+      if (nameEl && nameEl.textContent !== item.name) return false;
+      const variantEl = el.querySelector<HTMLElement>('.row__variant');
+      const wantVariant = item.variant ?? '';
+      if ((variantEl?.textContent ?? '') !== wantVariant) return false;
+      const img = el.querySelector<HTMLImageElement>('.row__thumb img');
+      if (img && item.imageUrl && !img.src.includes(item.imageUrl.split('/').pop() ?? '')) return false;
+      return true;
+    });
+  if (!sameShape) {
+    rowsEl.innerHTML = items.map(row).join('');
+    restoreFocus();
+    return;
+  }
+  let dirty = false;
+  for (const item of items) {
+    const el = renderedRows.find((r) => r.dataset.id === item.id);
+    if (!el) { dirty = true; break; }
+    const qtyEl = el.querySelector<HTMLElement>('.stepper__qty');
+    const priceEl = el.querySelector<HTMLElement>('.row__price');
+    const nextQty = String(item.quantity);
+    const nextPrice = peso(item.price * item.quantity);
+    if (qtyEl && qtyEl.textContent !== nextQty) qtyEl.textContent = nextQty;
+    if (priceEl && priceEl.textContent !== nextPrice) priceEl.textContent = nextPrice;
+    const up = el.querySelector<HTMLButtonElement>('[data-step="1"]');
+    if (up) {
+      const wasFocused = document.activeElement === up;
+      up.disabled = item.quantity >= 99;
+      // Disabling the focused "+" drops focus to body; land on "−" instead
+      // (mirrors the rebuild path's focus fallback).
+      if (wasFocused && up.disabled) {
+        el.querySelector<HTMLElement>('[data-step="-1"]')?.focus({ preventScroll: true });
+      }
+    }
+  }
+  if (dirty) {
+    rowsEl.innerHTML = items.map(row).join('');
+    restoreFocus();
   }
 }
 

@@ -557,6 +557,29 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   }
 
   function renderControls() {
+    // Targeted updates after first mount: counts/pressed state patch in place
+    // instead of rebuilding the tab/cat DOM on every render.
+    if (tabsEl.querySelector('[data-filter]')) {
+      const stats = countOverrideStats(entries, overrides, customItems);
+      const counts = { all: stats.total, added: stats.added, oos: stats.outOfStock, custom: stats.customPrice } as const;
+      for (const btn of tabsEl.querySelectorAll<HTMLButtonElement>('[data-filter]')) {
+        const id = btn.dataset.filter as MenuFilterMode;
+        const count = counts[id];
+        if (count === undefined) continue;
+        const countEl = btn.querySelector<HTMLElement>('.smenu__count');
+        if (countEl && countEl.textContent !== String(count)) countEl.textContent = String(count);
+        const active = mode === id;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('is-active', active);
+      }
+      for (const btn of catsEl.querySelectorAll<HTMLButtonElement>('[data-cat]')) {
+        const active = sectionFilter === btn.dataset.cat;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('is-active', active);
+      }
+      refreshBtn.disabled = loading || refreshing;
+      return;
+    }
     const stats = countOverrideStats(entries, overrides, customItems);
     const tabs: { id: MenuFilterMode; label: string; count: number }[] = [
       { id: 'all', label: 'All items', count: stats.total },
@@ -579,10 +602,69 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     refreshBtn.disabled = loading || refreshing;
   }
 
+  function groupedSections(list: CatalogEntry[]): { title: string; sectionId: string; entries: CatalogEntry[] }[] {
+    const grouped = new Map<string, { title: string; sectionId: string; entries: CatalogEntry[] }>();
+    for (const entry of list) {
+      let group = grouped.get(entry.sectionId);
+      if (!group) {
+        group = { title: entry.sectionTitle, sectionId: entry.sectionId, entries: [] };
+        grouped.set(entry.sectionId, group);
+      }
+      group.entries.push(entry);
+    }
+    return [...grouped.values()];
+  }
+
+  function cardHtml(entry: CatalogEntry): string {
+    return renderItemCard(entry, overrides, customItems, busyIds.has(entry.item.id), confirmDeleteId === entry.item.id, dirtyPrices);
+  }
+
+  function groupHtml(group: { title: string; sectionId: string; entries: CatalogEntry[] }): string {
+    return `<section class="smenu__group" data-section="${esc(group.sectionId)}">
+      <h2 class="smenu__sec">${esc(group.title)}</h2>
+      <div class="smenu__list">${group.entries.map((entry) => cardHtml(entry)).join('')}</div>
+    </section>`;
+  }
+
+  function emptyHtml(): string {
+    return `<div class="smenu__empty">
+        ${icon('menu_book_rounded')}
+        <p class="smenu__empty-title">No matching menu items</p>
+        <p class="smenu__empty-sub">${mode === 'added' ? 'No custom items added yet. Tap Add item above to create one.' : mode === 'oos' ? 'Nothing is marked out of stock right now.' : mode === 'custom' ? 'All built-in menu items are using their default prices.' : 'Try a different search term or section.'}</p>
+      </div>`;
+  }
+
+  function mountListFull(filtered: CatalogEntry[]) {
+    if (!filtered.length) {
+      listEl.innerHTML = emptyHtml();
+      return;
+    }
+    listEl.innerHTML = groupedSections(filtered).map((g) => groupHtml(g)).join('');
+  }
+
+  function sectionGroupEl(sectionId: string): HTMLElement | null {
+    // dataset lookup (no CSS.escape dependency; section ids are slugs anyway).
+    return [...listEl.querySelectorAll<HTMLElement>('[data-section]')].find((el) => el.dataset.section === sectionId) ?? null;
+  }
+
+  /** Updates one card in place; returns false when the card/section is not mounted. */
+  function updateCardInPlace(itemId: string): boolean {
+    const entry = byId.get(itemId);
+    if (!entry) return false;
+    const card = [...listEl.querySelectorAll<HTMLElement>('[data-menu-item]')].find((el) => el.dataset.menuItem === itemId) ?? null;
+    if (!card) return false;
+    const template = document.createElement('template');
+    template.innerHTML = cardHtml(entry);
+    const fresh = template.content.firstElementChild as HTMLElement | null;
+    if (!fresh) return false;
+    card.replaceWith(fresh);
+    return true;
+  }
+
   function renderList() {
     bannerEl.innerHTML = error ? `<p class="smenu__banner" role="alert">${esc(error)}</p>` : '';
-    // Snapshot the focused price input (if any) so a full-list re-render can
-    // restore focus/caret instead of dropping the typist out of the field.
+    // Snapshot the focused price input (if any) so a card swap can restore
+    // focus/caret instead of dropping the typist out of the field.
     const doc = listEl.ownerDocument;
     const active = doc.activeElement as HTMLElement | null;
     let focusItemId: string | null = null;
@@ -598,30 +680,60 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     }
     const filtered = filterMenuCatalog(entries, overrides, mode, sectionFilter, searchQuery, customItems);
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="smenu__empty">
-        ${icon('menu_book_rounded')}
-        <p class="smenu__empty-title">No matching menu items</p>
-        <p class="smenu__empty-sub">${mode === 'added' ? 'No custom items added yet. Tap Add item above to create one.' : mode === 'oos' ? 'Nothing is marked out of stock right now.' : mode === 'custom' ? 'All built-in menu items are using their default prices.' : 'Try a different search term or section.'}</p>
-      </div>`;
+      listEl.innerHTML = emptyHtml();
       return;
     }
-    const grouped = new Map<string, { title: string; entries: CatalogEntry[] }>();
-    for (const entry of filtered) {
-      let group = grouped.get(entry.sectionId);
-      if (!group) {
-        group = { title: entry.sectionTitle, entries: [] };
-        grouped.set(entry.sectionId, group);
+    const groups = groupedSections(filtered);
+    const mounted = listEl.querySelectorAll<HTMLElement>('[data-menu-item]').length > 0;
+    if (!mounted) {
+      mountListFull(filtered);
+    } else {
+      // Targeted update: refresh each visible card in place and reconcile
+      // group order/visibility, instead of re-serializing the whole catalog.
+      // A fallback full rebuild (a wanted section/group not mounted) skips
+      // the removal/re-append reconcile — `wanted` would be partial and the
+      // removal loop would delete freshly rebuilt groups.
+      let rebuilt = false;
+      const wanted = new Set<string>();
+      for (const g of groups) {
+        const groupEl = sectionGroupEl(g.sectionId);
+        if (!groupEl) {
+          listEl.innerHTML = groupedSections(filtered).map((x) => groupHtml(x)).join('');
+          rebuilt = true;
+          break;
+        }
+        wanted.add(g.sectionId);
+        const list = groupEl.querySelector<HTMLElement>(':scope > .smenu__list');
+        if (!list) {
+          listEl.innerHTML = groupedSections(filtered).map((x) => groupHtml(x)).join('');
+          rebuilt = true;
+          break;
+        }
+        const presentIds = [...list.querySelectorAll<HTMLElement>('[data-menu-item]')].map((c) => c.dataset.menuItem ?? '');
+        const wantedIds = g.entries.map((e) => e.item.id);
+        // Ordered compare: a reorder-only change (custom-item rename resort)
+        // must restage the group's cards, not leave stale DOM order.
+        const sameCards = presentIds.length === wantedIds.length && presentIds.every((id, i) => id === wantedIds[i]);
+        if (!sameCards) {
+          list.innerHTML = g.entries.map((entry) => cardHtml(entry)).join('');
+        } else {
+          for (const entry of g.entries) updateCardInPlace(entry.item.id);
+        }
       }
-      group.entries.push(entry);
+      if (!rebuilt) {
+        // Remove groups that fell out of the filter; hide the rest per section.
+        for (const el of [...listEl.querySelectorAll<HTMLElement>('[data-section]')]) {
+          const sid = el.dataset.section ?? '';
+          if (!wanted.has(sid)) el.remove();
+          else el.hidden = sectionFilter !== 'all' && sectionFilter !== sid;
+        }
+        // Re-append in filter order (moves are cheap; cards themselves stay).
+        for (const g of groups) {
+          const el = sectionGroupEl(g.sectionId);
+          if (el) listEl.appendChild(el);
+        }
+      }
     }
-    listEl.innerHTML = [...grouped.values()]
-      .map(
-        (g) => `<section class="smenu__group">
-          <h2 class="smenu__sec">${esc(g.title)}</h2>
-          <div class="smenu__list">${g.entries.map((entry) => renderItemCard(entry, overrides, customItems, busyIds.has(entry.item.id), confirmDeleteId === entry.item.id, dirtyPrices)).join('')}</div>
-        </section>`,
-      )
-      .join('');
     if (focusItemId) {
       const row = [...listEl.querySelectorAll<HTMLElement>('[data-price-row]')].find(
         (r) => r.dataset.itemId === focusItemId && (r.dataset.variant ?? '') === focusVariant,
