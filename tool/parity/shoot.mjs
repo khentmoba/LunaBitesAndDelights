@@ -47,6 +47,8 @@ const SCREENS = [
   { name: 'staff-console', path: '/kiosk/menu?staff=1', settle: 4000, session: () => ({}), script: "addEventListener('load', () => setTimeout(() => document.querySelector('[data-console]')?.click(), 1500));" },
   { name: 'kiosk-map', path: '/kiosk/map', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), script: () => MAP_STUBS },
   { name: 'staff-login', path: '/staff/' },
+  { name: 'staff-payments', path: '/staff/payments?staff=1', settle: 7000 },
+  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, alreadyPaid: false, paymentReview: true, checkoutSessionId: 'cs_review' } }) },
   { name: 'staff-kds', path: '/staff/kds?staff=1' },
   { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', settle: 7000 },
   { name: 'staff-analytics', path: '/staff/analytics?staff=1', settle: 7000 },
@@ -70,7 +72,7 @@ const TS_RECEIPT = {
   isWalkIn: false, orderType: 'Delivery', telegramSent: true,
 };
 const TS_PENDING = {
-  orderDocId: 'parity-order', orderId: 'LU-261115-001', amount: 263, items: TS_ITEMS,
+  orderDocId: 'parityorder', orderId: 'LU-261115-001', amount: 263, items: TS_ITEMS,
   customerName: 'Ana Reyes', customerPhone: '09171234567', receipt: TS_RECEIPT,
 };
 
@@ -145,6 +147,13 @@ try {
   const staff = await getAuth().createUser({ uid: 'staff_tester', email: 'staff@parity.test', password: 'parity-only' });
   await getAuth().setCustomUserClaims(staff.uid, { role: 'staff' });
   for (const [i, o] of SEED.entries()) await db.doc(`orders/seed${i + 1}`).set(o);
+  // Payment-exception fixtures for the staff Payments screen (audit P2-1:
+  // a dashboard-resolved exception must paint RESOLVED with no resolve button).
+  const exceptionSeed = [
+    { sessionId: 'cs_open_1', paymentId: 'pay_1', orderDocId: 'seed1', referenceNumber: 'LU-261115-001', paidCentavos: 9900, expectedCentavos: 12000, reason: 'checkout_reuse_amount_mismatch (paid=9900, expected=12000)', source: 'checkout_reuse', status: 'OPEN', lastSeenAt: new Date(today.getTime() - 30 * 60000).toISOString(), expireAt: new Date(today.getTime() + 180 * 24 * 3600000).toISOString() },
+    { sessionId: 'cs_done_1', paymentId: 'pay_2', orderDocId: 'seed2', referenceNumber: 'LU-261115-002', paidCentavos: 26300, expectedCentavos: 26300, reason: 'webhook_amount_mismatch (paid=26300, expected=26300)', source: 'webhook', status: 'RESOLVED', lastSeenAt: new Date(today.getTime() - 90 * 60000).toISOString(), expireAt: new Date(today.getTime() + 180 * 24 * 3600000).toISOString() },
+  ];
+  for (const [i, e] of exceptionSeed.entries()) await db.doc(`paymentExceptions/exc${i + 1}`).set(e);
   for (let i = 0; i < 100 && (await db.collection('kds_orders').count().get()).data().count < SEED.length; i++) await sleep(100);
 
   const { server, port } = await startEmulatorSiteServer(siteDir, { fallback404: true });
