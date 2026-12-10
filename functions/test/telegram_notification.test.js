@@ -494,6 +494,44 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     assert.ok(TELEGRAM_SEND_TIMEOUT_SECONDS * 1000 < TELEGRAM_CLAIM_TTL_MS, 'a dead lease must still become reclaimable');
   });
 
+  test('resolveTelegramAlertOrder skips terminal/missing orders on stale retries but passes fresh events through', async () => {
+    const { shouldNotifyKitchen, resolveTelegramAlertOrder } = require('../lib/orders/derived');
+    const freshSnapshot = { status: 'Pending', paymentMethod: 'Cash', totalAmount: 99, items: [] };
+    // shouldNotifyKitchen alone would let a now-Completed order through (it
+    // only excludes Cancelled); the stale re-read is the terminal guard.
+    assert.equal(shouldNotifyKitchen(undefined, freshSnapshot), true);
+
+    const dbFor = (get) => ({ collection: () => ({ doc: () => ({ get }) }) });
+    const staleEventMs = Date.now() - 11 * 60 * 1000;
+
+    // Fresh event: snapshot passes through untouched, no re-read.
+    let reads = 0;
+    const freshDb = dbFor(async () => { reads++; return { exists: true, data: () => ({ status: 'Completed' }) }; });
+    assert.strictEqual(await resolveTelegramAlertOrder(freshDb, 'ord1', freshSnapshot, Date.now()), freshSnapshot);
+    assert.equal(reads, 0, 'fresh events must not pay a re-read');
+
+    // Stale retry, order still active: fresh data is used (genuinely missed
+    // alerts past the reconciler's 6h lookback still deliver).
+    const activeFresh = { status: 'Preparing', paymentMethod: 'Cash' };
+    const activeDb = dbFor(async () => ({ exists: true, data: () => activeFresh }));
+    assert.strictEqual(await resolveTelegramAlertOrder(activeDb, 'ord1', freshSnapshot, staleEventMs), activeFresh);
+
+    // Stale retry, order completed/cancelled meanwhile: skip, no alert.
+    for (const status of ['Completed', 'Cancelled']) {
+      const terminalDb = dbFor(async () => ({ exists: true, data: () => ({ status }) }));
+      assert.strictEqual(await resolveTelegramAlertOrder(terminalDb, 'ord1', freshSnapshot, staleEventMs), null, `${status} must be skipped`);
+    }
+
+    // Stale retry, order deleted meanwhile: skip.
+    const missingDb = dbFor(async () => ({ exists: false, data: () => undefined }));
+    assert.strictEqual(await resolveTelegramAlertOrder(missingDb, 'ord1', freshSnapshot, staleEventMs), null);
+
+    // Stale retry, re-read fails: fall back to the event snapshot so the
+    // alert is attempted (claim dedupe + reconciler remain backstops).
+    const failingDb = dbFor(async () => { throw new Error('transient read failure'); });
+    assert.strictEqual(await resolveTelegramAlertOrder(failingDb, 'ord1', freshSnapshot, staleEventMs), freshSnapshot);
+  });
+
   test('native fetch Telegram client sends JSON messages without node-telegram-bot-api', async () => {
     process.env.TELEGRAM_TOKEN = 'test-token-123';
     process.env.TELEGRAM_CHAT_ID = '555';

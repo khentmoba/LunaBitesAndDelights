@@ -320,6 +320,10 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   // Truncated fast path (>MAX_SCAN_DOCS active docs): the unordered
   // status-in subset must NOT be served; the ts-ordered paged scan takes
   // over instead, so still-active tickets beyond the cap are not dropped.
+  // This scenario simulates the missing-index window: the ordered fast path
+  // fails with a missing-index error, so the fake's status query serves the
+  // whole unordered overflow window (limit ignored, as an unordered scan
+  // would) and the scan-budget truncation fallthrough takes over.
   const { MAX_SCAN_DOCS } = require('../lib/orders/kds');
   const overflowDocs = Array.from({ length: MAX_SCAN_DOCS + 1 }, (_, i) => ({
     id: `ord_overflow_${i}`,
@@ -345,16 +349,22 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   const fallthroughDb = {
     collection() {
       let whereField = null;
+      let sawOrderBy = false;
       const q = {
         where(field) {
           whereField = field;
           return q;
         },
-        orderBy() { return q; },
+        orderBy() { sawOrderBy = true; return q; },
         limit() { return q; },
         select() { return q; },
         startAfter() { return q; },
         async get() {
+          if (whereField === 'status' && sawOrderBy) {
+            const err = new Error('The query requires an index');
+            err.code = 9;
+            throw err;
+          }
           if (whereField === 'status') {
             return { empty: false, docs: overflowDocs };
           }
@@ -377,10 +387,64 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
     'truncated fast path must fall through to the ts-ordered scan, not serve the unordered subset',
   );
 
+  // Ordered fast path sentinel: Firestore never returns more docs than its
+  // limit, so exactly maxDocs + 1 docs (the sentinel hit) must report
+  // truncated=true and serve the newest maxDocs — the previous
+  // `docs.length > fastPathLimit` comparison could never fire and silently
+  // dropped older still-active tickets once the (status, ts) index deploys.
+  // This fake respects limit(n): maxDocs=3 against 10 active docs returns 4.
+  const sentinelBase = Date.parse('2026-11-24T00:00:00.000Z');
+  const sentinelDocs = Array.from({ length: 10 }, (_, i) => ({
+    id: `ord_sentinel_${i}`,
+    data: () => ({
+      orderNumber: `LU-S-${i}`,
+      status: 'Pending',
+      total: 10,
+      timestamp: new Date(sentinelBase + i * 60_000).toISOString(),
+      ts: { toDate: () => new Date(sentinelBase + i * 60_000) },
+    }),
+  }));
+  let sentinelFastPathCalls = 0;
+  const sentinelDb = {
+    collection() {
+      let sawOrderBy = false;
+      let pageLimit = null;
+      const q = {
+        where() { return q; },
+        orderBy() { sawOrderBy = true; return q; },
+        limit(n) { pageLimit = n; return q; },
+        select() { return q; },
+        startAfter() { return q; },
+        async get() {
+          if (sawOrderBy) {
+            sentinelFastPathCalls += 1;
+            const docs = sentinelDocs.slice(0, pageLimit ?? sentinelDocs.length);
+            return { empty: docs.length === 0, docs };
+          }
+          return { empty: true, docs: [] };
+        },
+      };
+      return q;
+    },
+  };
+  const sentinel = await fetchActiveOrders(sentinelDb, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 3,
+    useMirror: true,
+    nowMs: Date.parse('2026-11-25T00:00:00.000Z'),
+  });
+  assert.equal(sentinel.truncated, true, 'sentinel hit (maxDocs + 1 docs) must report truncated');
+  assert.equal(sentinel.orders.length, 3, 'ordered overflow serves exactly the newest maxDocs page');
+  assert.equal(sentinelFastPathCalls, 1, 'ordered overflow must not fall through to the paged scan');
+
   // D1: the fallthrough's first page must use the maxDocs-derived page size,
   // not collapse to 1 because the remaining scan budget is negative after
   // the truncated fast path read MAX_SCAN_DOCS + 1 docs. This mock respects
-  // limit(n) (the one above ignores it), so a page-size collapse is visible.
+  // limit(n) (the first fallthrough scenario above ignores it) but forces
+  // the unordered fallback by throwing the missing-index error on the
+  // ordered query, so the D1 budget path is exercised on the unordered
+  // branch, and a page-size collapse is visible.
   const manyOrdered = Array.from({ length: 30 }, (_, i) => ({
     id: `ord_ft_${i}`,
     data: () => ({
@@ -394,15 +458,21 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   const fallthroughDbLimitRespecting = {
     collection() {
       let whereField = null;
+      let sawOrderBy = false;
       let pageLimit = null;
       let startedAfter = null;
       const q = {
         where(field) { whereField = field; return q; },
-        orderBy() { return q; },
+        orderBy() { sawOrderBy = true; return q; },
         limit(n) { pageLimit = n; return q; },
         select() { return q; },
         startAfter(doc) { startedAfter = doc; return q; },
         async get() {
+          if (whereField === 'status' && sawOrderBy) {
+            const err = new Error('The query requires an index');
+            err.code = 9;
+            throw err;
+          }
           if (whereField === 'status') return { empty: false, docs: overflowDocs };
           const start = startedAfter ? manyOrdered.indexOf(startedAfter) + 1 : 0;
           const docs = manyOrdered.slice(start, start + (pageLimit ?? manyOrdered.length));

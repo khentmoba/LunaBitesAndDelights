@@ -417,8 +417,15 @@ export async function fetchActiveOrders(
     }
     prescanned = snapshot.docs.length;
     const lookbackMs = lookbackThreshold.getTime();
-    const truncated = snapshot.docs.length > (orderedFastPath ? fastPathLimit : MAX_SCAN_DOCS);
-    if (!truncated) {
+    // Firestore never returns more docs than its limit, so the ordered path
+    // (limit = maxDocs + 1) detects overflow by hitting the sentinel: exactly
+    // maxDocs + 1 docs means at least one more active order exists. The
+    // unordered fallback keeps the scan-budget comparison; it is ordered by
+    // nothing, so its subset cannot be served when truncated.
+    const truncated = orderedFastPath
+      ? snapshot.docs.length > maxDocs
+      : snapshot.docs.length > MAX_SCAN_DOCS;
+    if (!truncated || orderedFastPath) {
       const activeOrders = snapshot.docs
         .map((doc) => {
           const data = doc.data();
@@ -437,18 +444,20 @@ export async function fetchActiveOrders(
         .map((entry) => entry.projected);
       return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
     }
-    // The bounded fast path capped out (or the unordered fallback read the
-    // whole scan budget): its subset can miss still-active tickets entirely.
-    // Fall through to the ts-ordered paged scan below, which walks
-    // newest-first within the same scan budget.
+    // The unordered fallback read the whole scan budget: its unordered subset
+    // can miss still-active tickets entirely. Fall through to the ts-ordered
+    // paged scan below, which walks newest-first within the same scan budget.
+    // (An ordered-maxDocs overflow does not reach here: it serves the newest
+    // page above with truncated=true, so the board banner and adaptive poll
+    // backoff engage instead of silently dropping older tickets.)
     logger.warn('getActiveOrders fast path truncated; falling back to ts-ordered scan', { scanned: snapshot.docs.length });
   }
 
   const orders: Record<string, any>[] = [];
   let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
   let scanned = prescanned;
-  // The fast path only falls through when it truncated, so the scan below
-  // starts at (or just past) the budget. It may still make ONE page of reads:
+  // The unordered fast path only falls through when it truncated at the scan
+  // budget, so the scan below starts at (or just past) the budget. It may still make ONE page of reads:
   // the page size is bounded by maxDocs, and serving the newest tickets (with
   // truncated=true) beats blanking the board on every poll while the live
   // window is oversized. Worst case is 2001 + pageSize reads, not 2001 + 2000.

@@ -16,7 +16,6 @@ export const DAILY_STATS_COLLECTION = 'dailyStats';
 const EVENT_GUARD_COLLECTION = 'stats_events';
 const GUARD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const KDS_MIRROR_TTL_MS = 10 * 24 * 60 * 60 * 1000;
-const MAX_TELEGRAM_RETRY_AGE_MS = 10 * 60 * 1000;
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -126,6 +125,41 @@ export function shouldNotifyPaymentConfirmed(
   );
 }
 /**
+ * Resolves the order data used for a Telegram alert. A fresh event uses the
+ * event snapshot; a >10m-stale retry (Eventarc redelivery) re-reads the order
+ * and skips when it is missing or has reached a terminal status, so a late
+ * retry never announces "please prepare" for food that already completed or
+ * was cancelled — mirroring the reconciler's L1 re-read. A fresh read failure
+ * falls back to the event snapshot (notification claims still dedupe, and the
+ * reconciler remains the backstop).
+ */
+export async function resolveTelegramAlertOrder(
+  db: FirebaseFirestore.Firestore,
+  orderId: string,
+  after: FirebaseFirestore.DocumentData,
+  eventTimeMs: number,
+  nowMs = Date.now(),
+): Promise<FirebaseFirestore.DocumentData | null> {
+  if (nowMs - eventTimeMs <= 10 * 60 * 1000) return after;
+  try {
+    const snap = await db.collection('orders').doc(orderId).get();
+    if (!snap.exists) {
+      logger.info(`Skipping stale Telegram alert for ${orderId}: order doc no longer exists`);
+      return null;
+    }
+    const fresh = snap.data()!;
+    if (fresh.status === 'Completed' || fresh.status === 'Cancelled') {
+      logger.info(`Skipping stale Telegram alert for ${orderId}: order is already ${fresh.status}`);
+      return null;
+    }
+    return fresh;
+  } catch (err) {
+    logger.warn(`Could not re-read order ${orderId} before stale Telegram alert; using event snapshot`, err);
+    return after;
+  }
+}
+
+/**
  * Keeps derived views and notifications in step with `orders/{id}`:
  *  - `kds_orders/{id}`: staff-readable projection for real-time KDS.
  *  - `dailyStats/{date}`: per-day sales totals for reports.
@@ -197,17 +231,18 @@ export const onOrderWritten = onDocumentWritten(
       }
     });
 
-    const notifyTooOld = Date.now() - eventTimeMs > MAX_TELEGRAM_RETRY_AGE_MS;
+    // No age-based skip: the atomic claim in deliverNotificationOnce dedupes,
+    // and the reconciler only scans a 6h lookback — deferring a >10m-old event
+    // there could push a >6h-delayed event past the window and lose the alert.
+    // Stale retries still re-read the order (resolveTelegramAlertOrder) so a
+    // now-terminal order is never announced.
     const notify = shouldNotifyKitchen(before, after)
       ? (!hasTelegramConfig()
           ? Promise.resolve().then(() => {
               logger.warn(`Skipping Telegram notification for ${orderId}: TELEGRAM_TOKEN or TELEGRAM_CHAT_ID not configured`);
             })
-          : notifyTooOld
-            ? Promise.resolve().then(() => {
-                logger.warn(`Deferring stale Telegram notification retry for ${orderId} (event age > 10m) to scheduled reconciler`);
-              })
-            : notifyOrderOnce(orderId, after!).then((res) => {
+          : resolveTelegramAlertOrder(db, orderId, after!, eventTimeMs).then((fresh) =>
+              fresh ? notifyOrderOnce(orderId, fresh as Record<string, any>) : { sent: false, alreadySent: false, inFlight: false }).then((res) => {
                 if (res.inFlight) {
                   throw new Error(`Telegram notification for ${orderId} is still in-flight; retrying until settled`);
                 }
@@ -224,11 +259,7 @@ export const onOrderWritten = onDocumentWritten(
       : Promise.resolve();
 
     const notifyPayment = (shouldNotifyPaymentConfirmed(before, after) && hasTelegramConfig())
-      ? (notifyTooOld
-          ? Promise.resolve().then(() => {
-              logger.warn(`Skipping stale Telegram payment retry for ${orderId} (event age > 10m)`);
-            })
-          : notifyPaymentConfirmedOnce(orderId, after!).then((res) => {
+      ? notifyPaymentConfirmedOnce(orderId, after!).then((res) => {
               if (res.inFlight) {
                 throw new Error(`Telegram payment notification for ${orderId} is still in-flight; retrying until settled`);
               }
@@ -238,7 +269,7 @@ export const onOrderWritten = onDocumentWritten(
                 return;
               }
               throw err;
-            }))
+            })
       : Promise.resolve();
 
     const results = await Promise.allSettled([mirror, stats, notify, notifyPayment]);
