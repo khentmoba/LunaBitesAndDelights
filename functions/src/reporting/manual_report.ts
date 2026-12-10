@@ -163,6 +163,9 @@ export async function runManualSalesReport(
 }
 
 export const triggerManualReport = onCall(
+  // 120s: aggregation + a multi-chunk Telegram send can outlast the 60s
+  // default (see the claim-TTL note above); the staff client deadline is
+  // 150s so the client always outlives the server by an RTT margin.
   { secrets: [telegramToken, telegramChatIds], timeoutSeconds: 120 },
   async (request) => {
     const uid = requireStaff(request);

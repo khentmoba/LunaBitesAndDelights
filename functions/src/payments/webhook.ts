@@ -187,6 +187,7 @@ export const paymongoWebhook = onRequest(
           payments: session.payments,
           referenceNumber: refNumber,
           source: 'webhook',
+          bindingsVerified: true,
         });
         if (outcome.status === 'applied') {
           logger.info(`Order ${paid.docId} marked as PAID via verified webhook`);

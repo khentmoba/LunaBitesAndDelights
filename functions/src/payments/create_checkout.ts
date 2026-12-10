@@ -362,7 +362,8 @@ export function isOrderAlreadyPaid(orderData: Record<string, any>): boolean {
 export type CheckoutCreateLeaseOutcome =
   | { action: 'create' }
   | { action: 'in_flight' }
-  | { action: 'reuse'; sessionId: string; checkoutUrl: string };
+  | { action: 'reuse'; sessionId: string; checkoutUrl: string }
+  | { action: 'already_paid'; sessionId: string };
 
 /**
  * Acquires a short in-flight lease before calling PayMongo POST so concurrent
@@ -380,6 +381,12 @@ export async function claimCheckoutCreationLease(
       throw new HttpsError('not-found', 'Order not found');
     }
     const current = snap.data()!;
+    if (isOrderAlreadyPaid(current)) {
+      return {
+        action: 'already_paid',
+        sessionId: typeof current.checkoutSessionId === 'string' ? current.checkoutSessionId : '',
+      };
+    }
     assertOrderCheckoutEligible(current);
     const reusable = findReusableStoredCheckout(current, nowMs, supersededSessionId);
     if (reusable) {
@@ -429,20 +436,30 @@ export async function persistCheckoutSession(
   itemsTotal: number,
   nowMs = Date.now(),
   supersededSessionId?: string,
-): Promise<{ sessionId: string; checkoutUrl: string }> {
+): Promise<{ sessionId: string; checkoutUrl: string; alreadyPaid?: boolean }> {
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists) {
       throw new HttpsError('not-found', 'Order not found');
     }
     const current = snap.data()!;
+    if (isOrderAlreadyPaid(current)) {
+      // Paid between the POST and persist: do not revive AWAITING_PAYMENT on
+      // a settled order; the caller reports alreadyPaid so the shopper
+      // reaches the receipt instead of bouncing back with a live cart.
+      return {
+        sessionId: typeof current.checkoutSessionId === 'string' ? current.checkoutSessionId : '',
+        checkoutUrl: '',
+        alreadyPaid: true,
+      };
+    }
     assertOrderCheckoutEligible(current);
     const prevIds: string[] = Array.isArray(current.checkoutSessionIds)
       ? current.checkoutSessionIds.filter((s: unknown): s is string => typeof s === 'string' && s.length > 0)
       : (typeof current.checkoutSessionId === 'string' && current.checkoutSessionId.length > 0
         ? [current.checkoutSessionId]
         : []);
-    const mergedIds = Array.from(new Set([...prevIds, parsedCheckout.sessionId])).slice(-5);
+    const mergedIds = Array.from(new Set([...prevIds, parsedCheckout.sessionId])).slice(-20);
     const reusable = findReusableStoredCheckout(current, nowMs, supersededSessionId);
     if (reusable) {
       // Concurrent call won first: keep its URL as primary, but also record this session id so payment still reconciles.
@@ -594,7 +611,16 @@ export const createCheckoutSession = onCall(
             checkoutSessionId: orderData.checkoutSessionId,
           };
         }
-        throw new HttpsError('failed-precondition', 'Order is already paid');
+        // Paid money surfaced but could not attach (amount/duplicate/session
+        // refusal recorded as a durable exception). Never throw
+        // failed-precondition here: the GCash page treats it as a stale
+        // order and clears idempotency, minting a duplicate after payment.
+        // Surface paidAmountMismatch so the page keeps its pending state.
+        return {
+          success: true,
+          paidAmountMismatch: true,
+          checkoutSessionId: orderData.checkoutSessionId,
+        };
       }
       if (isCheckoutSessionReusable(liveCheck)) {
         return {
@@ -608,6 +634,13 @@ export const createCheckoutSession = onCall(
 
     const claimMs = Date.now();
     const lease = await claimCheckoutCreationLease(getFirestore(), orderRef, claimMs, supersededSessionId);
+    if (lease.action === 'already_paid') {
+      return {
+        success: true,
+        alreadyPaid: true,
+        checkoutSessionId: lease.sessionId,
+      };
+    }
     if (lease.action === 'reuse') {
       return {
         success: true,
@@ -678,6 +711,13 @@ export const createCheckoutSession = onCall(
           Date.now(),
           supersededSessionId,
         );
+        if (persisted.alreadyPaid) {
+          return {
+            success: true,
+            alreadyPaid: true,
+            checkoutSessionId: persisted.sessionId,
+          };
+        }
         resolvedSessionId = persisted.sessionId;
         resolvedCheckoutUrl = persisted.checkoutUrl;
       } catch (persistErr) {

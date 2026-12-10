@@ -104,10 +104,10 @@ export async function triggerTelegramSummary(
   telegramSummaryInFlight = true;
   paintTelegramBusy(true);
   try {
-    // 45s: the server sends to Telegram and persists with backoff after the
-    // send, which can exceed a 30s client timeout and strand the retry on the
-    // server's own per-5-minute rate limit.
-    const res = await staffCall<{ success?: boolean; message?: string }>('triggerManualReport', {}, { timeoutSecs: 45 });
+    // 150s vs the server's 120s timeout: the client must outlive the server
+    // by an RTT/cold-start margin, or it aborts a send that is still
+    // completing and strands the retry on the per-5-minute rate limit.
+    const res = await staffCall<{ success?: boolean; message?: string }>('triggerManualReport', {}, { timeoutSecs: 150 });
     if (!isAlive()) return false;
     if (!res.ok) {
       if (res.kind === 'auth') {

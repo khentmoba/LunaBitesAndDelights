@@ -647,9 +647,9 @@ export const submitFeedback = onCall(
   },
 );
 
-// 120s vs the 60s client deadline (notes.ts staffCall timeoutSecs): a cold
-// instance must not be killed at the same instant the client gives up, or a
-// completed scan loses its response. The list scan stays bounded either way.
+// 120s vs the client deadline (notes.ts staffCall timeoutSecs: 150): the
+// client outlives the server by an RTT margin, so a slow-but-completing
+// response is not discarded. The list scan stays bounded either way.
 export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (request) => {
   requireStaff(request);
   const rawStatus = typeof request.data?.status === 'string'

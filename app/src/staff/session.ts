@@ -169,16 +169,60 @@ async function bind() {
   });
 }
 
+/** Bounded backoff delays for retrying a failed `bind()` while listeners remain. */
+const BIND_RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const;
+let bindRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let bindRetryAttempt = 0;
+
+function clearBindRetry() {
+  if (bindRetryTimer !== null) {
+    clearTimeout(bindRetryTimer);
+    bindRetryTimer = null;
+  }
+}
+
+/**
+ * Binds the auth listener, retrying transient failures (e.g. a chunk that
+ * failed to load while the tablet booted offline) with bounded backoff.
+ * Emitting `null` on the first failure would strand the gate on the login
+ * screen and wipe the offline snapshot, so only exhausted retries degrade
+ * to the login screen — and a cached staff identity still paints offline.
+ */
+function bindWithRetry(): void {
+  bind().then(() => {
+    bindRetryAttempt = 0;
+  }).catch((e: unknown) => {
+    bound = false;
+    console.warn('Staff session unavailable', e);
+    if (listeners.size === 0) return;
+    const delay = BIND_RETRY_DELAYS_MS[bindRetryAttempt];
+    if (delay === undefined) {
+      const preserved = current ?? cachedStaff();
+      if (preserved) emit(preserved);
+      else emit(null);
+      return;
+    }
+    bindRetryAttempt += 1;
+    clearBindRetry();
+    bindRetryTimer = setTimeout(() => {
+      bindRetryTimer = null;
+      if (listeners.size > 0) bindWithRetry();
+    }, delay);
+  });
+}
+
 /** Calls `fn` now with the session once known, and on every change. */
 export function watchStaff(fn: Listener): () => void {
   listeners.add(fn);
   if (current !== undefined) fn(current);
-  bind().catch((e: unknown) => {
-    bound = false;
-    console.warn('Staff session unavailable', e);
-    emit(null);
-  });
-  return () => listeners.delete(fn);
+  if (!bound && bindRetryTimer === null) bindWithRetry();
+  return () => {
+    listeners.delete(fn);
+    if (listeners.size === 0) {
+      clearBindRetry();
+      bindRetryAttempt = 0;
+    }
+  };
 }
 
 export const currentStaff = (): Staff | null => current ?? cachedStaff();
