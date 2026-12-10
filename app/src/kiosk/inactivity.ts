@@ -72,7 +72,17 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
     clearInterval(tick);
     let left = COUNTDOWN_S;
     count.textContent = String(left);
-    dialog.showModal();
+    try {
+      dialog.showModal();
+    } catch {
+      // Another modal (fee sheet, item sheet) is already open: showModal()
+      // throws InvalidStateError. Do not die here — re-arm a short retry so
+      // the reset prompt appears once the other dialog closes (activity
+      // also re-arms via onActivity). Mirrors fee-sheet.ts's guard.
+      idle = window.setTimeout(() => { idle = 0; warn(); }, 1000);
+      tick = 0;
+      return;
+    }
     tick = window.setInterval(() => {
       if (left > 1) count.textContent = String(--left);
       else {

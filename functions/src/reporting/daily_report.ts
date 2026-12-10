@@ -193,7 +193,9 @@ export async function runDailySalesReport(
         lastError: String(err?.message || 'unknown').slice(0, 500),
       },
       { merge: true },
-    ).catch(() => {});
+    ).catch((e) => {
+      logger.warn(`Could not persist daily-report guard status for ${dateLabel}`, e);
+    });
     if (permanent) {
       logger.warn(`Dropping permanent Telegram error for daily report ${dateLabel}`, err);
       return { sent: false, permanentFailure: true };

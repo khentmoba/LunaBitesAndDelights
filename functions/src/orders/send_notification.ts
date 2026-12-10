@@ -96,10 +96,19 @@ export async function sendDeliveryNotification(
       // Partial photo delivery (summary caption or full message): those
       // chats still need the text leg now, so they are NOT added to this
       // call's skip set. They join the delivered set only if the text leg
-      // reaches them (or via the error merge below on text failure, so a
-      // retry does not resent the photo).
+      // reaches them.
       if (Array.isArray(photoError?.deliveredChatIds)) {
         photoDelivered = photoError.deliveredChatIds;
+      }
+      // Split mode: some chats already hold the summary photo. Persist
+      // photoSent so a retry sends them text only (`photoAlreadySent`
+      // branch) instead of resending the photo or — worse — treating them
+      // as fully delivered when the text leg then fails.
+      if (isSplitMode && photoDelivered.length > 0) {
+        sentSplitPhoto = true;
+        if (onPhotoSent) {
+          await onPhotoSent().catch((e) => logger.warn(`Could not persist photoSent for ${data.orderNumber}`, e));
+        }
       }
       logger.warn(`Photo delivery failed for ${data.orderNumber}, falling back to text`, photoError);
     }
@@ -107,16 +116,19 @@ export async function sendDeliveryNotification(
   if (sentSplitPhoto) {
     // Text leg still goes to every chat (the photo carried only the summary
     // caption). On success the photo recipients are part of the delivered
-    // set; on failure they ride in `deliveredChatIds` so the retry records
-    // them and — with `photoSent` persisted — resends text only.
+    // set. On failure they must NOT be merged into `deliveredChatIds`:
+    // they hold only the summary photo, not the itemized text, and marking
+    // them delivered makes the retry skip them (photoAlreadySent branch)
+    // so the text is lost forever. `photoSent` was persisted above, so the
+    // retry resends text only to exactly those chats.
     try {
       const res = await sendToAll(message, { skipChatIds });
       return Array.from(new Set([...photoDelivered, ...res.deliveredChatIds]));
     } catch (textErr: any) {
-      if (photoDelivered.length > 0) {
-        const textDelivered = Array.isArray(textErr?.deliveredChatIds) ? textErr.deliveredChatIds : [];
-        textErr.deliveredChatIds = Array.from(new Set([...photoDelivered, ...textDelivered]));
-      }
+      // Rethrow untouched: `textErr.deliveredChatIds` holds only chats the
+      // text leg reached this attempt. Photo-only chats stay undelivered
+      // (but photoSent-persisted) so the retry's photoAlreadySent branch
+      // sends them the itemized text instead of skipping them forever.
       throw textErr;
     }
   }

@@ -144,8 +144,12 @@ export const paymongoWebhook = onRequest(
       if (event.type === 'checkout_session.payment.paid') {
         const fetched = await fetchCheckoutSessionDetailed(sessionId, paymongoAuthHeader(true));
         if (fetched.status === 'not_found') {
-          logger.warn(`PayMongo session ${sessionId} not found — ignoring webhook`);
-          res.status(200).send('OK');
+          // Verified signature, but the session lookup 400/404s — PayMongo
+          // can lag behind its own webhooks right after a payment. This is
+          // verified money: acking 200 would drop it permanently. Ask
+          // PayMongo to redeliver (500); settlement is idempotent.
+          logger.warn(`PayMongo session ${sessionId} not found on paid webhook — asking for redelivery`);
+          res.status(500).send('Retry');
           return;
         }
         if (fetched.status !== 'ok') {
@@ -219,8 +223,12 @@ export const paymongoWebhook = onRequest(
       if (event.type === 'checkout_session.payment.failed') {
         const fetched = await fetchCheckoutSessionDetailed(sessionId, paymongoAuthHeader(true));
         if (fetched.status === 'not_found') {
-          logger.warn(`PayMongo session ${sessionId} not found — ignoring payment.failed webhook`);
-          res.status(200).send('OK');
+          // Same lookup-lag gap as payment.paid: the session may simply not
+          // be replicated yet. Redelivery is safe (markOrderPaymentFailed
+          // is session-bound) and beats leaving the order AWAITING_PAYMENT
+          // until the 24h expiry sweep.
+          logger.warn(`PayMongo session ${sessionId} not found on payment.failed webhook — asking for redelivery`);
+          res.status(500).send('Retry');
           return;
         }
         if (fetched.status !== 'ok') {

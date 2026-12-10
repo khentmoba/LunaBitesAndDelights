@@ -1901,6 +1901,54 @@ test('watchInactivity ignores duplicate warn while dialog is open without throwi
   }
 });
 
+test('watchInactivity survives showModal InvalidStateError and retries until the dialog opens', async () => {
+  // F6: another modal (fee sheet / item sheet) open when the idle timer
+  // fires makes showModal() throw; the watcher must not die — it re-arms a
+  // short retry and the prompt appears once the other dialog closes.
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/kiosk/menu',
+  });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevSessionStorage = globalThis.sessionStorage;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+
+  let blockModal = true;
+  let showModalCalls = 0;
+  dom.window.HTMLDialogElement.prototype.showModal = function showModal() {
+    showModalCalls++;
+    if (blockModal) throw new dom.window.DOMException('Already open', 'InvalidStateError');
+    this.open = true;
+  };
+  dom.window.HTMLDialogElement.prototype.close = function close() {
+    this.open = false;
+  };
+
+  try {
+    const { watchInactivity } = await import(`../../app/src/kiosk/inactivity.ts?modalretry=${Date.now()}`);
+    watchInactivity(20);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(showModalCalls >= 1, 'the idle warn attempted showModal');
+    const dialog = dom.window.document.querySelector('dialog.idle');
+    assert.ok(dialog, 'idle dialog exists');
+    assert.equal(dialog.open, false, 'dialog stays closed while another modal blocks it');
+    // The other dialog closes; the retry re-arm must open the prompt
+    // without any further user activity.
+    blockModal = false;
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(dialog.open, true, 'retry re-arm opens the idle prompt after the blocker clears');
+    dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+    assert.equal(dialog.open, false);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.sessionStorage = prevSessionStorage;
+    dom.window.close();
+  }
+});
+
 test('mountKds cleans up print slip host and body class on teardown before afterprint', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/kds',
@@ -2544,6 +2592,105 @@ export const signInWithCustomToken = async () => {};`,
     globalThis.window = prevWindow;
     if (prevLocalStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevLocalStorage;
+    dom.window.close();
+  }
+});
+
+test('watchStaff bind retry resets the ladder after exhaustion so a fresh mount retries again', async () => {
+  // F5: after BIND_RETRY_DELAYS_MS exhausts, a later mount must restart the
+  // backoff ladder (another bind attempt) instead of reading an undefined
+  // delay forever and stranding the gate on login until reload.
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/kds',
+  });
+  const prevWindow = globalThis.window;
+  globalThis.window = dom.window;
+
+  // firebaseAuth() succeeds; the dynamic import('firebase/auth') inside
+  // bind() rejects the first 4 times (initial attempt + 3 ladder retries),
+  // then succeeds. Each bind() attempt calls firebaseAuth() once, so the
+  // auth-call count tracks bind attempts.
+  let authCalls = 0;
+  globalThis.__sessionBindRetryStubs = {
+    auth: {},
+    authCalls: () => authCalls,
+    bump: () => { authCalls++; },
+    allowedFailures: 4,
+  };
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../kiosk/firebase.ts') return { url: 'stub://session-bindretry-firebase', shortCircuit: true };
+      if (specifier === 'firebase/auth') return { url: 'stub://session-bindretry-auth', shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://session-bindretry-firebase') {
+        return {
+          format: 'module',
+          source: 'export const firebaseAuth = async () => { globalThis.__sessionBindRetryStubs.bump(); return globalThis.__sessionBindRetryStubs.auth; };',
+          shortCircuit: true,
+        };
+      }
+      if (url === 'stub://session-bindretry-auth') {
+        return {
+          format: 'module',
+          // bind() does `await import('firebase/auth')` then destructures
+          // onAuthStateChanged. Evaluating this module throws while
+          // failures remain, which is exactly import() rejecting.
+          source: 'const s = globalThis.__sessionBindRetryStubs; if (s.authCalls() <= s.allowedFailures) throw new Error("chunk load failed"); export const onAuthStateChanged = (_auth, cb) => { cb(null); return () => {}; }; export const signOut = async () => {}; export const signInWithCustomToken = async () => {};',
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  const { mock } = await import('node:test');
+  mock.timers.enable({ apis: ['setTimeout'] });
+  let unsubs = [];
+  try {
+    const { watchStaff } = await import(`../../app/src/staff/session.ts?bindretry=${Date.now()}`);
+    const seen = [];
+    unsubs.push(watchStaff((s) => seen.push(s)));
+    // Flush the first failed bind (microtasks), then walk the 2s/5s/10s
+    // ladder with fake timers until it exhausts (4 failed attempts total:
+    // initial + 3 retries; `allowedFailures: 4` keeps every attempt failing).
+    // The bind() rejection chain (dynamic import + Promise.all) needs
+    // several microtask turns to reach the catch that schedules the next
+    // retry; flush generously after each tick.
+    const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+    mock.timers.tick(0);
+    await flush();
+    const afterFirst = globalThis.__sessionBindRetryStubs.authCalls();
+    assert.ok(afterFirst >= 1, 'first mount starts a bind attempt');
+    mock.timers.tick(2_000);
+    await flush();
+    mock.timers.tick(5_000);
+    await flush();
+    mock.timers.tick(10_000);
+    await flush();
+    mock.timers.tick(0);
+    await flush();
+    const exhaustedCalls = globalThis.__sessionBindRetryStubs.authCalls();
+    assert.ok(exhaustedCalls > afterFirst, `ladder retries ran (attempts=${exhaustedCalls})`);
+    // F5: a fresh mount after exhaustion must start the ladder again — one
+    // more bind attempt — instead of stranding on the dead ladder.
+    unsubs.push(watchStaff((s) => seen.push(s)));
+    mock.timers.tick(0);
+    await flush();
+    assert.ok(
+      globalThis.__sessionBindRetryStubs.authCalls() > exhaustedCalls,
+      'a fresh mount after exhaustion binds again (ladder reset)',
+    );
+    for (const u of unsubs) u();
+    unsubs = [];
+  } finally {
+    for (const u of unsubs) u();
+    mock.timers.reset();
+    hooks.deregister();
+    delete globalThis.__sessionBindRetryStubs;
+    globalThis.window = prevWindow;
     dom.window.close();
   }
 });

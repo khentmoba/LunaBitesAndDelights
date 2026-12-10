@@ -796,6 +796,151 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     }
   });
 
+  test('split-mode partial photo error persists photoSent and photo-only chats stay out of deliveredChatIds when text fails', async () => {
+    const { setBot, setTelegramRetryConfig } = require('../lib/telegram_api');
+    const { sendDeliveryNotification } = require('../lib/orders/send_notification');
+    process.env.TELEGRAM_CHAT_ID = 'owner, gc';
+    process.env.GOOGLE_MAPS_API_KEY = 'fake-map-key';
+    setTelegramRetryConfig({ maxAttempts: 1, sleep: async () => {} });
+
+    const origFetch = global.fetch;
+    let photoPersisted = false;
+    setBot({
+      sendPhoto: async (chatId) => {
+        if (chatId === 'gc') {
+          const err = new Error('ETELEGRAM: 502 Bad Gateway');
+          err.response = { statusCode: 502 };
+          throw err;
+        }
+        return { message_id: 30 };
+      },
+      sendMessage: async () => {
+        // Text leg fails for every chat on this attempt.
+        const err = new Error('ETELEGRAM: 502 Bad Gateway');
+        err.response = { statusCode: 502 };
+        throw err;
+      },
+    });
+    global.fetch = async () => ({
+      ok: true,
+      headers: { get: () => 'image/png' },
+      body: new Response(Buffer.from([137, 80, 78, 71])).body,
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+    });
+    try {
+      const longMessage = 'Itemized list:\n' + 'x'.repeat(1100);
+      let caught = null;
+      try {
+        await sendDeliveryNotification(
+          {
+            orderNumber: 'LU-SPLIT-3',
+            customerName: 'Ana',
+            orderType: 'Delivery',
+            items: [{ name: 'Burger', variant: '', price: 100, quantity: 1 }],
+            total: 100,
+            paymentMethod: 'Cash',
+            timeStr: '2026-11-22 18:00',
+            deliveryAddress: 'Purok 5',
+          },
+          longMessage,
+          9.01,
+          125.52,
+          false,
+          async () => { photoPersisted = true; },
+          [],
+        );
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught, 'the transient text failure must throw');
+      assert.equal(photoPersisted, true, 'partial photo delivery in split mode persists photoSent');
+      // owner holds only the summary photo (text leg reached nobody): it
+      // must not ride in deliveredChatIds, or the retry skips its
+      // itemized text forever.
+      assert.deepEqual(caught.deliveredChatIds ?? [], [], 'photo-only chats stay undelivered on the error path');
+    } finally {
+      global.fetch = origFetch;
+      delete process.env.GOOGLE_MAPS_API_KEY;
+      setBot(null);
+      setTelegramRetryConfig(null);
+    }
+  });
+
+  test('split-mode: text-leg failure after photo success does not mark photo-only chats delivered; retry sends text without resending photo', async () => {
+    const { setBot, setTelegramRetryConfig } = require('../lib/telegram_api');
+    const { sendDeliveryNotification } = require('../lib/orders/send_notification');
+    process.env.TELEGRAM_CHAT_ID = 'owner, gc';
+    process.env.GOOGLE_MAPS_API_KEY = 'fake-map-key';
+    setTelegramRetryConfig({ maxAttempts: 1, sleep: async () => {} });
+
+    const origFetch = global.fetch;
+    const photoTargets = [];
+    const textTargets = [];
+    let textFails = true;
+    setBot({
+      sendPhoto: async (chatId) => {
+        photoTargets.push(chatId);
+        return { message_id: 20 };
+      },
+      sendMessage: async (chatId) => {
+        textTargets.push(chatId);
+        if (textFails) {
+          const err = new Error('ETELEGRAM: 502 Bad Gateway');
+          err.response = { statusCode: 502 };
+          throw err;
+        }
+        return { message_id: 21 };
+      },
+    });
+    global.fetch = async () => ({
+      ok: true,
+      headers: { get: () => 'image/png' },
+      body: new Response(Buffer.from([137, 80, 78, 71])).body,
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+    });
+    try {
+      const longMessage = 'Itemized list:\n' + 'x'.repeat(1100);
+      const data = {
+        orderNumber: 'LU-SPLIT-2',
+        customerName: 'Ana',
+        orderType: 'Delivery',
+        items: [{ name: 'Burger', variant: '', price: 100, quantity: 1 }],
+        total: 100,
+        paymentMethod: 'Cash',
+        timeStr: '2026-11-22 18:00',
+        deliveryAddress: 'Purok 5',
+      };
+      let photoPersisted = false;
+      const onPhotoSent = async () => { photoPersisted = true; };
+
+      // Attempt 1: photo reaches both chats, text leg fails transiently.
+      let caught = null;
+      try {
+        await sendDeliveryNotification(data, longMessage, 9.01, 125.52, false, onPhotoSent, []);
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught, 'first attempt must throw so the caller retries');
+      assert.equal(photoPersisted, true, 'photo side effect is persisted before the text leg');
+      // Photo-only chats must NOT be reported delivered: their itemized text
+      // never landed. Merging them into deliveredChatIds makes the retry
+      // skip them in photoAlreadySent mode and the text is lost forever.
+      assert.deepEqual(caught.deliveredChatIds ?? [], [], 'photo-only chats stay undelivered so the retry sends them the itemized text');
+
+      // Retry (photoSent persisted): text goes to both chats, photo not resent.
+      textFails = false;
+      const delivered = await sendDeliveryNotification(data, longMessage, 9.01, 125.52, true, onPhotoSent, caught.deliveredChatIds ?? []);
+      assert.deepEqual(delivered, ['owner', 'gc']);
+      assert.deepEqual(photoTargets, ['owner', 'gc'], 'photo is not resent on the retry');
+      assert.deepEqual(textTargets, ['owner', 'gc', 'owner', 'gc'], 'both chats receive the itemized text on the retry');
+    } finally {
+      global.fetch = origFetch;
+      delete process.env.GOOGLE_MAPS_API_KEY;
+      setBot(null);
+      setTelegramRetryConfig(null);
+    }
+  });
+
   test('partial multi-chat transient failure throws with deliveredChatIds and skipChatIds resumes without duplicates', async () => {
     const { sendToAll, setBot, setTelegramRetryConfig } = require('../lib/telegram_api');
     process.env.TELEGRAM_CHAT_ID = 'owner, gc, owner';

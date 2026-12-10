@@ -166,6 +166,62 @@ test('evaluateProdConfigHealth names a missing key instead of calling it unrestr
   assert.match(restricted.issues.join('\n'), /missing required referrers: lunabitesanddelights\.firebaseapp\.com\/\*/);
 });
 
+test('evaluateProdConfigHealth flags missing composite indexes and TTL overrides declared in firestore.indexes.json', () => {
+  const declaredIndexes = [
+    { collectionGroup: 'customer_feedback', fields: ['status:ASCENDING', 'createdAt:DESCENDING'] },
+    { collectionGroup: 'kds_orders', fields: ['status:ASCENDING', 'ts:DESCENDING'] },
+  ];
+  const declaredTtl = ['expenses', 'rate_limits', 'login_attempts'];
+  const base = {
+    firestoreRules: { matchesRepoFirestoreRules: true },
+    staffAuthSigning: { hasTokenCreatorRole: true },
+    firebaseAuth: { initialized: true },
+    firebaseWebApiKey: { present: true, allowsCanonicalHosts: true, allowedReferrers: ['lunabitesanddelights.web.app/*', 'lunabitesanddelights.firebaseapp.com/*'] },
+  };
+
+  // Healthy: every declared index is live. The live side includes the
+  // API-appended `__name__:DESCENDING` field main() strips before matching;
+  // the report-shape fixtures here model the post-strip live fields.
+  const healthy = evaluateProdConfigHealth({
+    ...base,
+    compositeIndexes: [
+      { collectionGroup: 'customer_feedback', state: 'READY', fields: ['status:ASCENDING', 'createdAt:DESCENDING', '__name__:DESCENDING'] },
+      { collectionGroup: 'kds_orders', state: 'READY', fields: ['status:ASCENDING', 'ts:DESCENDING', '__name__:DESCENDING'] },
+    ],
+    ttlOverrides: declaredTtl.map((collectionGroup) => ({ collectionGroup, fieldPath: 'expireAt', ttl: true })),
+  }, { declaredIndexes, declaredTtl });
+  assert.equal(healthy.ok, true, `healthy report must pass: ${healthy.issues.join('; ')}`);
+
+  // Missing composite + still-building composite both flag.
+  const missing = evaluateProdConfigHealth({
+    ...base,
+    compositeIndexes: [
+      { collectionGroup: 'kds_orders', state: 'CREATING', fields: ['status:ASCENDING', 'ts:DESCENDING'] },
+    ],
+    ttlOverrides: declaredTtl.map((collectionGroup) => ({ collectionGroup, fieldPath: 'expireAt', ttl: true })),
+  }, { declaredIndexes, declaredTtl });
+  assert.equal(missing.ok, false);
+  assert.match(missing.issues.join('\n'), /customer_feedback/);
+  assert.match(missing.issues.join('\n'), /kds_orders/);
+
+  // Missing TTL overrides flag (collections grow unbounded without them).
+  const missingTtl = evaluateProdConfigHealth({
+    ...base,
+    compositeIndexes: [
+      { collectionGroup: 'customer_feedback', state: 'READY', fields: ['status:ASCENDING', 'createdAt:DESCENDING'] },
+      { collectionGroup: 'kds_orders', state: 'READY', fields: ['status:ASCENDING', 'ts:DESCENDING'] },
+    ],
+    ttlOverrides: [{ collectionGroup: 'expenses', fieldPath: 'expireAt', ttl: true }],
+  }, { declaredIndexes, declaredTtl });
+  assert.equal(missingTtl.ok, false);
+  assert.match(missingTtl.issues.join('\n'), /rate_limits/);
+  assert.match(missingTtl.issues.join('\n'), /login_attempts/);
+
+  // No declared set (legacy callers/tests) keeps the previous behavior.
+  const legacy = evaluateProdConfigHealth({ ...base });
+  assert.equal(legacy.ok, true);
+});
+
 test('evaluateProdConfigHealth distinguishes a missing browser key from an unrestricted one', () => {
   const base = {
     firestoreRules: { matchesRepoFirestoreRules: true },

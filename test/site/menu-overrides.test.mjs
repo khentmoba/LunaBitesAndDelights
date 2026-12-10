@@ -717,6 +717,60 @@ test('fetchPublicMenuConfig reads the slim doc first and falls back to the full 
   assert.ok(calls[1].includes('menuOverrides'), 'fallback targets the full endpoint');
 });
 
+test('fetchMenuConfig negative-caches a missing slim doc briefly, then refetches after the window', async () => {
+  // Fresh module instance: caches are module-level and warm from earlier tests.
+  const fresh = await import(`../../app/src/kiosk/menu-overrides.ts?neg-cache=${Date.now()}`);
+  const prevFetch = globalThis.fetch;
+  const slimEndpoint = fresh.menuPublicEndpoint();
+  const fullEndpoint = fresh.menuOverridesEndpoint();
+  let slimCalls = 0;
+  const docFor = (marker) => ({
+    fields: {
+      items: {
+        mapValue: {
+          fields: {
+            e6: { mapValue: { fields: { price: { integerValue: String(marker) } } } },
+          },
+        },
+      },
+      customItems: { mapValue: { fields: {} } },
+    },
+  });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('menuPublic')) {
+      slimCalls += 1;
+      // Unseeded slim doc: 404 on the first probes, then "seeded" with data.
+      if (slimCalls <= 2) return { status: 404, ok: false, json: async () => ({}) };
+      return { status: 200, ok: true, json: async () => docFor(11) };
+    }
+    return { status: 200, ok: true, json: async () => docFor(22) };
+  };
+  try {
+    // First call probes the slim doc (404) and falls back to the full doc.
+    const first = await fresh.fetchPublicMenuConfig(globalThis.fetch);
+    assert.deepEqual(first.items, { e6: { price: 22 } }, 'missing slim doc falls back to the full doc');
+    assert.equal(slimCalls, 1);
+    // Repeat calls inside the negative-cache window must not re-probe the
+    // slim endpoint: each probe used to re-download the full ~900 KB doc.
+    const second = await fresh.fetchPublicMenuConfig(globalThis.fetch);
+    assert.deepEqual(second.items, { e6: { price: 22 } });
+    assert.equal(slimCalls, 1, 'the 404 is negative-cached within the window');
+    // A caller that explicitly bypasses the cache still re-probes.
+    const bypassed = await fresh.fetchPublicMenuConfig(globalThis.fetch, { bypassCache: true });
+    assert.deepEqual(bypassed.items, { e6: { price: 22 } });
+    assert.equal(slimCalls, 2, 'bypassCache re-probes the slim endpoint');
+    // On a fresh module instance (empty caches) the now-seeded slim doc is
+    // trusted directly, without touching the full doc.
+    const fresh2 = await import(`../../app/src/kiosk/menu-overrides.ts?neg-cache2=${Date.now() + 1}`);
+    const seeded = await fresh2.fetchPublicMenuConfig(globalThis.fetch);
+    assert.deepEqual(seeded.items, { e6: { price: 11 } }, 'seeded slim doc is trusted without the fallback');
+    void fullEndpoint;
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
 test('mergeSlimCustomMenuItems applies slim prices, preserves known photos, and drops deleted items', () => {
   const imgA = 'data:image/webp;base64,AAAA';
   const current = {
