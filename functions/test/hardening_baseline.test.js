@@ -67,10 +67,27 @@ function ttlCollectionsFromSources(sources) {
       if (method === 'collection') return stringValue(node.arguments[0]);
       return undefined;
     };
-    const containsExpireAt = (node) => {
+    const containsExpireAt = (node, depth = 0) => {
+      if (depth > 6 || !node) return false;
       if (ts.isIdentifier(node)) {
         const declaration = findDeclaration(node, node.text);
-        return Boolean(declaration?.initializer && containsExpireAt(declaration.initializer));
+        return Boolean(declaration?.initializer && containsExpireAt(declaration.initializer, depth + 1));
+      }
+      if (ts.isCallExpression(node)) {
+        // withStatus(prior, failed) returns `record` or `{...record, status}`:
+        // following args alone misses it, so also look inside a same-scope
+        // arrow-function declaration's body.
+        if (node.arguments.some((arg) => containsExpireAt(arg, depth + 1))) return true;
+        if (ts.isIdentifier(node.expression)) {
+          const declaration = findDeclaration(node.expression, node.expression.text);
+          const init = declaration?.initializer;
+          if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
+            && containsExpireAt(init.body, depth + 1)) return true;
+        }
+        return false;
+      }
+      if (ts.isConditionalExpression(node)) {
+        return containsExpireAt(node.whenTrue, depth + 1) || containsExpireAt(node.whenFalse, depth + 1);
       }
       if (!ts.isObjectLiteralExpression(node)) return false;
       return node.properties.some((property) => {
@@ -80,24 +97,65 @@ function ttlCollectionsFromSources(sources) {
             : '';
           return name === 'expireAt';
         }
-        return ts.isSpreadAssignment(property) && containsExpireAt(property.expression);
+        return ts.isSpreadAssignment(property) && containsExpireAt(property.expression, depth + 1);
       });
     };
 
-    const visit = (node) => {
-      const isWrite = ts.isCallExpression(node)
-        && ts.isPropertyAccessExpression(node.expression)
-        && ['set', 'create', 'add'].includes(node.expression.name.text);
-      if (isWrite) {
-        const ref = node.arguments.length > 1 ? node.arguments[0] : node.expression.expression;
-        const data = node.arguments.length > 1 ? node.arguments[1] : node.arguments[0];
-        if (data && containsExpireAt(data)) {
-          const collection = collectionForRef(ref);
-          assert.ok(collection, `Could not resolve expireAt write collection in ${fileName}`);
-          collections.add(collection);
+    // Writes inside transaction callbacks reference outer-scope `ref`/`record`
+    // variables; findDeclaration from the call site cannot see them. Track
+    // enclosing function scopes so collectionForRef/containsExpireAt resolve.
+    let scopeStack = [];
+    const withScope = (node, fn) => {
+      const isScope = ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)
+        || ts.isArrowFunction(node) || ts.isMethodDeclaration(node) || ts.isBlock(node);
+      if (!isScope) { fn(); return; }
+      scopeStack = [...scopeStack, node];
+      try { fn(); } finally { scopeStack = scopeStack.slice(0, -1); }
+    };
+    const lookupIn = (scope, name) => {
+      const statements = scope.statements || (scope.body && ts.isBlock(scope.body) ? scope.body.statements : []);
+      for (const statement of statements) {
+        if (!ts.isVariableStatement(statement)) continue;
+        for (const declaration of statement.declarationList.declarations) {
+          if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return declaration;
         }
       }
-      ts.forEachChild(node, visit);
+      return undefined;
+    };
+    const resolveDeclaration = (node, name) => {
+      for (let i = scopeStack.length - 1; i >= 0; i--) {
+        const found = lookupIn(scopeStack[i], name);
+        if (found) return found;
+      }
+      return findDeclaration(node, name);
+    };
+
+    const visit = (node) => {
+      withScope(node, () => {
+        const isWrite = ts.isCallExpression(node)
+          && ts.isPropertyAccessExpression(node.expression)
+          && ['set', 'create', 'add'].includes(node.expression.name.text);
+        if (isWrite) {
+          const ref = node.arguments.length > 1 ? node.arguments[0] : node.expression.expression;
+          const data = node.arguments.length > 1 ? node.arguments[1] : node.arguments[0];
+          const hasTtl = data && (
+            containsExpireAt(data)
+            || (ts.isIdentifier(data) && resolveDeclaration(data, data.text)?.initializer
+              && containsExpireAt(resolveDeclaration(data, data.text).initializer))
+            || (ts.isCallExpression(data) && resolveDeclaration(data.expression, data.expression.text)?.initializer
+              && containsExpireAt(resolveDeclaration(data.expression, data.expression.text).initializer.body ?? resolveDeclaration(data.expression, data.expression.text).initializer))
+          );
+          if (hasTtl) {
+            const resolvedRef = ts.isIdentifier(ref)
+              ? (resolveDeclaration(ref, ref.text)?.initializer ?? ref)
+              : ref;
+            const collection = collectionForRef(resolvedRef);
+            assert.ok(collection, `Could not resolve expireAt write collection in ${fileName}`);
+            collections.add(collection);
+          }
+        }
+        ts.forEachChild(node, visit);
+      });
     };
     visit(source);
   }

@@ -23,11 +23,25 @@ const ORDER_TYPES = new Set(['Pickup', 'Delivery', 'Walk-In', 'Others']);
 const PAYMENT_METHODS = new Set(['Cash', 'GCash']);
 const PH_MOBILE_RE = /^(\+?63|0)9\d{9}$/;
 const PLACE_ORDER_RATE_WINDOW_MS = 5 * 60 * 1000;
-const PLACE_ORDER_RATE_MAX = 20;
+/** Per-IP ceiling: the pre-validation flood brake. Raised from 20 — many
+ *  distinct customers share carrier-NAT / office / school IPs at lunch rush,
+ *  and the per-phone budget below is what actually throttles a person. */
+const PLACE_ORDER_IP_RATE_MAX = 100;
+/** Per-IP+phone budget once the phone is validated: throttles one person
+ *  reordering in a loop without locking out neighbours on the same IP. */
+const PLACE_ORDER_PHONE_RATE_MAX = 10;
 
 export function isValidPhMobile(phone: string): boolean {
   const compact = phone.trim().replace(/[\s-]/g, '');
   return PH_MOBILE_RE.test(compact);
+}
+
+/** Rate-limit key component for a validated PH mobile: '+639…' digit form, so
+ *  '09171234567', '+639171234567', and '63 917 123 4567' share one budget. */
+export function phoneRateKeyPart(phone: string): string {
+  const compact = phone.trim().replace(/[\s-]/g, '');
+  const digits = compact.startsWith('+') ? compact.slice(1) : compact;
+  return digits.startsWith('63') ? digits : `63${digits.replace(/^0/, '')}`;
 }
 
 // Kitchen bases, mirroring app/src/kiosk/order.ts (STORE / BASE2). The
@@ -384,25 +398,33 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   const role = (request.auth?.token as any)?.role;
   const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
   const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
-  const rateLimitKey = `orders:place:${clientIp}`;
+  const ipRateLimitKey = `orders:place:ip:${clientIp}`;
+  // Refund bookkeeping: every charge made below is recorded here and released
+  // by refundRateSlot() when this call turns out to be an idempotent retry.
+  const chargedKeys: string[] = [];
   let rateCharged = false;
   if (!isStaff) {
+    // Pre-validation per-IP flood brake (raised ceiling — see the constant).
     await enforceFixedWindowRateLimit(
-      rateLimitKey,
-      PLACE_ORDER_RATE_MAX,
+      ipRateLimitKey,
+      PLACE_ORDER_IP_RATE_MAX,
       PLACE_ORDER_RATE_WINDOW_MS,
       'Too many orders submitted from this connection. Please wait a few minutes.',
     );
+    chargedKeys.push(ipRateLimitKey);
     rateCharged = true;
   }
   // An idempotent retry of an already-committed order is not a new order: refund
-  // its slot so timed-out-but-saved submissions cannot lock out a shared-IP
+  // its slots so timed-out-but-saved submissions cannot lock out a shared-IP
   // (carrier NAT / shop Wi-Fi) connection. Genuinely distinct orders keep the charge.
   const refundRateSlot = async (): Promise<void> => {
     if (!rateCharged) return;
     rateCharged = false;
     // Window-scoped: a retry deduped in a later window refunds nothing.
-    await releaseWindowSlot(rateLimitKey, PLACE_ORDER_RATE_WINDOW_MS).catch(() => {});
+    for (const key of chargedKeys) {
+      await releaseWindowSlot(key, PLACE_ORDER_RATE_WINDOW_MS).catch(() => {});
+    }
+    chargedKeys.length = 0;
   };
 
   const type = cleanStr(d.type, 16, 'type');
@@ -424,6 +446,23 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
 
   if (!isStaff && !isValidPhMobile(customerPhone)) {
     throw new HttpsError('invalid-argument', 'Valid PH mobile number is required');
+  }
+
+  // Per-person budget, charged only now that the phone is validated: distinct
+  // customers behind one carrier-NAT IP no longer lock each other out — each
+  // IP+phone pair gets its own budget, while one phone looping orders from
+  // one connection still throttles. Keyed by IP+phone (not phone alone) so a
+  // stranger who knows a customer's number cannot burn that customer's budget
+  // from a different network.
+  if (!isStaff) {
+    const phoneRateLimitKey = `orders:place:phone:${clientIp}:${phoneRateKeyPart(customerPhone)}`;
+    await enforceFixedWindowRateLimit(
+      phoneRateLimitKey,
+      PLACE_ORDER_PHONE_RATE_MAX,
+      PLACE_ORDER_RATE_WINDOW_MS,
+      'Too many orders submitted from this number. Please wait a few minutes.',
+    );
+    chargedKeys.push(phoneRateLimitKey);
   }
 
   if (!isStaff && type === 'Delivery' && customerAddress.length === 0) {
