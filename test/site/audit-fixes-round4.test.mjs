@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { localStamp, sliceCodeUnits } from '../../app/src/kiosk/order.ts';
 import { normalizeDraft } from '../../app/src/kiosk/handoff.ts';
 import { formatNoteTime } from '../../app/src/staff/notes.ts';
@@ -49,4 +50,23 @@ test('normalizeDraft truncates address without splitting a surrogate pair (BUG-4
   assert.ok(draft, 'draft normalizes');
   assert.equal(draft.address.length, 299);
   assert.doesNotMatch(draft.address, /[\uD800-\uDFFF]/);
+});
+
+test('staff filter bars do not declare tab semantics without tabpanels (audit 2026-12-10)', () => {
+  // Notes, Payments, and Menu Manager filter bars render pressed-toggle
+  // buttons in a group, not tablist/tab: there are no tabpanels, no
+  // aria-controls, and no arrow-key pattern, so tab roles would announce
+  // semantics that do not exist. The KDS board is the real tab pattern and
+  // keeps its roles.
+  const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  for (const rel of ['../../app/src/staff/notes.ts', '../../app/src/staff/payments.ts', '../../app/src/staff/menu-manager.ts']) {
+    const src = read(rel);
+    assert.doesNotMatch(src, /role="tablist"/, `${rel} must not declare a tablist without tabpanels`);
+    assert.doesNotMatch(src, /role="tab"/, `${rel} must not declare tabs without tabpanels`);
+    assert.doesNotMatch(src, /aria-selected=/, `${rel} toggle buttons use aria-pressed`);
+    assert.match(src, /aria-pressed=/, `${rel} filter buttons expose pressed state`);
+  }
+  const kds = read('../../app/src/staff/kds.ts');
+  assert.match(kds, /role="tablist"/);
+  assert.match(kds, /role="tabpanel"/);
 });

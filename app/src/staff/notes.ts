@@ -128,10 +128,10 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
   function render() {
     const visible = filter === 'all' ? notes : notes.filter((n) => n.status === filter);
 
-    const filterBar = `<div class="snotes__filters" role="tablist" aria-label="Filter customer notes">
-      <button type="button" role="tab" class="snotes__tab${filter === 'open' ? ' is-active' : ''}" aria-selected="${filter === 'open'}" data-filter="open">Open <span class="snotes__count">${counts.open}</span></button>
-      <button type="button" role="tab" class="snotes__tab${filter === 'done' ? ' is-active' : ''}" aria-selected="${filter === 'done'}" data-filter="done">Done <span class="snotes__count">${counts.done}</span></button>
-      <button type="button" role="tab" class="snotes__tab${filter === 'all' ? ' is-active' : ''}" aria-selected="${filter === 'all'}" data-filter="all">All <span class="snotes__count">${counts.total}</span></button>
+    const filterBar = `<div class="snotes__filters" role="group" aria-label="Filter customer notes">
+      <button type="button" class="snotes__tab${filter === 'open' ? ' is-active' : ''}" aria-pressed="${filter === 'open'}" data-filter="open">Open <span class="snotes__count">${counts.open}</span></button>
+      <button type="button" class="snotes__tab${filter === 'done' ? ' is-active' : ''}" aria-pressed="${filter === 'done'}" data-filter="done">Done <span class="snotes__count">${counts.done}</span></button>
+      <button type="button" class="snotes__tab${filter === 'all' ? ' is-active' : ''}" aria-pressed="${filter === 'all'}" data-filter="all">All <span class="snotes__count">${counts.total}</span></button>
     </div>`;
 
     if (loading && notes.length === 0) {

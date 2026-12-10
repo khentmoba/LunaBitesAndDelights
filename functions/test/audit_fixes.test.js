@@ -20,9 +20,35 @@ const {
   orderPayloadFingerprint,
 } = require('../lib/orders/place_order');
 const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+const { isGcashEnabled } = require('../lib/util/gcash');
 const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
 const { isValidPhMobile, phoneRateKeyPart } = require('../lib/orders/place_order');
 const { evaluateProdConfigHealth } = require('../scripts/check-prod-config');
+
+test('GCash kill switch: off by default, on only for the explicit true value (audit 2026-12-10)', () => {
+  assert.equal(isGcashEnabled({}), false);
+  assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: '' }), false);
+  assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: 'false' }), false);
+  assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: 'yes' }), false);
+  assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: 'true' }), true);
+  assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: ' TRUE ' }), true);
+  // Both entry points refuse new GCash work while the switch is off, so a
+  // direct callable call cannot drive the dormant pipeline past the
+  // disabled UI tile. Each check sits after its fast path (D1): placeOrder
+  // after the idempotent dedupe branch, createCheckoutSession after the
+  // alreadyPaid return, so orders minted while the switch was on still
+  // dedupe/receipt instead of bouncing the shopper into a duplicate.
+  const placeSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/orders/place_order.ts'), 'utf8');
+  assert.match(placeSrc, /paymentMethod === 'GCash' && !isGcashEnabled\(\)/);
+  const gateAt = placeSrc.indexOf("paymentMethod === 'GCash' && !isGcashEnabled()");
+  const dedupeAt = placeSrc.indexOf('deduplicated via idempotencyKey');
+  assert.ok(gateAt > dedupeAt, 'placeOrder GCash gate must follow the idempotent dedupe return');
+  const checkoutSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/payments/create_checkout.ts'), 'utf8');
+  assert.match(checkoutSrc, /if \(!isGcashEnabled\(\)\) \{\s*throw new HttpsError\('failed-precondition', 'GCash payment is not available yet/);
+  const checkoutGateAt = checkoutSrc.indexOf('if (!isGcashEnabled())');
+  const alreadyPaidAt = checkoutSrc.indexOf('if (isOrderAlreadyPaid(orderData)) {');
+  assert.ok(checkoutGateAt > alreadyPaidAt, 'createCheckoutSession GCash gate must follow the alreadyPaid return');
+});
 
 test('REL-2: the per-person budget key is scoped to IP+phone (D1)', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/orders/place_order.ts'), 'utf8');

@@ -415,13 +415,13 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     </div>
     <div data-menu-editor></div>
     <div class="smenu__controls">
-      <div class="smenu__tabs" role="tablist" aria-label="Filter menu items" data-menu-tabs></div>
+      <div class="smenu__tabs" role="group" aria-label="Filter menu items" data-menu-tabs></div>
       <div class="smenu__search">
         ${icon('search_rounded')}
         <input type="search" placeholder="Search item name (e.g. Choco Oreo, Couple Snack Combo)..." aria-label="Search menu items" data-menu-search>
         <button type="button" class="smenu__clear" data-search-clear aria-label="Clear search" hidden>${icon('close')}</button>
       </div>
-      <div class="smenu__cats" role="tablist" aria-label="Menu sections" data-menu-cats></div>
+      <div class="smenu__cats" role="group" aria-label="Menu sections" data-menu-cats></div>
     </div>
     <div data-menu-banner></div>
     <div data-menu-list></div>
@@ -555,14 +555,14 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     ];
     tabsEl.innerHTML = tabs
       .map(
-        (t) => `<button type="button" role="tab" aria-selected="${mode === t.id ? 'true' : 'false'}" class="smenu__tab${mode === t.id ? ' is-active' : ''}" data-filter="${t.id}"><span>${t.label}</span><span class="smenu__count">${t.count}</span></button>`,
+        (t) => `<button type="button" aria-pressed="${mode === t.id ? 'true' : 'false'}" class="smenu__tab${mode === t.id ? ' is-active' : ''}" data-filter="${t.id}"><span>${t.label}</span><span class="smenu__count">${t.count}</span></button>`,
       )
       .join('');
 
     const cats = [{ id: 'all', title: 'All sections' }, ...menuSections.map((s) => ({ id: s.id, title: s.title }))];
     catsEl.innerHTML = cats
       .map(
-        (c) => `<button type="button" role="tab" aria-selected="${sectionFilter === c.id ? 'true' : 'false'}" class="smenu__cat${sectionFilter === c.id ? ' is-active' : ''}" data-cat="${esc(c.id)}">${esc(c.title)}</button>`,
+        (c) => `<button type="button" aria-pressed="${sectionFilter === c.id ? 'true' : 'false'}" class="smenu__cat${sectionFilter === c.id ? ' is-active' : ''}" data-cat="${esc(c.id)}">${esc(c.title)}</button>`,
       )
       .join('');
     refreshBtn.disabled = loading || refreshing;

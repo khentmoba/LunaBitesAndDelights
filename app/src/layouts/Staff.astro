@@ -1,9 +1,12 @@
 ---
 import '../kiosk/tokens.css';
 // The workspace swaps screens inside one document, so every staff screen's
-// stylesheet has to be in the document that arrives first: a later screen's
-// <head> never loads. Together they are ~13 KB gzipped, and a shift now
-// downloads them once instead of once per page.
+// stylesheet has to be requested by the document that arrives first: a later
+// screen's <head> never loads. These stay external (hashed /_astro/*.css with
+// a 1-year immutable cache header) instead of inline: the same ~77 KB of CSS
+// then downloads once per deploy instead of once per cold page load, and only
+// the first document's stylesheet is ever fetched. Together they are ~13 KB
+// gzipped.
 import '../staff/staff.css';
 import '../staff/kds.css';
 import '../staff/reports.css';

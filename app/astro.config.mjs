@@ -83,7 +83,7 @@ export default defineConfig({
   outDir: process.env.LUNA_APP_OUT_DIR || '../build/app',
   output: 'static',
   compressHTML: true,
-  build: { format: 'directory', inlineStylesheets: 'always' },
+  build: { format: 'directory', inlineStylesheets: 'auto' },
   trailingSlash: 'ignore',
   devToolbar: { enabled: false },
   integrations: [modulepreloadStaticImports()],

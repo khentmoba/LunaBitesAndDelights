@@ -11,6 +11,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.GCLOUD_PROJECT?.startsW
 }
 
 const PROJECT = process.env.GCLOUD_PROJECT;
+// GCash is kill-switched off by default (audit 2026-12-10); this suite
+// exercises the enabled pipeline (unpaid orders stay out of kds_orders etc.),
+// so test:derived passes LUNA_GCASH_ENABLED=true through to both processes.
 initializeApp({ projectId: PROJECT });
 const db = getFirestore();
 const FUNCTIONS = `http://${process.env.FUNCTIONS_EMULATOR_HOST || '127.0.0.1:5001'}/${PROJECT}/us-central1`;
