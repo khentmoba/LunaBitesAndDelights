@@ -24,6 +24,7 @@ const { placeOrder } = require('../lib/orders/place_order');
 const { updateOrderFees } = require('../lib/orders/fees');
 const { submitFeedback, updateFeedbackStatus } = require('../lib/feedback/notes');
 const { verifyCheckoutPayment } = require('../lib/payments/verify_payment');
+const { getOrderStatus } = require('../lib/orders/order_status');
 
 // firebase-functions v2 exports keep the resolved options on the callable
 // (`__endpoint.timeoutSeconds`); pin the F4/F3 headroom so a refactor that
@@ -36,7 +37,7 @@ const { verifyCheckoutPayment } = require('../lib/payments/verify_payment');
 const TIMED_CALLABLES = {
   getActiveOrders, getSalesAnalytics, getLifetimeSalesReport, placeOrder,
   updateOrderStatus, updateOrderFees, submitFeedback, verifyCheckoutPayment,
-  updateFeedbackStatus,
+  updateFeedbackStatus, getOrderStatus,
   updateMenuOverride, saveCustomMenuItem, deleteCustomMenuItem,
 };
 for (const [name, fn] of Object.entries(TIMED_CALLABLES)) {

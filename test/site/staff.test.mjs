@@ -831,6 +831,13 @@ test('createKdsFeed restarts its live listener when the History toggle flips (F3
   await new Promise((r) => setTimeout(r, 0));
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(starts, 3, 'toggling back must re-register the status-filtered listener');
+  // D1: the toggle restart tears listener timers down — the 6h lookback
+  // interval must survive it (re-armed), or the live window anchor freezes.
+  // Advancing one full refresh period fires it (the fake clock steps each
+  // interval, so assert growth, not an exact count).
+  const beforeLookback = starts;
+  clock.advance(6 * 60 * 60 * 1000);
+  assert.ok(starts > beforeLookback, 'lookback refresh still fires after History toggles');
   feed.dispose();
 });
 
@@ -2933,6 +2940,90 @@ test('openStaffConsole signs out and closes on auth-expired triggerManualReport'
     assert.equal(onLogoutCalls, 1, 'auth failure notifies host via onLogout()');
     assert.equal(dom.window.document.querySelector('dialog.scon'), null, 'dialog closes on auth failure');
     assert.match(snacks[0]?.msg ?? '', /Staff session expired \(unauthenticated\)/);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__consoleStubs;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    dom.window.close();
+  }
+});
+
+test('openStaffConsole sends the picked past date as dateLabel to triggerManualReport (F9)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  dom.window.HTMLDialogElement.prototype.showModal = function showModal() { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function close() {
+    this.open = false;
+    this.dispatchEvent(new dom.window.Event('close'));
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+
+  const calls = [];
+  globalThis.__consoleStubs = {
+    callFn: async (name, data) => {
+      calls.push({ name, data });
+      return { success: true, message: 'SUCCESS' };
+    },
+    logout: async () => {},
+    snack: () => {},
+  };
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/console.ts') || context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
+        if (specifier === './console.css') return { url: 'stub://console-css', shortCircuit: true };
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://console-firebase', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://console-session', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://console-snackbar', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://console-css') return { format: 'module', source: '', shortCircuit: true };
+      if (url === 'stub://console-firebase') {
+        return { format: 'module', source: 'export const callFn = (...a) => globalThis.__consoleStubs.callFn(...a);', shortCircuit: true };
+      }
+      if (url === 'stub://console-session') {
+        return {
+          format: 'module',
+          source: `
+            export const fnError = (e) => e && e.code ? { code: String(e.code).replace(/^functions\\//, ''), message: e.message || e.code } : null;
+            export const isAuthCode = (c) => c === 'unauthenticated' || c === 'permission-denied';
+            export const logout = () => globalThis.__consoleStubs.logout();
+          `,
+          shortCircuit: true,
+        };
+      }
+      if (url === 'stub://console-snackbar') {
+        return { format: 'module', source: 'export const snack = (...a) => globalThis.__consoleStubs.snack(...a);', shortCircuit: true };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { openStaffConsole, phtDateLabelOf } = await import(`../../app/src/staff/console.ts?t=${Date.now() + 1}`);
+    openStaffConsole(() => {});
+    const dialog = dom.window.document.querySelector('dialog.scon');
+    assert.ok(dialog, 'staff console dialog opens');
+
+    const yesterday = phtDateLabelOf(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    const input = dialog.querySelector('#scon-report-date');
+    assert.ok(input, 'past-day resend date input renders');
+    input.value = yesterday;
+    input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    dialog.querySelector('[data-act="report"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const report = calls.find((c) => c.name === 'triggerManualReport');
+    assert.ok(report, 'triggerManualReport is called');
+    assert.equal(report.data?.dateLabel, yesterday, 'picked past date flows to the callable as dateLabel (F9)');
   } finally {
     hooks.deregister();
     delete globalThis.__consoleStubs;
