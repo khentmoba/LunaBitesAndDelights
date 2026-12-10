@@ -34,6 +34,48 @@ type DashboardPayload = {
   orders: Tile[];
 };
 
+export interface PaymentExceptionTile {
+  id: string;
+  sessionId: string;
+  orderDocId: string;
+  referenceNumber: string;
+  paidCentavos: number | null;
+  expectedCentavos: number | null;
+  reason: string;
+  lastSeenAt: string;
+}
+
+/** One verified-payment exception as the dashboard card shows it. */
+export function paymentExceptionTile(e: Record<string, unknown>): PaymentExceptionTile {
+  const centavos = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const seen = new Date(String(e.lastSeenAt ?? ''));
+  return {
+    id: String(e.id ?? ''),
+    sessionId: String(e.sessionId ?? ''),
+    orderDocId: String(e.orderDocId ?? ''),
+    referenceNumber: String(e.referenceNumber ?? ''),
+    paidCentavos: centavos(e.paidCentavos),
+    expectedCentavos: centavos(e.expectedCentavos),
+    reason: String(e.reason ?? ''),
+    lastSeenAt: Number.isNaN(seen.getTime()) ? '' : localStamp(seen),
+  };
+}
+
+const pesoFromCentavos = (centavos: number | null): string =>
+  centavos === null ? '—' : `₱${(centavos / 100).toFixed(2)}`;
+
+/** Queue line (reason, amounts, session) for one payment exception. */
+export function paymentExceptionLine(e: PaymentExceptionTile): string {
+  const bits = [
+    e.reason || 'unattached payment',
+    `paid ${pesoFromCentavos(e.paidCentavos)}`,
+    e.expectedCentavos !== null ? `expected ${pesoFromCentavos(e.expectedCentavos)}` : '',
+    e.referenceNumber ? `ref ${e.referenceNumber}` : '',
+    e.sessionId ? `session ${e.sessionId}` : '',
+  ].filter(Boolean);
+  return bits.join(' · ');
+}
+
 // Date-scoped so yesterday's payload never paints as today's after midnight.
 function dashboardCacheKey(): string {
   return `dashboard:${phtDateLabel(new Date())}`;
@@ -87,6 +129,10 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   let lastRenderSig = '';
   let disposed = false;
   let fetchSeq = 0;
+  let exceptions: PaymentExceptionTile[] = [];
+  let exceptionsError: string | null = null;
+  let exceptionsLoading = false;
+  let resolvingId: string | null = null;
 
   root.innerHTML = `<div class="staff-shell">${staffNav('dashboard', getStaff())}<main class="dash" data-dash></main></div>`;
   const unbindNav = bindStaffNav(root, getStaff);
@@ -172,6 +218,50 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     allOrders = null;
     loading = false;
     if (!disposed) render();
+    void loadExceptions();
+  }
+
+  async function loadExceptions() {
+    if (!getStaff() || exceptionsLoading) return;
+    exceptionsLoading = true;
+    const res = await staffCall<{ success?: boolean; exceptions?: Record<string, unknown>[] }>(
+      'getPaymentExceptions',
+      { status: 'OPEN', limit: 20 },
+      { prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
+    );
+    exceptionsLoading = false;
+    if (disposed) return;
+    if (!res.ok) {
+      if (res.kind === 'auth') return;
+      exceptionsError = res.message;
+      render();
+      return;
+    }
+    exceptions = (res.data.exceptions ?? []).map(paymentExceptionTile);
+    exceptionsError = null;
+    render();
+  }
+
+  async function resolveException(tile: PaymentExceptionTile) {
+    if (resolvingId || !tile.sessionId) return;
+    resolvingId = tile.id;
+    render();
+    const res = await staffCall<{ success?: boolean; status?: string }>(
+      'resolvePaymentException',
+      { sessionId: tile.sessionId },
+      { prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
+    );
+    resolvingId = null;
+    if (disposed) return;
+    if (!res.ok) {
+      if (res.kind === 'auth') return;
+      render();
+      snack(res.message, { color: ERROR, square: true });
+      return;
+    }
+    exceptions = exceptions.filter((e) => e.id !== tile.id);
+    render();
+    snack('Payment exception resolved.', { color: SUCCESS, square: true });
   }
 
   function stat(label: string, value: string, ico: IconName, color: string) {
@@ -183,7 +273,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const auth = error !== null && errorIsAuth;
     const recent = orders.slice(0, 10);
     const sendingReport = isTelegramSummaryInFlight();
-    const sig = JSON.stringify({ stats, recent, error, auth, loading: loading && !hasCachedData, sendingReport, admin: staff?.isAdmin === true, user: staff?.username ?? '' });
+    const sig = JSON.stringify({ stats, recent, error, auth, loading: loading && !hasCachedData, sendingReport, admin: staff?.isAdmin === true, user: staff?.username ?? '', exceptions, exceptionsError, resolvingId });
     if (sig === lastRenderSig) return;
     lastRenderSig = sig;
     const activeAct = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('button[data-act]')?.dataset.act ?? null;
@@ -230,6 +320,24 @@ ${loading ? '<div class="dprogress" role="progressbar" aria-label="Loading dashb
 <div class="dgrid dgrid--actions">
   ${ACTIONS.map((a) => `<button type="button" class="wcard daction" data-act="${a.act}" style="--c:${a.color}"${a.act === 'telegram' && sendingReport ? ' aria-busy="true" aria-disabled="true"' : ''}><span class="tint-box">${icon(a.act === 'telegram' && sendingReport ? 'hourglass_empty_rounded' : a.icon)}</span><span class="daction__title">${a.act === 'telegram' && sendingReport ? 'Sending...' : a.title}</span><span class="daction__sub">${a.sub}</span></button>`).join('')}
 </div>
+${
+  exceptions.length || exceptionsError
+    ? `<h2 class="dsec">PAYMENT EXCEPTIONS</h2>
+<div class="pexceptions">
+  ${
+    exceptionsError
+      ? `<div class="derr" role="alert">${icon('warning_amber_rounded')}<span class="derr__text">${esc(exceptionsError)}</span><button type="button" class="dtext" data-act="retry-exceptions">RETRY</button></div>`
+      : exceptions.map((e) => `<article class="pexception" data-exc-id="${esc(e.id)}">
+    <div class="pexception__main">
+      <p class="pexception__line">${esc(paymentExceptionLine(e))}</p>
+      <p class="pexception__meta">${e.lastSeenAt ? `Seen ${esc(e.lastSeenAt)}` : ''}</p>
+    </div>
+    <button type="button" class="dtext" data-act="resolve-exception" data-exc-session="${esc(e.sessionId)}" data-exc-id="${esc(e.id)}"${resolvingId === e.id ? ' disabled' : ''}>${resolvingId === e.id ? 'RESOLVING…' : 'MARK RESOLVED'}</button>
+  </article>`).join('')
+  }
+</div>`
+    : ''
+}
 <div class="dsec-row">
   <h2 class="dsec">RECENT ORDERS</h2>
   ${recent.length ? '<button type="button" class="dtext" data-act="history">View all</button>' : ''}
@@ -378,6 +486,12 @@ ${
     if (!t || t.hasAttribute('disabled') || t.getAttribute('aria-disabled') === 'true') return;
     const act = t.dataset.act;
     if (act === 'refresh' || act === 'retry') void fetchData();
+    else if (act === 'retry-exceptions') void loadExceptions();
+    else if (act === 'resolve-exception') {
+      const sessionId = t.dataset.excSession ?? '';
+      const tile = exceptions.find((e) => e.sessionId === sessionId);
+      if (tile) void resolveException(tile);
+    }
     else if (act === 'signin') void logout();
     else if (act === 'logout') {
       cart.clear();

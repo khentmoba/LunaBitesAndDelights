@@ -261,7 +261,7 @@ import { openFeeSheet } from '../../kiosk/fee-sheet';
 import { feesTotal, normalizeFeeList, type OrderFee } from '../../kiosk/fees';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
-import { DRAFT, PENDING, RECEIPT, load, resolveStaffCheckoutSync, save, type CheckoutDraft } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, resolveStaffCheckoutSync, save, type CheckoutDraft } from '../../kiosk/handoff';
 import { menuItems } from '../../data/menu';
 import { submitCheckoutOrder } from '../../kiosk/checkout-submit';
 import {
@@ -483,7 +483,7 @@ function renderForm() {
 
 /** Runs on first load and when the page comes back from the map or GCash. */
 function restore() {
-  const saved = load<CheckoutDraft>(DRAFT);
+  const saved = normalizeDraft(load(DRAFT));
   draft = { ...fresh(), ...saved };
   draft.fees = normalizeFeeList(draft.fees);
   if (isStaff && !saved) {

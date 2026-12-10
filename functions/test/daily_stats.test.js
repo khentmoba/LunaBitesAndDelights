@@ -3,7 +3,7 @@ const assert = require('node:assert');
 
 const {
   contributionOf, dayDeltas, daysFromOrders, emptyDay, applyToDay,
-  dayFromDoc, lifetimeReportFromDays, salesAnalyticsFromDay, incrementPayload,
+  dayFromDoc, lifetimeReportFromDays, salesAnalyticsFromDay, incrementPayload, statsItemKey,
 } = require('../lib/reporting/daily_stats');
 const { itemKey, emptyChannel, addToChannel, isCountableOrder } = require('../lib/util');
 
@@ -391,6 +391,30 @@ test('contributionOf and finiteNumber tolerate malformed items and non-finite nu
   assert.strictEqual(stringy.items.Bad.qty, 1);
 });
 
+test('statsItemKey strips Firestore-reserved characters so custom names cannot poison the stats write', () => {
+  assert.strictEqual(statsItemKey('Luna Special No. 1', ''), 'Luna Special No∕ 1');
+  assert.strictEqual(statsItemKey('A/B ~ C * D [E]', ''), 'A∕B ∕ C ∕ D ∕E∕');
+  assert.strictEqual(statsItemKey('__proto__', ''), '∕∕proto∕∕');
+  assert.strictEqual(statsItemKey('__reserved__', 'Large'), '__reserved__ (Large)', 'variant suffix breaks the reserved pattern, key stays');
+  assert.strictEqual(statsItemKey('Shawarma Wrap', 'Large'), 'Shawarma Wrap (Large)', 'built-in keys stay unchanged');
+  assert.strictEqual(statsItemKey('', ''), 'Unknown');
+});
+
+test('contributionOf keeps dotted custom items under a Firestore-safe key', () => {
+  const c = contributionOf({
+    dateLabel: '2026-12-10',
+    paymentMethod: 'Cash',
+    status: 'Completed',
+    totalAmount: 150,
+    items: [{ name: 'Luna Special No. 1', variant: '', price: 75, quantity: 2 }],
+  });
+  assert.ok(c);
+  assert.deepStrictEqual(Object.keys(c.items), ['Luna Special No∕ 1']);
+  assert.strictEqual(c.items['Luna Special No∕ 1'].name, 'Luna Special No. 1', 'display name keeps the dot');
+  const payload = incrementPayload({ ...emptyDay('2026-12-10'), revenue: 150, orders: 1, itemsSold: 2, items: c.items });
+  assert.ok(Object.prototype.hasOwnProperty.call(payload.items, 'Luna Special No∕ 1'));
+});
+
 test('daily stats aggregation handles Object.prototype item names safely', () => {
   const orders = [
     {
@@ -409,7 +433,10 @@ test('daily stats aggregation handles Object.prototype item names safely', () =>
   const day = days.get('2026-11-24');
   assert.strictEqual(day.items.constructor.qty, 2);
   assert.strictEqual(day.items.toString.qty, 1);
-  assert.strictEqual(Object.prototype.hasOwnProperty.call(day.items, '__proto__'), true);
+  // `__proto__` is a reserved pattern for Firestore map keys, so statsItemKey
+  // remaps it before any write; the in-memory slot stays a plain own property.
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(day.items, '∕∕proto∕∕'), true);
+  assert.strictEqual(day.items['∕∕proto∕∕'].name, '__proto__');
   assert.strictEqual(Object.getPrototypeOf(day.items), Object.prototype);
 
   const analytics = salesAnalyticsFromDay('2026-11-24', day);

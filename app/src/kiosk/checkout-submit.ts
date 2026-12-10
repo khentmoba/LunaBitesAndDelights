@@ -28,6 +28,27 @@ import {
   type PaymentMethod,
 } from './order.ts';
 
+/**
+ * Server validation messages a shopper can act on as written. Anything else
+ * keeps the generic copy, so internal wording never reaches the kiosk.
+ */
+const SAFE_SERVER_MESSAGE = /order total is too large|a fee |fees can |each fee|fees must be a list|at most \d+ fees|valid PH mobile|delivery (map pin|address) is required|invalid (order type|payment method)/i;
+
+/** 'YYYY-MM-DD  HH:MM' in Philippine time, matching the server's day stamp. */
+function phtStamp(ms: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const v = (type: string): string => parts.find((p) => p.type === type)?.value ?? '';
+  return `${v('year')}-${v('month')}-${v('day')}  ${v('hour')}:${v('minute')}`;
+}
+
 export interface CheckoutSubmitInput {
   items: CartItem[];
   orderType: OrderType;
@@ -141,6 +162,7 @@ export async function submitCheckoutOrder(
   let serverCustomerName: string | undefined;
   let serverCustomerPhone: string | undefined;
   let serverCustomerAddress: string | undefined;
+  let serverTimestampMs: number | undefined;
 
   {
     // Always call placeOrder — including a GCash retry that already has a
@@ -166,6 +188,9 @@ export async function submitCheckoutOrder(
     if (result.customerName) serverCustomerName = result.customerName;
     if (result.customerPhone) serverCustomerPhone = result.customerPhone;
     if (result.customerAddress) serverCustomerAddress = result.customerAddress;
+    if (typeof result.timestampMs === 'number' && Number.isFinite(result.timestampMs)) {
+      serverTimestampMs = result.timestampMs;
+    }
   }
 
   if (docId === null) {
@@ -206,6 +231,12 @@ export async function submitCheckoutOrder(
       };
     }
     if (errorCode === 'invalid-argument') {
+      // Exact server wording the shopper can act on (order ceiling, fee rules,
+      // phone, pin). Price and variant wording is handled below with the cart
+      // resync, so those stay out of this pass-through.
+      if (errorMessage && SAFE_SERVER_MESSAGE.test(errorMessage)) {
+        return { kind: 'retry', message: errorMessage, clearPending: false };
+      }
       // A price or variant mismatch means the deployed menu moved under a stale
       // kiosk bundle. The name/phone copy sends the customer in circles; the only
       // recovery is to drop the stale cart and pick again — but only when the
@@ -253,7 +284,8 @@ export async function submitCheckoutOrder(
     customerPhone: receiptCustomerPhone,
     items: receiptItems,
     total,
-    timeStr,
+    timeStr: serverTimestampMs !== undefined ? phtStamp(serverTimestampMs) : timeStr,
+    ...(serverTimestampMs !== undefined ? { serverTimeMs: serverTimestampMs } : {}),
     isWalkIn: order.type === 'Walk-In',
     orderType: order.type,
     ...(serverFees.length ? { fees: serverFees } : {}),

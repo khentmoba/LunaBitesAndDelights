@@ -7,7 +7,7 @@
     },
     {
       "step": "right PIN",
-      "reachedKdsMs": 622,
+      "reachedKdsMs": 626,
       "snack": "Welcome, anna! (STAFF)",
       "authUser": {
         "uid": "staff_anna",
@@ -58,6 +58,16 @@
         "LU-E2E-001"
       ],
       "screenshot": "ts-staff-e2e-dashboard-1440.png"
+    },
+    {
+      "step": "payment exception",
+      "line": "amount_mismatch · paid ₱99.00 · expected ₱120.00 · ref LU-E2E-EXC · session cs_e2e_exc_1",
+      "screenshot": "ts-staff-e2e-payment-exception-1440.png"
+    },
+    {
+      "step": "payment exception resolved",
+      "savedStatus": "RESOLVED",
+      "cardGone": true
     },
     {
       "step": "logout",

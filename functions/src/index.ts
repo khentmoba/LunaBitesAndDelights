@@ -21,7 +21,7 @@ export { getLifetimeSalesReport } from './reporting/lifetime_report';
 export { createCheckoutSession } from './payments/create_checkout';
 export { verifyCheckoutPayment } from './payments/verify_payment';
 export { paymongoWebhook } from './payments/webhook';
-export { getPaymentExceptions } from './payments/payment_exceptions';
+export { getPaymentExceptions, resolvePaymentException } from './payments/payment_exceptions';
 export { submitFeedback, getCustomerFeedback, updateFeedbackStatus, reconcileFeedbackTelegram } from './feedback/notes';
 export {
   updateMenuOverride,

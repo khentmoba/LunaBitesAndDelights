@@ -239,6 +239,21 @@ export function fulfilmentChanged(
   return storedLat !== next.lat || storedLng !== next.lng;
 }
 
+/** Millisecond time from a stored order timestamp (Firestore Timestamp, Date, or epoch number), else null. */
+export function storedTimestampMs(raw: unknown): number | null {
+  if (!raw) return null;
+  const r = raw as { toMillis?: unknown; seconds?: unknown; _seconds?: unknown; toDate?: unknown };
+  if (typeof r.toMillis === 'function') {
+    const ms = (r.toMillis as () => number)();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.getTime() : null;
+  const seconds = typeof r.seconds === 'number' ? r.seconds : typeof r._seconds === 'number' ? r._seconds : null;
+  if (seconds !== null && Number.isFinite(seconds)) return seconds * 1000;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  return null;
+}
+
 /**
  * Builds the Pending-only correction write for a deduped retry: persisted
  * contact + fulfilment details, applied to both the order doc and its KDS
@@ -540,6 +555,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           customerPhone: persistContact ? customerPhone : String(fresh.customerPhone ?? ''),
           customerAddress: persistContact ? customerAddressForHash : String(fresh.customerAddress ?? ''),
           statusToken: typeof fresh.statusToken === 'string' && fresh.statusToken ? fresh.statusToken : '',
+          timestampMs: storedTimestampMs(fresh.timestamp),
         };
       });
       if (outcome) {
@@ -555,6 +571,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           customerName: outcome.customerName,
           customerPhone: outcome.customerPhone,
           customerAddress: outcome.customerAddress,
+          ...(outcome.timestampMs !== null && outcome.timestampMs !== undefined ? { timestampMs: outcome.timestampMs } : {}),
           ...(outcome.statusToken ? { statusToken: outcome.statusToken } : {}),
         };
       }
@@ -667,6 +684,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
             customerName: String(deduped.customerName ?? ''),
             customerPhone: String(deduped.customerPhone ?? ''),
             customerAddress: String(deduped.customerAddress ?? ''),
+            timestampMs: storedTimestampMs(deduped.timestamp),
             ...(typeof deduped.statusToken === 'string' && deduped.statusToken ? { statusToken: deduped.statusToken } : {}),
           };
         }
@@ -768,6 +786,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
           customerPhone: persistContact ? customerPhone : String(existing.customerPhone ?? ''),
           customerAddress: persistContact ? payload.customerAddress : String(existing.customerAddress ?? ''),
           statusToken: typeof existing.statusToken === 'string' ? existing.statusToken : '',
+          timestampMs: storedTimestampMs(existing.timestamp),
         };
       }
       tx.set(ref, { ...payload, idempotencyHash });
@@ -777,6 +796,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
       return {
         deduplicated: false, orderId, totalAmount, items, fees, statusToken,
         customerName: payload.customerName, customerPhone: payload.customerPhone, customerAddress: payload.customerAddress,
+        timestampMs: nowTs.toMillis(),
       };
     });
     if (outcome.deduplicated) {
@@ -792,6 +812,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
         customerName: outcome.customerName,
         customerPhone: outcome.customerPhone,
         customerAddress: outcome.customerAddress,
+        ...(outcome.timestampMs !== null && outcome.timestampMs !== undefined ? { timestampMs: outcome.timestampMs } : {}),
         ...(outcome.statusToken ? { statusToken: outcome.statusToken } : {}),
       };
     }
@@ -799,6 +820,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     return {
       success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken,
       customerName: payload.customerName, customerPhone: payload.customerPhone, customerAddress: payload.customerAddress,
+      timestampMs: nowTs.toMillis(),
     };
   }
 
@@ -816,5 +838,6 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   return {
     success: true, docId: ref.id, orderId, totalAmount, items, fees, statusToken,
     customerName: payload.customerName, customerPhone: payload.customerPhone, customerAddress: payload.customerAddress,
+    timestampMs: nowTs.toMillis(),
   };
 });

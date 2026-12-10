@@ -163,7 +163,7 @@ export async function runManualSalesReport(
 }
 
 export const triggerManualReport = onCall(
-  { secrets: [telegramToken, telegramChatIds] },
+  { secrets: [telegramToken, telegramChatIds], timeoutSeconds: 120 },
   async (request) => {
     const uid = requireStaff(request);
     await enforceFixedWindowRateLimit(

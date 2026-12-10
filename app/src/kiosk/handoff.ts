@@ -1,7 +1,7 @@
 // What one kiosk page hands the next. Each page is its own document, so these
 // ride in sessionStorage.
-import type { OrderItem, OrderType, PaymentMethod } from './order';
-import { isOrderFee, type OrderFee } from './fees.ts';
+import { STORE, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
+import { isOrderFee, normalizeFeeList, type OrderFee } from './fees.ts';
 
 /** The checkout form, kept while the shopper visits the map or GCash and comes back. */
 export interface CheckoutDraft {
@@ -36,6 +36,8 @@ export interface Receipt {
   items: OrderItem[];
   total: number;
   timeStr: string;
+  /** Server placement time (ms since epoch); older receipts only carry timeStr. */
+  serverTimeMs?: number;
   isWalkIn: boolean;
   orderType: OrderType;
   /** Legacy receipts carried a Telegram flag the server never reported; accepted on read, no longer written. */
@@ -89,6 +91,49 @@ function validItem(value: unknown): boolean {
     && typeof i.quantity === 'number' && Number.isFinite(i.quantity);
 }
 
+const strOr = (value: unknown, fallback: string, max: number): string =>
+  typeof value === 'string' ? value.slice(0, max) : fallback;
+
+const numOr = (value: unknown, fallback: number, min: number, max: number): number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+
+/**
+ * Normalizes a stored checkout draft: fields the shopper typed keep only
+ * the parts that are still strings, enums fall back to their defaults and
+ * coordinates outside the valid ranges lose their pin. A hand-edited or
+ * legacy shape then degrades to a blank-looking draft instead of wedging
+ * the map page or the checkout submit.
+ */
+export function normalizeDraft(raw: unknown): CheckoutDraft | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Partial<CheckoutDraft>;
+  const lat = numOr(d.lat, NaN, -90, 90);
+  const lng = numOr(d.lng, NaN, -180, 180);
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
+  const pending = (value: unknown): string | null =>
+    typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : null;
+  const out: CheckoutDraft = {
+    name: strOr(d.name, '', 100),
+    phone: strOr(d.phone, '', 32),
+    address: strOr(d.address, '', 300),
+    orderType: d.orderType === 'Pickup' || d.orderType === 'Delivery' || d.orderType === 'Walk-In' || d.orderType === 'Others'
+      ? d.orderType
+      : 'Pickup',
+    paymentMethod: d.paymentMethod === 'GCash' ? 'GCash' : 'Cash',
+    lat: hasCoords ? lat : STORE.lat,
+    lng: hasCoords ? lng : STORE.lng,
+    pinned: hasCoords && d.pinned === true,
+    distance: numOr(d.distance, 0, 0, 500),
+    pendingDocId: pending(d.pendingDocId),
+    pendingNumber: pending(d.pendingNumber),
+    ...(typeof d.pendingCart === 'string' ? { pendingCart: d.pendingCart.slice(0, 4096) } : {}),
+    ...(typeof d.idempotencyKey === 'string' && d.idempotencyKey.length <= 128 ? { idempotencyKey: d.idempotencyKey } : {}),
+    ...(typeof d.gcashCancelled === 'boolean' ? { gcashCancelled: d.gcashCancelled } : {}),
+    ...(Array.isArray(d.fees) ? { fees: normalizeFeeList(d.fees) } : {}),
+  };
+  return out;
+}
+
 /** sessionStorage is user-writable and survives app updates: reject bad shapes. */
 export function validReceipt(value: unknown): value is Receipt {
   if (!value || typeof value !== 'object') return false;
@@ -99,6 +144,7 @@ export function validReceipt(value: unknown): value is Receipt {
     && typeof r.customerPhone === 'string'
     && typeof r.timeStr === 'string'
     && typeof r.total === 'number' && Number.isFinite(r.total)
+    && (r.serverTimeMs === undefined || (typeof r.serverTimeMs === 'number' && Number.isFinite(r.serverTimeMs)))
     && (r.orderType === 'Pickup' || r.orderType === 'Delivery' || r.orderType === 'Walk-In' || r.orderType === 'Others')
     && typeof r.isWalkIn === 'boolean'
     && (r.telegramSent === undefined || typeof r.telegramSent === 'boolean')

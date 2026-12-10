@@ -113,7 +113,7 @@ body { overflow: hidden; }
 
 <script>
 import { $, esc } from '../../kiosk/dom';
-import { DRAFT, load, save, type CheckoutDraft } from '../../kiosk/handoff';
+import { DRAFT, load, normalizeDraft, save, type CheckoutDraft } from '../../kiosk/handoff';
 import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
@@ -122,7 +122,7 @@ import { snack } from '../../kiosk/snackbar';
 
 const ERROR = '#B3261E';
 
-const draft = load<CheckoutDraft>(DRAFT);
+const draft = normalizeDraft(load(DRAFT));
 let address = draft?.address ?? '';
 let addressShort = address;
 let lat = draft?.lat ?? STORE.lat;
@@ -430,17 +430,16 @@ async function confirm() {
     address.length > 0 &&
     Math.abs(resolvedLat - lat) < 1e-6 &&
     Math.abs(resolvedLng - lng) < 1e-6;
-  if (!alreadyResolved) {
-    const resolved = await fetchAddress(lat, lng);
-    if (!resolved) {
-      loading = false;
-      render();
-      return;
+  try {
+    if (!alreadyResolved) {
+      const resolved = await fetchAddress(lat, lng);
+      if (!resolved) return;
     }
+  } finally {
+    loading = false;
+    render();
   }
-  loading = false;
-  render();
-  const base: CheckoutDraft = load<CheckoutDraft>(DRAFT) ?? {
+  const base: CheckoutDraft = normalizeDraft(load(DRAFT)) ?? {
     name: '', phone: '', address: '', orderType: 'Delivery', paymentMethod: 'Cash',
     lat: STORE.lat, lng: STORE.lng, pinned: false, distance: 0, pendingDocId: null, pendingNumber: null,
   };

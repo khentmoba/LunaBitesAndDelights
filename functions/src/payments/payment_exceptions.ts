@@ -1,7 +1,7 @@
 import { getFirestore } from 'firebase-admin/firestore';
-import { onCall } from 'firebase-functions/v2/https';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { requireStaff } from '../util/security';
-import { PAYMENT_EXCEPTIONS_COLLECTION } from './paymongo';
+import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';
 
 export const PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT = 100;
 
@@ -118,4 +118,18 @@ export const getPaymentExceptions = onCall(async (request) => {
     success: true,
     exceptions: docs.slice(0, limit).map((doc) => normalizePaymentExceptionDoc(doc.id, doc.data())),
   };
+});
+
+/** Marks one OPEN exception RESOLVED (staff only); RESOLVED is terminal for the writer. */
+export const resolvePaymentException = onCall(async (request) => {
+  const uid = requireStaff(request);
+  const sessionId = typeof request.data?.sessionId === 'string' ? request.data.sessionId.trim().slice(0, 128) : '';
+  if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
+  const count = Number(request.data?.count);
+  const countN = Number.isFinite(count) && count > 0 && count <= 20 ? Math.trunc(count) : 1;
+  const outcome = await resolveException(getFirestore(), sessionId, uid);
+  if (outcome.status === 'not-found' || outcome.status === 'missing-session') {
+    throw new HttpsError('not-found', 'Payment exception not found');
+  }
+  return { success: true, status: outcome.status, sessionId, count: countN };
 });
