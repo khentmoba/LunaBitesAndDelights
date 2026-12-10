@@ -792,6 +792,48 @@ test('createKdsFeed abandons a hung silent start on fallback and ignores its lat
   feed.dispose();
 });
 
+test('kdsLiveQueryFields filters active statuses by default and includes all statuses for History (F3)', () => {
+  const active = kds.kdsLiveQueryFields(false);
+  assert.deepEqual([...active.statuses], ['Pending', 'Preparing', 'Ready']);
+  assert.equal(active.lookbackMs, kds.KDS_LOOKBACK_MS);
+  assert.equal(active.limit, kds.KDS_QUERY_LIMIT);
+  const history = kds.kdsLiveQueryFields(true);
+  assert.equal(history.statuses, null, 'History streams every status in the lookback');
+});
+
+test('createKdsFeed restarts its live listener when the History toggle flips (F3)', async () => {
+  const clock = createFakeClock();
+  let starts = 0;
+  const unsubs = [];
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => ({ success: true, orders: [], truncated: false, scanned: 0 }),
+      onAuthExpired: () => {},
+    }),
+    listen: async () => {
+      starts += 1;
+      const n = starts;
+      return () => { unsubs.push(n); };
+    },
+  });
+
+  await feed.open();
+  assert.equal(starts, 1);
+  feed.setShowCompleted(true);
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(starts, 2, 'toggling History must re-register the live listener with the new query shape');
+  assert.deepEqual(unsubs, [1], 'the previous listener is torn down');
+  feed.setShowCompleted(false);
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(starts, 3, 'toggling back must re-register the status-filtered listener');
+  feed.dispose();
+});
+
 test('createKdsFeed still processes live listener errors after an offline blip', async () => {
   const clock = createFakeClock();
   let onEvent = null;
@@ -2780,6 +2822,8 @@ test('KDS live server snapshot clears prior polling error and truncation banner,
       limit: () => ({}),
       query: () => ({}),
       onSnapshot: (_q, _opts, onNext) => {
+        // The feed restarts its live listener on the History toggle (F3);
+        // the newest registration owns the board from then on.
         snapCb = onNext;
         return () => {};
       },

@@ -19,6 +19,25 @@ const db = getFirestore();
 const FUNCTIONS = `http://${process.env.FUNCTIONS_EMULATOR_HOST || '127.0.0.1:5001'}/${PROJECT}/us-central1`;
 const log = [];
 
+const configRef = db.doc('config/menuOverrides');
+const publicRef = db.doc('config/menuPublic');
+
+/** Snapshot both config docs so a test can restore the exact prior state. */
+async function snapshotMenuConfig() {
+  const [full, slim] = await Promise.all([configRef.get(), publicRef.get()]);
+  return { full, slim };
+}
+
+/** Restore both docs (F8: loadMenuConfig reads menuPublic first — and the
+ *  server self-seeds it from the full doc on first read, so a missing slim
+ *  doc must be deleted again on restore, not left seeded). */
+async function restoreMenuConfig(prior) {
+  if (prior.full.exists) await configRef.set(prior.full.data());
+  else await configRef.delete();
+  if (prior.slim.exists) await publicRef.set(prior.slim.data());
+  else await publicRef.delete();
+}
+
 async function until(label, fn, ms = 20000) {
   const start = Date.now();
   for (;;) {
@@ -411,8 +430,7 @@ test('placeOrder and updateOrderStatus write kds_orders atomically without waiti
 
 test('placeOrder contact-edit retry dedupes without re-pricing and persists the correction while Pending', async () => {
   const { MENU_CONFIG_CACHE_TTL_MS } = require('../../lib/menu/overrides');
-  const configRef = db.doc('config/menuOverrides');
-  const priorConfig = await configRef.get();
+  const priorConfig = await snapshotMenuConfig();
   const payload = (phone, name = 'Retry Contact') => ({
     type: 'Pickup',
     paymentMethod: 'Cash',
@@ -444,7 +462,9 @@ test('placeOrder contact-edit retry dedupes without re-pricing and persists the 
     // with the pre-edit client price must still dedupe. Falling through to
     // live revalidation would throw Price mismatch, the client would clear
     // the idempotency key, and the next tap would duplicate the order.
+    // (Both config docs: loadMenuConfig reads menuPublic first, F8.)
     await configRef.set({ items: { s1: { variantPrices: { Solo: 65 } } } });
+    await db.doc('config/menuPublic').set({ items: { s1: { variantPrices: { Solo: 65 } } }, customItems: {} });
     await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
     const repricedRetry = await call('placeOrder', payload('09179876543', 'Retry Contact Fixed'));
     assert.strictEqual(repricedRetry.success, true);
@@ -461,8 +481,7 @@ test('placeOrder contact-edit retry dedupes without re-pricing and persists the 
     assert.strictEqual(afterSnap.get('customerPhone'), '09179876543');
     assert.strictEqual(afterSnap.get('customerName'), 'Retry Contact Fixed');
   } finally {
-    if (priorConfig.exists) await configRef.set(priorConfig.data());
-    else await configRef.delete();
+    await restoreMenuConfig(priorConfig);
     // Let the functions-side menu cache expire so later tests read the
     // restored config instead of the edited price.
     await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
@@ -471,8 +490,7 @@ test('placeOrder contact-edit retry dedupes without re-pricing and persists the 
 
 test('placeOrder stale-price retry after a live price edit dedupes to the committed order', async () => {
   const { MENU_CONFIG_CACHE_TTL_MS } = require('../../lib/menu/overrides');
-  const configRef = db.doc('config/menuOverrides');
-  const priorConfig = await configRef.get();
+  const priorConfig = await snapshotMenuConfig();
   const payload = (price) => ({
     type: 'Pickup',
     paymentMethod: 'Cash',
@@ -489,8 +507,10 @@ test('placeOrder stale-price retry after a live price edit dedupes to the commit
     // reuses the same idempotency key and carries the stale client price.
     // It must dedupe to the original order (stored prices win) instead of
     // throwing Price mismatch, clearing the key client-side, and placing a
-    // second live order.
+    // second live order. The edit writes both config docs, mirroring the
+    // staff mutation transactions (loadMenuConfig reads menuPublic first).
     await configRef.set({ items: { s1: { variantPrices: { Solo: 65 } } } });
+    await db.doc('config/menuPublic').set({ items: { s1: { variantPrices: { Solo: 65 } } }, customItems: {} });
     await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
     const retry = await call('placeOrder', payload(60));
     assert.strictEqual(retry.success, true);
@@ -504,8 +524,7 @@ test('placeOrder stale-price retry after a live price edit dedupes to the commit
     assert.notStrictEqual(fresh.docId, placed.docId);
     assert.strictEqual(fresh.totalAmount, 65);
   } finally {
-    if (priorConfig.exists) await configRef.set(priorConfig.data());
-    else await configRef.delete();
+    await restoreMenuConfig(priorConfig);
     await new Promise((r) => setTimeout(r, MENU_CONFIG_CACHE_TTL_MS + 250));
   }
 });

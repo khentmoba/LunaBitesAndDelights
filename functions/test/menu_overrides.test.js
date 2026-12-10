@@ -494,12 +494,63 @@ test('loadMenuConfig falls back to the full doc only when the slim projection is
           if (id === 'menuPublic') return { exists: false, data: () => undefined };
           return { exists: true, data: () => ({ items: { e6: { price: 222 } }, customItems: {} }) };
         },
+        // create-if-absent self-seed (F8): present so the stub stays faithful.
+        create: async () => {},
       }),
     }),
   };
   const config = await loadMenuConfig(db, 1_000);
   assert.deepEqual(reads, ['menuPublic', 'menuOverrides']);
   assert.equal(config.items.e6.price, 222);
+  invalidateMenuConfigCache(db);
+});
+
+test('loadMenuConfig self-seeds menuPublic from the full doc when the slim projection is missing (F8)', async () => {
+  const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+  const created = [];
+  const db = {
+    collection: () => ({
+      doc: (id) => ({
+        get: async () => {
+          if (id === 'menuPublic') return { exists: false, data: () => undefined };
+          return {
+            exists: true,
+            data: () => ({
+              items: { e6: { price: 222 } },
+              customItems: { custom_x1234: { name: 'Special', price: 55, sectionId: 'drinks', imageDataUrl: 'data:image/webp;base64,AAAA' } },
+            }),
+          };
+        },
+        create: async (body) => { created.push(body); },
+      }),
+    }),
+  };
+  const config = await loadMenuConfig(db, 1_000);
+  assert.equal(created.length, 1, 'missing slim doc must be seeded once from the full doc');
+  assert.equal(created[0].items.e6.price, 222);
+  assert.equal(created[0].customItems.custom_x1234.hasImage, true);
+  assert.equal('imageDataUrl' in created[0].customItems.custom_x1234, false, 'seeded projection stays slim (no photo bytes)');
+  assert.equal(config.items.e6.price, 222);
+  invalidateMenuConfigCache(db);
+});
+
+test('loadMenuConfig tolerates a racing menuPublic create (already-exists) without failing pricing (F8)', async () => {
+  const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
+  const alreadyExists = new Error('ALREADY_EXISTS: Document already exists');
+  alreadyExists.code = 6;
+  const db = {
+    collection: () => ({
+      doc: (id) => ({
+        get: async () => {
+          if (id === 'menuPublic') return { exists: false, data: () => undefined };
+          return { exists: true, data: () => ({ items: { e6: { price: 333 } }, customItems: {} }) };
+        },
+        create: async () => { throw alreadyExists; },
+      }),
+    }),
+  };
+  const config = await loadMenuConfig(db, 1_000);
+  assert.equal(config.items.e6.price, 333, 'a lost seed race must not fail the pricing read');
   invalidateMenuConfigCache(db);
 });
 

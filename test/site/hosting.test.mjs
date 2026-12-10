@@ -16,14 +16,25 @@ import { JSDOM } from 'jsdom';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const firebase = JSON.parse(readFileSync(join(root, 'firebase.json'), 'utf8'));
 
-/// Converts a Firebase Hosting glob (`*`, `**`, `{a,b}`) to a RegExp.
+/// Converts a Firebase Hosting glob (`*`, `**`, `{a,b}`, `@(a|b)` extglob) to a RegExp.
 function globToRegExp(glob) {
   let out = '';
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
-    if (c === '*' && glob[i + 1] === '*') {
-      out += '.*';
-      i++;
+    if (c === '@' && glob[i + 1] === '(') {
+      const end = glob.indexOf(')', i);
+      const alts = glob.slice(i + 2, end).split('|');
+      out += `(?:${alts.map((a) => globToRegExp(a).source.slice(1, -1)).join('|')})`;
+      i = end;
+    } else if (c === '*' && glob[i + 1] === '*') {
+      // `**/` also matches zero path segments in Firebase's glob dialect.
+      if (glob[i + 2] === '/') {
+        out += '(?:.*/)?';
+        i += 2;
+      } else {
+        out += '.*';
+        i++;
+      }
     } else if (c === '*') {
       out += '[^/]*';
     } else if (c === '{') {
@@ -247,6 +258,37 @@ test('every interactive kiosk page wires watchInactivity and staff sw.js asset p
       `app/public/kiosk/${retireSw} must stay to retire legacy Flutter service workers`,
     );
   }
+});
+
+test('specific Cache-Control rules win over the generic image rule (header order, F7)', () => {
+  const app = firebase.hosting.find((h) => h.target === 'app-site');
+  // Firebase applies header blocks in order; the LAST match per header key
+  // wins. Simulate that resolution for the asset paths the rules target.
+  const resolveCacheControl = (path) => {
+    let value;
+    for (const block of app.headers) {
+      if (!globToRegExp(block.source).test(path)) continue;
+      for (const header of block.headers ?? []) {
+        if (header.key === 'Cache-Control') value = header.value;
+      }
+    }
+    return value;
+  };
+  assert.match(
+    resolveCacheControl('/_astro/foo.webp') ?? '',
+    /max-age=31536000, immutable/,
+    'hashed /_astro images must resolve to immutable, not the generic 7d rule',
+  );
+  assert.match(
+    resolveCacheControl('/img/luna-logo.avif') ?? '',
+    /max-age=3600/,
+    '/img/** must keep its 1h + SWR rule, not the generic 7d rule',
+  );
+  assert.match(
+    resolveCacheControl('/some/other/photo.png') ?? '',
+    /max-age=604800/,
+    'the generic image rule still applies outside the specific prefixes',
+  );
 });
 
 test('every kiosk/staff font referenced by CSS or preload exists in app/public', () => {

@@ -46,6 +46,34 @@ export const KDS_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 export const KDS_LIMIT = 200;
 /** Live window query fetches one sentinel past {@link KDS_LIMIT} so exactly-limit boards are not false-truncated. */
 export const KDS_QUERY_LIMIT = KDS_LIMIT + 1;
+/**
+ * Statuses the live listener streams while History is off: exactly the
+ * server fast path's set (`getActiveOrders`), so the live window is
+ * status-filtered instead of "newest 201 in 7 days" — completed/cancelled
+ * tickets can no longer evict a still-Pending one from a busy week. Needs
+ * the composite `status + ts` index declared in `firestore.indexes.json`
+ * (F1); if that index has not landed in production yet, the listener
+ * errors `failed-precondition` and the feed's poll fallback covers the
+ * board until it does. History on switches the listener to ALL statuses.
+ */
+export const KDS_ACTIVE_STATUSES = ['Pending', 'Preparing', 'Ready'] as const;
+
+/**
+ * Live-window query shape (pure, testable): includeCompleted=false adds the
+ * status filter over the 7-day lookback; true (History) drops it so the
+ * Done column can stream completed tickets live too.
+ */
+export function kdsLiveQueryFields(includeCompleted: boolean): {
+  statuses: readonly string[] | null;
+  lookbackMs: number;
+  limit: number;
+} {
+  return {
+    statuses: includeCompleted ? null : KDS_ACTIVE_STATUSES,
+    lookbackMs: KDS_LOOKBACK_MS,
+    limit: KDS_QUERY_LIMIT,
+  };
+}
 /** Minimum time a tab must be hidden before forcing a healthy live KDS listener to reconnect. */
 export const KDS_HIDDEN_RECONNECT_MS = 30_000;
 

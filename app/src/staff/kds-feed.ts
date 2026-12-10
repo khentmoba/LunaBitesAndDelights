@@ -619,6 +619,20 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     if (showCompleted === next) return;
     showCompleted = next;
     publish();
+    // The live listener's query shape depends on this flag (status-filtered
+    // for the active board, all statuses for History), so a toggle must
+    // restart it — otherwise the opened History column keeps showing only
+    // the active window (and the closed board keeps streaming completed
+    // tickets after History is turned back off). Abandon any in-flight
+    // start first (stopTimersAndListener bumps the sequence and clears
+    // the latch), or startLiveListener would no-op on `connecting` and
+    // leave the old query registered. Silent start: it must not flash a
+    // connecting state over the healthy board.
+    if (!disposed && !authHalted && !isOffline) {
+      connecting = false;
+      stopTimersAndListener();
+      void startLiveListener(true);
+    }
     if (showCompleted && (!isLive || fromCache)) void sync({ force: true });
   }
 

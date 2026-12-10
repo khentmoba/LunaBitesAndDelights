@@ -99,46 +99,53 @@ export function serializeOrderStatus(data: Record<string, unknown>): PublicOrder
  * Requires both the Firestore document ID and the secret `statusToken` minted
  * when the order was placed, and returns zero customer PII.
  */
-export const getOrderStatus = onCall(async (request) => {
-  const d = (request.data ?? {}) as Record<string, unknown>;
-  const docId = typeof d.docId === 'string' ? d.docId.trim() : '';
-  const statusToken = typeof d.statusToken === 'string' ? d.statusToken.trim() : '';
+export const getOrderStatus = onCall(
+  // 120s like every sibling callable: this does two rate-limit transactions
+  // plus a read, and on a cold instance the 60s platform default can kill
+  // the first receipt polls mid-flight. The client deadline is 15s
+  // (receipt-status.ts), so the server must outlive it.
+  { timeoutSeconds: 120 },
+  async (request) => {
+    const d = (request.data ?? {}) as Record<string, unknown>;
+    const docId = typeof d.docId === 'string' ? d.docId.trim() : '';
+    const statusToken = typeof d.statusToken === 'string' ? d.statusToken.trim() : '';
 
-  if (!DOC_ID_RE.test(docId) || !STATUS_TOKEN_RE.test(statusToken)) {
-    throw new HttpsError('invalid-argument', 'Valid order reference and status token are required');
-  }
+    if (!DOC_ID_RE.test(docId) || !STATUS_TOKEN_RE.test(statusToken)) {
+      throw new HttpsError('invalid-argument', 'Valid order reference and status token are required');
+    }
 
-  // Charge a high-ceiling pre-auth limiter before any order read, so an
-  // invalid-token flood (guessed docIds, no token needed) returns
-  // resource-exhausted without forcing Firestore reads at Cloud Functions
-  // speed. Every shape-valid request charges this unconditional 600/min
-  // per-IP ceiling, valid tokens included; it sits far above legitimate
-  // receipt polling (every 15s per customer) yet bounds forged-probe reads.
-  // The post-token limiter below (240/min) is the additional cap on
-  // token-valid polls only (A6, review R1 D4).
-  const probeIp = clientIpFromRequest(request.rawRequest) || 'unknown';
-  await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
+    // Charge a high-ceiling pre-auth limiter before any order read, so an
+    // invalid-token flood (guessed docIds, no token needed) returns
+    // resource-exhausted without forcing Firestore reads at Cloud Functions
+    // speed. Every shape-valid request charges this unconditional 600/min
+    // per-IP ceiling, valid tokens included; it sits far above legitimate
+    // receipt polling (every 15s per customer) yet bounds forged-probe reads.
+    // The post-token limiter below (240/min) is the additional cap on
+    // token-valid polls only (A6, review R1 D4).
+    const probeIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+    await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
 
-  // Verify the 192-bit status token before charging the success limiter: an
-  // invalid-token flood must not burn writes or share the post-token bucket
-  // with legitimate receipt polls (every 15s). The token check is constant-time.
-  // The post-token bucket is keyed per order (P2-2), not per IP: shoppers
-  // behind one carrier NAT share an IP, and 240/min ÷ 4 polls/min/tab locks
-  // out ~60 legitimate tabs before `resource-exhausted` breaks the tracker.
-  const snap = await getFirestore().collection('orders').doc(docId).get();
-  if (!snap.exists) {
-    throw new HttpsError('not-found', 'Order status not available');
-  }
+    // Verify the 192-bit status token before charging the success limiter: an
+    // invalid-token flood must not burn writes or share the post-token bucket
+    // with legitimate receipt polls (every 15s). The token check is constant-time.
+    // The post-token bucket is keyed per order (P2-2), not per IP: shoppers
+    // behind one carrier NAT share an IP, and 240/min ÷ 4 polls/min/tab locks
+    // out ~60 legitimate tabs before `resource-exhausted` breaks the tracker.
+    const snap = await getFirestore().collection('orders').doc(docId).get();
+    if (!snap.exists) {
+      throw new HttpsError('not-found', 'Order status not available');
+    }
 
-  const data = snap.data() as Record<string, unknown>;
-  if (!verifyStatusToken(data.statusToken, statusToken)) {
-    throw new HttpsError('not-found', 'Order status not available');
-  }
+    const data = snap.data() as Record<string, unknown>;
+    if (!verifyStatusToken(data.statusToken, statusToken)) {
+      throw new HttpsError('not-found', 'Order status not available');
+    }
 
-  await enforceFixedWindowRateLimit(orderStatusRateKey(docId), STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
+    await enforceFixedWindowRateLimit(orderStatusRateKey(docId), STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
 
-  return {
-    success: true,
-    ...serializeOrderStatus(data),
-  };
-});
+    return {
+      success: true,
+      ...serializeOrderStatus(data),
+    };
+  },
+);

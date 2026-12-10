@@ -9,8 +9,7 @@ import { staffCall } from './call.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
 import {
   KDS_LIMIT,
-  KDS_QUERY_LIMIT,
-  KDS_LOOKBACK_MS,
+  kdsLiveQueryFields,
   dispatchNote,
   elapsedColor,
   feesOf,
@@ -129,12 +128,18 @@ ${staffNav('kds', getStaff())}
     onHalt: stopUiActivity,
     listen: async (onEvent, onError) => {
       const [db, fs] = await Promise.all([firebaseDb(), import('firebase/firestore')]);
-      const q = fs.query(
-        fs.collection(db, 'kds_orders'),
-        fs.where('ts', '>=', fs.Timestamp.fromMillis(Date.now() - KDS_LOOKBACK_MS)),
-        fs.orderBy('ts', 'desc'),
-        fs.limit(KDS_QUERY_LIMIT),
-      );
+      // History off: status-filtered window (Pending tickets can never be
+      // evicted by newer completed ones; needs the F1 composite index).
+      // History on: all statuses in the lookback. The feed restarts this
+      // listener on toggle, so `showCompleted` here is always current at
+      // registration time.
+      const fields = kdsLiveQueryFields(showCompleted);
+      const clauses: Parameters<typeof fs.query>[2][] = [
+        fs.where('ts', '>=', fs.Timestamp.fromMillis(Date.now() - fields.lookbackMs)),
+      ];
+      if (fields.statuses) clauses.push(fs.where('status', 'in', [...fields.statuses]));
+      clauses.push(fs.orderBy('ts', 'desc'), fs.limit(fields.limit));
+      const q = fs.query(fs.collection(db, 'kds_orders'), ...clauses);
       const toDate = (ts: unknown) => (ts instanceof fs.Timestamp ? ts.toDate() : null);
       return fs.onSnapshot(
         q,

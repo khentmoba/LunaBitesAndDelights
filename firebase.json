@@ -70,6 +70,16 @@
         ]
       },
       {
+        "source": "**/*.@(webp|avif|png|jpg|jpeg|svg|ico)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=604800, stale-while-revalidate=604800"
+          }
+        ]
+      },
+      {
+        "$comment": "Firebase applies header blocks in order and the LAST matching block wins per header key, so these specific hashed-asset rules must come AFTER the generic image rule or they are dead (F7).",
         "source": "/_astro/**/*.@(webp|avif|png|jpg|jpeg|svg|ico)",
         "headers": [
           {
@@ -84,15 +94,6 @@
           {
             "key": "Cache-Control",
             "value": "public, max-age=3600, stale-while-revalidate=604800"
-          }
-        ]
-      },
-      {
-        "source": "**/*.@(webp|avif|png|jpg|jpeg|svg|ico)",
-        "headers": [
-          {
-            "key": "Cache-Control",
-            "value": "public, max-age=604800, stale-while-revalidate=604800"
           }
         ]
       },
