@@ -43,6 +43,19 @@ test('cart read() keeps built-in lines (catalog ids stripped, not rejected) acro
   assert.equal(builtin.menuItemId, undefined, 'non-custom catalog id stripped, line kept');
   const custom = lines.find((l) => l.name === 'Custom Meal');
   assert.equal(custom.menuItemId, 'custom_abcd1234', 'well-shaped custom id preserved');
+  // D8: re-adding the same built-in after a reload must merge into the
+  // existing line, not duplicate it — merge identity uses the normalized
+  // (stripped) id on both sides.
+  reloaded.cart.add({
+    id: 's1', menuItemId: 's1', name: 'Shawarma Wrap', emoji: '🌯', imageUrl: '',
+    variant: 'Solo', price: 60, quantity: 2,
+  });
+  const after = reloaded.cart.items();
+  const wraps = after.filter((l) => l.name === 'Shawarma Wrap');
+  assert.equal(wraps.length, 1, 'built-in line merged, not duplicated');
+  assert.equal(wraps[0].quantity, 3);
+  assert.equal(wraps[0].menuItemId, undefined, 'stored line carries no catalog id');
+  reloaded.cart.clear();
   fresh.cart.clear();
 });
 
