@@ -384,8 +384,10 @@ test('reconcileUndeliveredFeedback retries stale undelivered notes, bounded', as
   const db = {
     collection: () => ({
       where: () => ({
-        limit: () => ({
-          get: async () => ({ docs }),
+        orderBy: () => ({
+          limit: () => ({
+            get: async () => ({ docs }),
+          }),
         }),
       }),
     }),
@@ -428,8 +430,10 @@ test('reconcileUndeliveredFeedback stops past its time budget without touching l
   const db = {
     collection: () => ({
       where: () => ({
-        limit: () => ({
-          get: async () => ({ docs }),
+        orderBy: () => ({
+          limit: () => ({
+            get: async () => ({ docs }),
+          }),
         }),
       }),
     }),
@@ -484,6 +488,7 @@ test('reconcileUndeliveredFeedback pages past exhausted notes to reach retryable
         let cursor = null;
         let lim = null;
         const q = {
+          orderBy() { return q; },
           startAfter(doc) { cursor = doc.id; return q; },
           limit(n) { lim = n; return q; },
           async get() {
@@ -549,7 +554,7 @@ test('reconciler persists telegramSent through transient update failures without
       },
     },
   };
-  const db = { collection: () => ({ where: () => ({ limit: () => ({ get: async () => ({ docs: [doc] }) }) }) }) };
+  const db = { collection: () => ({ where: () => ({ orderBy: () => ({ limit: () => ({ get: async () => ({ docs: [doc] }) }) }) }) }) };
   let sendCalls = 0;
   const send = async () => {
     sendCalls += 1;
@@ -578,7 +583,7 @@ test('reconciler records delivered chats when sent-persist exhausts, then skips 
     }),
     ref: { update },
   });
-  const dbFor = (doc) => ({ collection: () => ({ where: () => ({ limit: () => ({ get: async () => ({ docs: [doc] }) }) }) }) });
+  const dbFor = (doc) => ({ collection: () => ({ where: () => ({ orderBy: () => ({ limit: () => ({ get: async () => ({ docs: [doc] }) }) }) }) }) });
 
   // First sweep: the sent-patch exhausts its retries, but the fallback
   // delivered-chats-only update lands.

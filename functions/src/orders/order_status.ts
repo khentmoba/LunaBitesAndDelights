@@ -77,9 +77,6 @@ export function serializeOrderStatus(data: Record<string, unknown>): PublicOrder
  * when the order was placed, and returns zero customer PII.
  */
 export const getOrderStatus = onCall(async (request) => {
-  const ip = clientIpFromRequest(request.rawRequest) || 'unknown';
-  await enforceFixedWindowRateLimit(`order_status:${ip}`, STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
-
   const d = (request.data ?? {}) as Record<string, unknown>;
   const docId = typeof d.docId === 'string' ? d.docId.trim() : '';
   const statusToken = typeof d.statusToken === 'string' ? d.statusToken.trim() : '';
@@ -88,6 +85,10 @@ export const getOrderStatus = onCall(async (request) => {
     throw new HttpsError('invalid-argument', 'Valid order reference and status token are required');
   }
 
+  // Verify the 192-bit status token before charging the rate limiter: an
+  // invalid-token flood must not burn writes or share the per-IP bucket with
+  // legitimate receipt polls (every 15s). The token check is constant-time
+  // and this order read is the only cost an unauthenticated probe can force.
   const snap = await getFirestore().collection('orders').doc(docId).get();
   if (!snap.exists) {
     throw new HttpsError('not-found', 'Order status not available');
@@ -97,6 +98,9 @@ export const getOrderStatus = onCall(async (request) => {
   if (!verifyStatusToken(data.statusToken, statusToken)) {
     throw new HttpsError('not-found', 'Order status not available');
   }
+
+  const ip = clientIpFromRequest(request.rawRequest) || 'unknown';
+  await enforceFixedWindowRateLimit(`order_status:${ip}`, STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
 
   return {
     success: true,
