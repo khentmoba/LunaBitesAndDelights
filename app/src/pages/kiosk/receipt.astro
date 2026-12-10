@@ -254,11 +254,16 @@ if (!r) {
   };
   armStatus();
 
+  // Feedback listeners are disposed only on the ORDER AGAIN exit — never on
+  // pagehide, or the bfcache reset handlers would be gone after a restore.
+  const disposeFeedback = mountReceiptFeedback($('[data-feedback]'), r.orderNumber);
+
   $('[data-again]').addEventListener('click', () => {
     disposeStatus?.();
     disposeStatus = null;
     disposeFit?.();
     disposeFit = null;
+    disposeFeedback();
     save(RECEIPT, null);
     location.replace('/kiosk/menu/');
   });
@@ -276,7 +281,5 @@ if (!r) {
       armStatus();
     }
   });
-
-  mountReceiptFeedback($('[data-feedback]'), r.orderNumber);
 }
 </script>

@@ -174,7 +174,13 @@ export async function submitCheckoutOrder(
     // mints a new key below, exactly as the Cash path already did.
     let key = input.idempotencyKey;
     if (!key || input.pendingCart !== input.cartKey) {
-      key = generateKey();
+      // generateKey throws when no CSPRNG exists (fail-closed): persist nothing
+      // and return a retry instead of letting the exception strand checkout.
+      try {
+        key = generateKey();
+      } catch {
+        return { kind: 'retry', message: 'We could not save your order. Please check the connection and try again.', clearPending: false };
+      }
       input.onIdempotencyKey?.(key, input.cartKey);
     }
     const result = await submitOrder(order, key);

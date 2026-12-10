@@ -235,8 +235,11 @@ export function newIdempotencyKey(): string {
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   }
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  return Array.from({ length: 24 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
+  // Fail closed: these keys double as the checkout access proof
+  // (requireOrderAccess accepts a matching key), so a predictable
+  // Math.random() key would let anyone who learns the doc id mint
+  // sessions against another customer's unpaid order.
+  throw new Error('Secure random generation is unavailable.');
 }
 
 /**

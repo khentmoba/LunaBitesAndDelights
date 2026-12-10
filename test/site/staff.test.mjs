@@ -358,7 +358,7 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
     },
     caches: {
       async open() { return cache; },
-      async keys() { return ['luna-staff-v3', 'luna-staff-v4']; },
+      async keys() { return ['luna-staff-v4', 'luna-staff-v5']; },
       async delete(key) { deletedCaches.push(key); return true; },
     },
     async fetch(req) {
@@ -384,7 +384,7 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
   const activateWaits = [];
   activateHandler({ waitUntil(p) { activateWaits.push(p); } });
   await Promise.all(activateWaits);
-  assert.deepEqual(deletedCaches, ['luna-staff-v3'], 'activate should purge previous staff cache versions');
+  assert.deepEqual(deletedCaches, ['luna-staff-v4'], 'activate should purge previous staff cache versions');
 
   // Seed non-navigation assets that must never be evicted by navigation pruning.
   store.set('https://lunabitesanddelights.web.app/_astro/app.js', { ok: true });
@@ -480,6 +480,24 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
     waitUntil() {},
   });
   assert.equal(await offlineRes, cachedShell);
+
+  // Logos are unhashed assets: a cached logo must resolve without waiting for
+  // the network (cache-first + background revalidate), not network-first.
+  const cachedLogo = { ok: true, type: 'basic', status: 200, body: 'logo-bytes' };
+  store.set('https://lunabitesanddelights.web.app/kiosk/images/luna_logo.webp', cachedLogo);
+  let logoRes = null;
+  const logoWaits = [];
+  fetchHandler({
+    request: {
+      method: 'GET',
+      mode: 'no-cors',
+      url: 'https://lunabitesanddelights.web.app/kiosk/images/luna_logo.webp',
+    },
+    respondWith(p) { logoRes = p; },
+    waitUntil(p) { logoWaits.push(p); },
+  });
+  assert.equal(await logoRes, cachedLogo, 'cached logo must be served cache-first, not network-first');
+  await Promise.all(logoWaits.map((p) => Promise.resolve(p).catch(() => {})));
 });
 
 test('tokenErrorAction preserves offline staff sessions instead of logging out on network error', async () => {

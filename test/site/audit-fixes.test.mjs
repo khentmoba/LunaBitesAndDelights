@@ -355,6 +355,14 @@ test('staff edit of an unknown-server-photo item omits the photo key instead of 
   assert.match(overridesSrc, /hasImage: true/, 'slim merge retains the unknown-photo flag');
 });
 
+test('menu photo compression never falls through to full decode for big files when the bitmap probe fails', () => {
+  const managerSrc = readSrc('../../app/src/staff/menu-manager.ts');
+  // A failed createImageBitmap probe must not fall through to the <img> path
+  // for large files: the pixel check there runs only AFTER full decode.
+  assert.match(managerSrc, /if \(file\.size > 2 \* 1024 \* 1024\)/);
+  assert.match(managerSrc, /Could not read that image file\. Please try a smaller photo\./);
+});
+
 test('kiosk menu waits for live overrides before opening an item sheet', () => {
   const src = readSrc('../../app/src/pages/kiosk/menu.astro');
   assert.match(src, /await overridesReady;/);

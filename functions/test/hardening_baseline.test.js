@@ -1408,6 +1408,10 @@ test('kiosk board scan budget, staff PIN budget and mirror TTL stay inside their
 
   const derivedSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/derived.ts'), 'utf8');
   assert.match(derivedSrc, /export const KDS_MIRROR_TTL_MS = 10 \* 24 \* 60 \* 60 \* 1000/);
+  // The stats_events guard must outlive Eventarc's ~7-day redelivery window
+  // (measured from event time) or a late redelivery double-counts dailyStats.
+  assert.match(derivedSrc, /export const GUARD_TTL_MS = 14 \* 24 \* 60 \* 60 \* 1000/);
+  assert.match(derivedSrc, /Timestamp\.fromMillis\(eventTimeMs \+ GUARD_TTL_MS\)/);
   const backfillSrc = fs.readFileSync(path.resolve(__dirname, '../scripts/backfill-derived-views.js'), 'utf8');
   assert.match(backfillSrc, /const \{ kdsMirrorDoc, KDS_MIRROR_TTL_MS \} = require\('\.\.\/lib\/orders\/derived'\);/);
   assert.doesNotMatch(

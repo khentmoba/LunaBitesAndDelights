@@ -14,7 +14,10 @@ export { kdsMirrorDoc };
 export const KDS_COLLECTION = 'kds_orders';
 export const DAILY_STATS_COLLECTION = 'dailyStats';
 const EVENT_GUARD_COLLECTION = 'stats_events';
-const GUARD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Eventarc redelivers for up to ~7 days; the guard must outlive that window so
+// a redelivery after the ack-loss boundary cannot double-count the order in
+// dailyStats. 14 days leaves margin over the retry window.
+export const GUARD_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const KDS_MIRROR_TTL_MS = 10 * 24 * 60 * 60 * 1000;
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -224,7 +227,7 @@ export const onOrderWritten = onDocumentWritten(
       tx.create(guard, {
         orderId,
         at: FieldValue.serverTimestamp(),
-        expireAt: Timestamp.fromMillis(Date.now() + GUARD_TTL_MS),
+        expireAt: Timestamp.fromMillis(eventTimeMs + GUARD_TTL_MS),
       });
       for (const [date, delta] of deltas) {
         tx.set(db.collection(DAILY_STATS_COLLECTION).doc(date), incrementPayload(delta), { merge: true });

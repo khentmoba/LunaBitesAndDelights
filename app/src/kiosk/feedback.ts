@@ -4,16 +4,25 @@ import { $ } from './dom.ts';
 import { applyRadioTabindex, wireRadioGroup } from './radio-group.ts';
 
 function newIdempotencyKey(): string {
+  // CSPRNG only, with the same `fb-` shape the server accepts: a predictable
+  // Math.random() key can be pre-claimed by a third party, which then blocks
+  // the victim's differing-payload note under the idempotency fingerprint.
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  return `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return `fb-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  throw new Error('Secure random generation is unavailable.');
 }
 
-export function mountReceiptFeedback(container: HTMLElement, orderNumber: string): void {
+export function mountReceiptFeedback(container: HTMLElement, orderNumber: string): () => void {
   let selected: FeedbackCategory = 'idea';
   let sending = false;
   // Reused across a retry of the unchanged note so the server dedupes instead
-  // of storing a duplicate when this client merely timed out first.
-  let idempotencyKey = newIdempotencyKey();
+  // of storing a duplicate when this client merely timed out first. Generated
+  // lazily on first submit so mounting never throws on a CSPRNG-less WebView.
+  let idempotencyKey = '';
   let idempotencyFingerprint = '';
 
   const chipsHtml = FEEDBACK_CHIPS.map(
@@ -73,6 +82,26 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
     errEl.textContent = msg;
     errEl.hidden = !msg;
   };
+
+  // bfcache: a page restored after an in-flight submit can come back with the
+  // button still disabled in "SENDING..." state and the closure flag set, which
+  // wedges the form permanently (receipt.astro already re-arms its other
+  // lifecycles the same way). Reset on restore; a late-settling promise then
+  // simply completes against the fresh state.
+  const resetSending = () => {
+    if (!sending) return;
+    sending = false;
+    sendBtn.disabled = false;
+    sendBtn.textContent = 'SEND NOTE';
+  };
+  const onPageShow = (ev: PageTransitionEvent) => {
+    if (ev.persisted) resetSending();
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') resetSending();
+  };
+  window.addEventListener('pageshow', onPageShow);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   $('[data-fb-open]', container).addEventListener('click', () => {
     closedEl.hidden = true;
@@ -145,8 +174,9 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
         const fingerprint = JSON.stringify([selected, message, contact, '/kiosk/receipt', orderNumber]);
         if (fingerprint !== idempotencyFingerprint) {
           idempotencyFingerprint = fingerprint;
-          idempotencyKey = newIdempotencyKey();
+          idempotencyKey = ''; // minted below; may throw on a CSPRNG-less WebView
         }
+        if (!idempotencyKey) idempotencyKey = newIdempotencyKey();
         // 45s: the server awaits Telegram delivery (retries up to ~31.5s worst
         // case) after saving, so the default 15s could time out a saved note.
         await callFn('submitFeedback', {
@@ -161,9 +191,10 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
         }, 45);
         formEl.hidden = true;
         doneEl.hidden = false;
-        // Rotate the key so a later, identical note is a new submission, not a deduped retry.
+        // Clear the key so a later, identical note is a new submission, not a
+        // deduped retry (minted lazily on the next submit).
         idempotencyFingerprint = '';
-        idempotencyKey = newIdempotencyKey();
+        idempotencyKey = '';
       } catch (err: unknown) {
         const msg = (err as { message?: string })?.message || '';
         showErr(
@@ -177,4 +208,9 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
       }
     })();
   });
+
+  return () => {
+    window.removeEventListener('pageshow', onPageShow);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  };
 }
