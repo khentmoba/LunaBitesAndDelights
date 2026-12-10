@@ -166,16 +166,27 @@ export const paymongoWebhook = onRequest(
           // Money arrived but cannot be attached to an order: persist an open
           // reconciliation record instead of dropping the event silently.
           logger.error(`Paid PayMongo session ${sessionId} (ref ${refNumber || 'none'}) ${paid.reason}`);
-          await recordPaymentException(getFirestore(), {
-            sessionId,
-            paymentId: firstPaymentId(session.payments),
-            referenceNumber: refNumber,
-            paidCentavos: paidPaymentAmountCentavos(session.payments),
-            reason: paid.reason,
-            source: 'webhook',
-          }).catch((err) => {
+          let persistFailed = false;
+          try {
+            await recordPaymentException(getFirestore(), {
+              sessionId,
+              paymentId: firstPaymentId(session.payments),
+              referenceNumber: refNumber,
+              paidCentavos: paidPaymentAmountCentavos(session.payments),
+              reason: paid.reason,
+              source: 'webhook',
+            });
+          } catch (err) {
+            persistFailed = true;
             logger.error(`Failed to persist payment exception for session ${sessionId}`, err);
-          });
+          }
+          // A failed write must not ack 200: PayMongo would never redeliver
+          // and verified money would have no reconciliation entry. The writer
+          // is idempotent by session-derived doc id, so the retry is safe.
+          if (persistFailed) {
+            res.status(500).send('Retry');
+            return;
+          }
           res.status(200).send('OK');
           return;
         }
@@ -191,6 +202,17 @@ export const paymongoWebhook = onRequest(
         });
         if (outcome.status === 'applied') {
           logger.info(`Order ${paid.docId} marked as PAID via verified webhook`);
+        }
+        // The settlement fell into an exception branch but the durable
+        // paymentExceptions write failed: ack 500 so PayMongo redelivers
+        // instead of silently dropping verified money (B1). The writer is
+        // idempotent by session-derived doc id, so the retry is safe.
+        if (outcome.exceptionPersistFailed) {
+          logger.error(
+            `Payment exception persist failed for session ${sessionId} (${outcome.status}); asking PayMongo to retry`,
+          );
+          res.status(500).send('Retry');
+          return;
         }
       }
 

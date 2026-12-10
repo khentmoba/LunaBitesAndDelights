@@ -9,6 +9,15 @@ export const PAYMENT_EXCEPTIONS_MAX_LIST_LIMIT = 100;
 export const PAYMENT_EXCEPTIONS_FALLBACK_PAGE_SIZE = 200;
 /** Hard cap on docs the fallback scan reads per list call. */
 export const PAYMENT_EXCEPTIONS_FALLBACK_MAX_SCAN = 1000;
+/** Per-page size for the OPEN-backlog count scan. */
+export const PAYMENT_EXCEPTIONS_COUNT_PAGE_SIZE = 200;
+/**
+ * Hard cap on docs the OPEN-backlog count reads per call. Past the cap the
+ * count is reported as exactly the cap (a floor, not the true backlog) and
+ * the caller logs a warn, so a huge backlog can never make the daily call
+ * unbounded or silently zero.
+ */
+export const PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN = 2000;
 
 export interface PaymentExceptionDto {
   id: string;
@@ -157,6 +166,139 @@ export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (reque
     exceptions: docs.slice(0, limit).map((doc) => normalizePaymentExceptionDoc(doc.id, doc.data())),
   };
 });
+
+/**
+ * Counts OPEN payment exceptions (verified money that could not attach to an
+ * order) for the daily sales report, so a growing reconciliation backlog is
+ * surfaced to staff instead of only existing as log lines (R2). OPEN means
+ * `status === 'OPEN'` **or** a missing/empty status: the writer omits
+ * `status` (rather than writing OPEN) on its read-failure path
+ * (`paymongo.ts` `withStatus`), and the list matcher / DTO treat missing as
+ * OPEN, so the count uses the same population on both paths — the indexed
+ * aggregate counts `status == 'OPEN'` and the fallback adds the
+ * missing-status rows, keeping the counted set identical before and after
+ * the composite-index deploy (D4).
+ *
+ * Bounded: reads at most `PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN` docs on the
+ * pre-index fallback. Past the cap, `capped` is true and `count` is the
+ * OPEN rows found **inside the newest-window scan** — a floor for one
+ * window bound but potentially zero when older OPEN rows sit past the
+ * window (D3), so callers must surface `capped` even at count 0 and never
+ * read it as "queue clean". The indexed path has no window: `capped`
+ * reports a backlog at or above the cap for message wording only.
+ * Returns `{ count, capped }`; throws on an unexpected Firestore failure so
+ * the caller can decide how to degrade (the daily report omits the line).
+ */
+export async function countOpenPaymentExceptions(
+  db: Pick<FirebaseFirestore.Firestore, 'collection'>,
+): Promise<{ count: number; capped: boolean }> {
+  const col = db.collection(PAYMENT_EXCEPTIONS_COLLECTION);
+  const isMissingIndex = (err: any): boolean =>
+    err?.code === 9 ||
+    err?.code === 'failed-precondition' ||
+    String(err?.message ?? '').toLowerCase().includes('requires an index');
+
+  try {
+    const agg = await (col as any).where('status', '==', 'OPEN').count().get();
+    const n = agg?.data?.()?.count;
+    const openCount = typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+    // Missing-status rows (writer read-failure path) count as OPEN; add them
+    // so the indexed and fallback populations match (D4). Firestore has no
+    // "field absent" predicate, so page the small missing-status set with a
+    // bounded scan instead of silently dropping those rows post-index.
+    if (typeof (col as any).where !== 'function') {
+      return { count: openCount, capped: openCount >= PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN };
+    }
+    let missingCount = 0;
+    let missingCursor: { id: string } | null = null;
+    let missingScanned = 0;
+    let missingTruncated = false;
+    while (missingScanned < PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN) {
+      const pageSize = Math.min(
+        PAYMENT_EXCEPTIONS_COUNT_PAGE_SIZE,
+        PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN - missingScanned,
+      );
+      const base = col.orderBy('lastSeenAt', 'desc') as unknown as {
+        limit(m: number): { get(): Promise<{ docs: { id: string; data(): Record<string, any> | undefined }[] }> };
+        startAfter(doc: unknown): {
+          limit(m: number): { get(): Promise<{ docs: { id: string; data(): Record<string, any> | undefined }[] }> };
+        };
+      };
+      const snap: { docs: { id: string; data(): Record<string, any> | undefined }[] } = missingCursor
+        ? await base.startAfter(missingCursor).limit(pageSize).get()
+        : await base.limit(pageSize).get();
+      if (snap.docs.length === 0) break;
+      missingScanned += snap.docs.length;
+      for (const doc of snap.docs) {
+        const s = doc.data()?.status;
+        if (typeof s !== 'string' || s.length === 0) missingCount += 1;
+      }
+      if (snap.docs.length < pageSize) break;
+      missingCursor = snap.docs[snap.docs.length - 1];
+      // Reaching the cap on a full page may be exact end-of-collection or
+      // truncation; probe one extra doc so only a real truncation sets
+      // `capped` — an exact-cap scan of the whole collection must not read
+      // as "incomplete" (D8).
+      if (missingScanned >= PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN && snap.docs.length === pageSize) {
+        const probe = await base.startAfter(missingCursor).limit(1).get();
+        if (probe.docs.length > 0) missingTruncated = true;
+      }
+    }
+    const count = openCount + missingCount;
+    // The aggregate is exact and the missing-status scan above completed
+    // (probe-verified), so `capped` reflects only a real truncation — a
+    // backlog of exactly the cap is exact, not "at least" (D11).
+    return {
+      count,
+      capped: missingTruncated,
+    };
+  } catch (err) {
+    if (!isMissingIndex(err)) throw err;
+  }
+
+  // No composite index yet: page the newest-first scan until the cap.
+  let count = 0;
+  let scanned = 0;
+  let cursor: { id: string } | null = null;
+  let capped = false;
+  while (scanned < PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN) {
+    const pageSize = Math.min(
+      PAYMENT_EXCEPTIONS_COUNT_PAGE_SIZE,
+      PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN - scanned,
+    );
+    const base = col.orderBy('lastSeenAt', 'desc') as unknown as {
+      limit(n: number): { get(): Promise<{ docs: { id: string; data(): Record<string, any> | undefined }[] }> };
+      startAfter(doc: unknown): {
+        limit(n: number): { get(): Promise<{ docs: { id: string; data(): Record<string, any> | undefined }[] }> };
+      };
+    };
+    const snap: { docs: { id: string; data(): Record<string, any> | undefined }[] } = cursor
+      ? await base.startAfter(cursor).limit(pageSize).get()
+      : await base.limit(pageSize).get();
+    if (snap.docs.length === 0) break;
+    scanned += snap.docs.length;
+    for (const doc of snap.docs) {
+      const s = doc.data()?.status;
+      if (typeof s !== 'string' || s.length === 0 || s === 'OPEN') count += 1;
+    }
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+    // Reaching the cap on a full page may be exact end-of-collection or
+    // truncation; probe one extra doc so only a real truncation sets
+    // `capped` (D8).
+    if (scanned >= PAYMENT_EXCEPTIONS_COUNT_MAX_SCAN && snap.docs.length === pageSize) {
+      const probe = await base.startAfter(cursor).limit(1).get();
+      if (probe.docs.length > 0) capped = true;
+    }
+  }
+  if (capped) {
+    logger.warn(
+      'countOpenPaymentExceptions scan capped; count covers only the newest window and may understate the backlog',
+      { count, scanned },
+    );
+  }
+  return { count, capped };
+}
 
 /** Marks one OPEN exception RESOLVED (staff only); RESOLVED is terminal for the writer. */
 export const resolvePaymentException = onCall({ timeoutSeconds: 120 }, async (request) => {

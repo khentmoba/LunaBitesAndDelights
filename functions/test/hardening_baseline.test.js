@@ -925,6 +925,112 @@ test('runDailySalesReport tracks partial deliveries, skips permanent errors, and
   }
 });
 
+test('runDailySalesReport quiet-day backlog line reads "at least" when the fallback scan is capped (D8/D10)', async () => {
+  const { runDailySalesReport } = require('../lib/reporting/daily_report');
+  const telegramApi = require('../lib/telegram_api');
+  const { telegramChatIds } = require('../lib/secrets');
+
+  const origChatIds = telegramChatIds.value;
+  telegramChatIds.value = () => 'chat1';
+  telegramApi.setTelegramRetryConfig({ maxAttempts: 1, sleep: async () => {} });
+
+  // 2,500 paymentExceptions newest-first: the first 2,000 (the scan cap) are
+  // OPEN, so the fallback count reports a capped floor. The quiet-day
+  // (null aggregate) message must carry "at least" — never present the
+  // window count as exact (D8), on this path too (D10).
+  const TOTAL = 2500;
+  const CAP = 2000;
+  const pepDocAt = (i) => ({ id: `p${i}`, data: () => ({ status: 'OPEN', lastSeenAt: '2026-12-10T00:00:00.000Z' }) });
+  const guardStore = new Map();
+  const fakeDb = {
+    collection(name) {
+      if (name === 'paymentExceptions') {
+        return {
+          where() {
+            return {
+              count: () => ({
+                get: async () => {
+                  const err = new Error('The query requires an index');
+                  err.code = 9;
+                  throw err;
+                },
+              }),
+            };
+          },
+          orderBy() {
+            return {
+              limit: (n) => ({
+                async get() {
+                  return { docs: Array.from({ length: Math.min(n, TOTAL) }, (_, k) => pepDocAt(k)) };
+                },
+              }),
+              startAfter: (cursor) => ({
+                limit: (n) => ({
+                  async get() {
+                    const start = Number(String(cursor.id).slice(1)) + 1;
+                    const docs = [];
+                    for (let k = start; k < Math.min(start + n, TOTAL); k++) docs.push(pepDocAt(k));
+                    return { docs };
+                  },
+                }),
+              }),
+            };
+          },
+        };
+      }
+      return {
+        doc(id) {
+          return {
+            id,
+            async set(data, opts) {
+              const prev = opts?.merge ? (guardStore.get(id) || {}) : {};
+              guardStore.set(id, { ...prev, ...data });
+            },
+          };
+        },
+      };
+    },
+    async runTransaction(fn) {
+      const tx = {
+        async get(ref) {
+          const d = guardStore.get(ref.id);
+          return { exists: !!d, data: () => (d ? { ...d } : undefined) };
+        },
+        set(ref, data, opts) {
+          const prev = opts?.merge ? (guardStore.get(ref.id) || {}) : {};
+          guardStore.set(ref.id, { ...prev, ...data });
+        },
+      };
+      return fn(tx);
+    },
+  };
+
+  const sent = [];
+  telegramApi.setBot({
+    async sendMessage(chatId, text) {
+      sent.push({ chatId, text });
+      return { message_id: 1 };
+    },
+    async sendPhoto() { return {}; },
+  });
+
+  try {
+    const res = await runDailySalesReport('2026-12-09', {
+      db: fakeDb,
+      persistBackoffMs: [0],
+      aggregate: async () => null,
+    });
+    assert.equal(res.sent, true);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /No orders recorded today/);
+    assert.match(sent[0].text, /at least 2000 payment exception\(s\) OPEN/, 'capped floor must read "at least" on the quiet-day path');
+  } finally {
+    telegramChatIds.value = origChatIds;
+    telegramApi.setBot(null);
+    telegramApi.setTelegramRetryConfig(null);
+  }
+});
+
 test('runManualSalesReport skips chats that already received a failed attempt, then resets', async () => {
   const { runManualSalesReport, manualReportGuardId } = require('../lib/reporting/manual_report');
   const telegramApi = require('../lib/telegram_api');

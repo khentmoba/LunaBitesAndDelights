@@ -36,6 +36,18 @@ export type PaymentSettlementOutcome =
   | { status: 'refused'; paymentId: string; paidCentavos: number; expectedCentavos: number | null; reason: string }
   | { status: 'invalid_amount'; paymentId: string; paidCentavos: null; reason: string };
 
+/**
+ * `exceptionPersistFailed` is set when a `paymentExceptions` write failed.
+ * The outcome is otherwise unchanged (the order stays unpaid for review), but
+ * the caller learns the durable record is missing: the webhook answers 500 so
+ * PayMongo redelivers (the writer is idempotent by session-derived doc id),
+ * while the verify callable and checkout reuse keep today's log-and-continue
+ * behavior because their clients retry and re-record.
+ */
+export type PaymentSettlementOutcomeWithPersist = PaymentSettlementOutcome & {
+  exceptionPersistFailed?: boolean;
+};
+
 export interface PaymentSettlementDeps {
   db?: Pick<FirebaseFirestore.Firestore, 'collection'>;
   markPaid?: typeof markOrderPaidOnce;
@@ -45,7 +57,7 @@ export interface PaymentSettlementDeps {
 export async function settleVerifiedPaidSession(
   input: SettleVerifiedPaidSessionInput,
   deps: PaymentSettlementDeps = {},
-): Promise<PaymentSettlementOutcome> {
+): Promise<PaymentSettlementOutcomeWithPersist> {
   const { orderRef, orderDocId, sessionId, payments, referenceNumber, source, expectedTotalPhp, bindingsVerified } = input;
   const markPaid = deps.markPaid ?? markOrderPaidOnce;
   const recordException = deps.recordException ?? recordPaymentException;
@@ -54,9 +66,24 @@ export async function settleVerifiedPaidSession(
   const paymentId = firstPaymentId(payments);
   const paidCentavos = paidPaymentAmountCentavos(payments);
 
+  // Records the durable exception, surfacing a failed write on the outcome
+  // instead of swallowing it: a swallowed failure plus a 200 webhook ack
+  // loses verified money with no reconciliation entry (B1).
+  const recordOrFlag = async (
+    entry: Parameters<typeof recordException>[1],
+  ): Promise<boolean> => {
+    try {
+      await recordException(resolveDb(), entry);
+      return false;
+    } catch (err) {
+      logger.error(`Failed to persist payment exception for order ${orderDocId}`, err);
+      return true;
+    }
+  };
+
   if (paidCentavos === null) {
     const reason = `for order ${orderDocId} reported no integer paid amount; it stays unpaid for review`;
-    await recordException(resolveDb(), {
+    const exceptionPersistFailed = await recordOrFlag({
       sessionId,
       paymentId,
       orderDocId,
@@ -64,17 +91,15 @@ export async function settleVerifiedPaidSession(
       paidCentavos: null,
       reason,
       source,
-    }).catch((err) => {
-      logger.error(`Failed to persist payment exception for order ${orderDocId}`, err);
     });
-    return { status: 'invalid_amount', paymentId, paidCentavos: null, reason };
+    return { status: 'invalid_amount', paymentId, paidCentavos: null, reason, exceptionPersistFailed };
   }
 
   if (expectedTotalPhp !== undefined && !hasPaidPaymentForAmount(payments, expectedTotalPhp)) {
     const expectedCentavos = Number.isFinite(expectedTotalPhp) ? Math.round(expectedTotalPhp * 100) : null;
     const reason = `${source}_amount_mismatch (paid=${paidCentavos}, expected=${expectedCentavos})`;
     logger.warn(`Refusing ${source} settlement for ${orderDocId}: paid amount does not match order total ${expectedTotalPhp}`);
-    await recordException(resolveDb(), {
+    const exceptionPersistFailed = await recordOrFlag({
       sessionId,
       paymentId,
       orderDocId,
@@ -83,10 +108,8 @@ export async function settleVerifiedPaidSession(
       expectedCentavos,
       reason,
       source,
-    }).catch((err) => {
-      logger.error(`Failed to persist payment exception for order ${orderDocId}`, err);
     });
-    return { status: 'amount_mismatch', paymentId, paidCentavos, expectedCentavos, reason };
+    return { status: 'amount_mismatch', paymentId, paidCentavos, expectedCentavos, reason, exceptionPersistFailed };
   }
 
   let refusal: { reason: string; expectedCentavos?: number } | null = null;
@@ -109,7 +132,7 @@ export async function settleVerifiedPaidSession(
   const refInfo = refusal as { reason: string; expectedCentavos?: number } | null;
   const reason = refInfo?.reason || 'mark_order_paid_refused';
   const expectedCentavos = refInfo?.expectedCentavos ?? null;
-  await recordException(resolveDb(), {
+  const exceptionPersistFailed = await recordOrFlag({
     sessionId,
     paymentId,
     orderDocId,
@@ -118,8 +141,6 @@ export async function settleVerifiedPaidSession(
     expectedCentavos,
     reason,
     source,
-  }).catch((err) => {
-    logger.error(`Failed to persist payment exception for order ${orderDocId}`, err);
   });
-  return { status: 'refused', paymentId, paidCentavos, expectedCentavos, reason };
+  return { status: 'refused', paymentId, paidCentavos, expectedCentavos, reason, exceptionPersistFailed };
 }

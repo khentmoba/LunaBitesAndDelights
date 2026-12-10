@@ -320,9 +320,14 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     if (slotRefunded) return;
     slotRefunded = true;
     if (uncapped) {
-      await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch(() => {});
+      await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch((err) => {
+        // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
+        logger.warn('Failed to refund reserved PIN login slot (uncapped)', err);
+      });
     } else {
-      await releaseWindowSlotIfCurrent(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch(() => {});
+      await releaseWindowSlotIfCurrent(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch((err) => {
+        logger.warn('Failed to refund reserved PIN login slot', err);
+      });
     }
   };
   const refundReservedSlot = (): Promise<void> => releaseReservedSlot(false);
@@ -487,7 +492,11 @@ async function verifyPinLoginReserved(
     // failure must not reject the login (the slot simply stays reserved).
     refundReservedSlot(),
     matchedUser.docRef
-      ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {})
+      ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch((err) => {
+          // Best-effort audit write: keep it non-fatal, but log it so a
+          // Firestore degradation window is visible instead of silent (R1).
+          logger.warn(`Failed to record lastLoginAt for staff PIN login ${matchedUser.id}`, err);
+        })
       : Promise.resolve(),
     backfillPinIndex(),
     createStaffToken(matchedUser.id, matchedUser.data.role),
@@ -544,9 +553,14 @@ async function verifyPasswordLogin(
     if (slotRefunded) return;
     slotRefunded = true;
     if (uncapped) {
-      await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {});
+      await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch((err) => {
+        // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
+        logger.warn('Failed to refund reserved password login slot (uncapped)', err);
+      });
     } else {
-      await releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch(() => {});
+      await releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch((err) => {
+        logger.warn('Failed to refund reserved password login slot', err);
+      });
     }
   };
   try {
@@ -582,7 +596,10 @@ async function verifyPasswordLogin(
     const [, , , { role, customToken }] = await Promise.all([
       clearLoginAttempts(rateKey),
       refundSlot(false),
-      staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch(() => {}),
+      staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch((err) => {
+        // Best-effort audit write: keep it non-fatal, but log it (R1).
+        logger.warn(`Failed to record lastLoginAt for staff password login ${username}`, err);
+      }),
       createStaffToken(username, data.role),
     ]);
     logger.info('Staff login successful');

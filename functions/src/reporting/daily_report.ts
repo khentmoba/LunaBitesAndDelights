@@ -1,6 +1,7 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getFirestore, Timestamp, Firestore } from 'firebase-admin/firestore';
 import { aggregateDailySales, salesReportMessage } from './aggregator';
+import { countOpenPaymentExceptions } from '../payments/payment_exceptions';
 import { sendToAll, escapeMd, isPermanentTelegramError } from '../telegram_api';
 import { phtDateLabel } from '../util';
 import { telegramToken, telegramChatIds } from '../secrets';
@@ -113,8 +114,31 @@ export async function runDailySalesReport(
   // after aggregating so claimedAt is fresh, not stale by the aggregation.
   logger.info(`Running daily report for ${dateLabel}`);
   const report = await aggregate(dateLabel);
+  // A zero-order day returns null from the aggregator, but an OPEN payment-
+  // exception backlog must still surface (R2): verified money needs staff
+  // reconciliation even on a quiet day. Best-effort read; failures log and
+  // omit. A capped scan surfaces even at count 0 (D3) so a starved window
+  // never reads as a clean queue.
+  let openExceptions = 0;
+  let openExceptionsCapped = false;
+  if (!report) {
+    try {
+      const backlog = await countOpenPaymentExceptions(db);
+      openExceptions = backlog.count;
+      openExceptionsCapped = backlog.capped;
+    } catch (err) {
+      logger.warn(`Failed to count OPEN payment exceptions for daily report ${dateLabel}; omitting the backlog line`, err);
+      openExceptions = 0;
+      openExceptionsCapped = false;
+    }
+  }
+  const backlogSuffix = openExceptions > 0
+    ? `\n\n⚠️ *${openExceptionsCapped ? 'at least ' : ''}${openExceptions} payment exception(s) OPEN* — verified PayMongo payments that could not attach to an order; review in Staff → Payments.`
+    : openExceptionsCapped
+      ? `\n\n⚠️ *Payment-exception backlog check incomplete* — the newest-window scan hit its cap before confirming the OPEN count; review Staff → Payments.`
+      : '';
   const message = !report
-    ? `📊 *Daily Sales Report — ${escapeMd(dateLabel)}*\n\n_No orders recorded today\\._`
+    ? `📊 *Daily Sales Report — ${escapeMd(dateLabel)}*\n\n_No orders recorded today\\._${backlogSuffix}`
     : salesReportMessage(report, {
         title: 'Daily Sales Report',
         footer: '✅ _All records persisted to Firestore_',

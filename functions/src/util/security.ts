@@ -202,11 +202,18 @@ export async function recordLoginFailure(key: string): Promise<void> {
 }
 
 export async function clearLoginAttempts(key: string): Promise<void> {
-  await getFirestore().collection('login_attempts').doc(hashToken(key)).delete().catch(() => {});
+  // Best-effort clear on successful login: a failed delete must not reject
+  // the login, but log it so a Firestore degradation window is visible
+  // instead of surfacing later as confusing lockout behavior (R1).
+  await getFirestore().collection('login_attempts').doc(hashToken(key)).delete().catch((err) => {
+    logger.warn('Failed to clear login attempts', err);
+  });
 }
 
 export async function clearWindowBudget(key: string): Promise<void> {
-  await getFirestore().collection('rate_limits').doc(hashToken(key)).delete().catch(() => {});
+  await getFirestore().collection('rate_limits').doc(hashToken(key)).delete().catch((err) => {
+    logger.warn('Failed to clear rate-limit budget', err);
+  });
 }
 
 /** Fixed-window budget keys keyed above this count are lockouts, not refunds. */

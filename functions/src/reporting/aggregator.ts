@@ -1,7 +1,9 @@
 import { getFirestore } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions';
 import { itemKey, isCountableOrder, finiteNumber } from '../util';
 import { escapeMd } from '../telegram_api';
 import { dayFromDoc, isDailyStatsBackfilled, scanOrdersForDate } from './daily_stats';
+import { countOpenPaymentExceptions } from '../payments/payment_exceptions';
 
 export interface DailySales {
   date: string;
@@ -10,10 +12,30 @@ export interface DailySales {
   staffSales: number;
   totalOrders: number;
   topItems: { name: string; qty: number }[];
+  /** OPEN payment exceptions (verified money needing staff reconciliation), when read successfully. */
+  openPaymentExceptions?: number;
+  /** True when the pre-index fallback scan hit its cap: `openPaymentExceptions` covers only the newest window and may understate the backlog (D3). */
+  openPaymentExceptionsCapped?: boolean;
 }
 
 export async function aggregateDailySales(dateLabel: string): Promise<DailySales | null> {
   const db = getFirestore();
+
+  // R2 observability: read the OPEN payment-exception backlog alongside the
+  // sales numbers so the daily report surfaces verified-but-unattached money.
+  // Best-effort: a failed count logs and leaves the field undefined (line
+  // omitted) rather than failing the whole report (D5).
+  let openPaymentExceptions: number | undefined;
+  let openPaymentExceptionsCapped = false;
+  try {
+    const backlog = await countOpenPaymentExceptions(db);
+    openPaymentExceptions = backlog.count;
+    openPaymentExceptionsCapped = backlog.capped;
+  } catch (err) {
+    logger.warn('Failed to count OPEN payment exceptions for the sales report; omitting the backlog line', err);
+    openPaymentExceptions = undefined;
+    openPaymentExceptionsCapped = false;
+  }
 
   const [backfilled, daySnap] = await Promise.all([
     isDailyStatsBackfilled(db),
@@ -34,6 +56,8 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
       staffSales: day.entryType.staff.revenue,
       totalOrders: day.orders,
       topItems,
+      ...(openPaymentExceptions !== undefined ? { openPaymentExceptions } : {}),
+      ...(openPaymentExceptionsCapped ? { openPaymentExceptionsCapped: true } : {}),
     };
   }
 
@@ -68,7 +92,7 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
 
   if (totalOrders === 0) return null;
 
-  return {
+  const result: DailySales = {
     date: dateLabel,
     totalSales,
     kioskSales,
@@ -78,6 +102,9 @@ export async function aggregateDailySales(dateLabel: string): Promise<DailySales
       .map(([name, qty]) => ({ name, qty }))
       .sort((a, b) => b.qty - a.qty)
   };
+  if (openPaymentExceptions !== undefined) result.openPaymentExceptions = openPaymentExceptions;
+  if (openPaymentExceptionsCapped) result.openPaymentExceptionsCapped = true;
+  return result;
 }
 
 /** Shared Telegram body for the daily and manual sales reports. */
@@ -90,6 +117,26 @@ export function salesReportMessage(
     .map(i => `  • ${escapeMd(i.name)}: *${i.qty}*`)
     .join('\n');
 
+  // Surface the OPEN payment-exception backlog in every report (R2): verified
+  // PayMongo money that could not attach to an order needs staff hands, and
+  // until now it existed only as log lines. Omitted only when the count could
+  // not be read (undefined). A capped pre-index scan may understate the
+  // backlog — surface it even at count 0 so it is never read as "queue
+  // clean" (D3).
+  const openExceptionsLine = (() => {
+    if (typeof report.openPaymentExceptions !== 'number') return '';
+    if (report.openPaymentExceptions > 0) {
+      // A capped count is a floor (D8): say "at least" instead of presenting
+      // a window count as the exact backlog.
+      const atLeast = report.openPaymentExceptionsCapped ? 'at least ' : '';
+      return `\n⚠️ *${atLeast}${report.openPaymentExceptions} payment exception(s) OPEN* — verified PayMongo payments that could not attach to an order; review in Staff → Payments.`;
+    }
+    if (report.openPaymentExceptionsCapped) {
+      return `\n⚠️ *Payment-exception backlog check incomplete* — the newest-window scan hit its cap before confirming the OPEN count; review Staff → Payments.`;
+    }
+    return '';
+  })();
+
   return [
     `📊 *${opts.title} — ${escapeMd(report.date)}*`,
     ...(opts.subtitle ? [opts.subtitle] : []),
@@ -100,6 +147,7 @@ export function salesReportMessage(
     `🏷 *Breakdown:*`,
     `  • Kiosk Orders: ₱${escapeMd(report.kioskSales.toString())}`,
     `  • Walk\\-in/Staff: ₱${escapeMd(report.staffSales.toString())}`,
+    ...(openExceptionsLine ? ['', openExceptionsLine] : []),
     '',
     `🔥 *Top Items:*`,
     itemsList,
