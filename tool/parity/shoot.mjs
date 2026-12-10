@@ -48,7 +48,7 @@ const SCREENS = [
   { name: 'kiosk-map', path: '/kiosk/map', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), script: () => MAP_STUBS },
   { name: 'staff-login', path: '/staff/' },
   { name: 'staff-payments', path: '/staff/payments?staff=1', settle: 7000 },
-  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, alreadyPaid: false, paymentReview: true, checkoutSessionId: 'cs_review' } }) },
+  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }) },
   { name: 'staff-kds', path: '/staff/kds?staff=1' },
   { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', settle: 7000 },
   { name: 'staff-analytics', path: '/staff/analytics?staff=1', settle: 7000 },
