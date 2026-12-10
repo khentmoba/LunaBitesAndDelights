@@ -1249,6 +1249,39 @@ test('clientIpFromRequest reports a missing client IP instead of silently sharin
   resetMissingClientIpWarning();
 });
 
+test('STAFF_PIN_PEPPER stays declared-but-unbound until provisioned (deploy-time validation guard)', () => {
+  const path = require('node:path');
+  const fs = require('node:fs');
+  const secretsSrc = fs.readFileSync(path.resolve(__dirname, '../src/secrets.ts'), 'utf8');
+  assert.match(secretsSrc, /export const staffPinPepper = defineSecret\('STAFF_PIN_PEPPER'\);/);
+  const verifySrc = fs.readFileSync(path.resolve(__dirname, '../src/auth/verify_staff.ts'), 'utf8');
+  const codeOnly = verifySrc
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n');
+  assert.doesNotMatch(
+    codeOnly,
+    /secrets:\s*\[[^\]]*staffPinPepper/,
+    'binding an unprovisioned secret fails the hosting-merge deploy (validateSecretVersions 404); provision first, then bind',
+  );
+});
+
+test('cleanStr/optStr strip lone surrogates so Firestore writes never carry invalid UTF-8', () => {
+  const { cleanStr, optStr, stripLoneSurrogates } = require('../lib/util/security');
+  // Valid pairs survive untouched.
+  assert.equal(stripLoneSurrogates('a🍔b'), 'a🍔b');
+  assert.equal(stripLoneSurrogates('plain'), 'plain');
+  // Lone high/low surrogates (malformed payloads, cap-boundary cuts) are dropped.
+  assert.equal(stripLoneSurrogates('a\ud800b'), 'ab');
+  assert.equal(stripLoneSurrogates('a\udc00b'), 'ab');
+  assert.equal(stripLoneSurrogates('\ud800'), '');
+  assert.equal(stripLoneSurrogates('x\ud83d\ude00y'), 'x😀y');
+  // Wired through the shared validators every callable path uses.
+  assert.equal(cleanStr(' Ana\ud800 ', 100, 'name'), 'Ana');
+  assert.equal(optStr('0917\udc00', 32), '0917');
+  assert.equal(cleanStr('🍔order', 100, 'name'), '🍔order');
+});
+
 test('optStr and cleanInt reject non-string and coerced non-integer inputs', () => {
   const { optStr, cleanInt } = require('../lib/util/security');
   assert.equal(optStr(undefined, 50), '');

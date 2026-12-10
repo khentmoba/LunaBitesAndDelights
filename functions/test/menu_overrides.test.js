@@ -17,16 +17,25 @@ const {
 } = require('../lib/menu/overrides');
 const { validateAndPriceItems } = require('../lib/payments/create_checkout');
 const { normalizeRequestItemsForFingerprint } = require('../lib/orders/place_order');
-const { getActiveOrders } = require('../lib/orders/kds');
+const { getActiveOrders, updateOrderStatus } = require('../lib/orders/kds');
 const { getSalesAnalytics } = require('../lib/reporting/analytics');
 const { getLifetimeSalesReport } = require('../lib/reporting/lifetime_report');
 const { placeOrder } = require('../lib/orders/place_order');
+const { updateOrderFees } = require('../lib/orders/fees');
+const { updateFeedbackStatus } = require('../lib/feedback/notes');
 
 // firebase-functions v2 exports keep the resolved options on the callable
-// (`__endpoint.timeoutSeconds`); pin the F4 headroom so a refactor that
+// (`__endpoint.timeoutSeconds`); pin the F4/F3 headroom so a refactor that
 // drops it fails loudly instead of reintroducing the client/server race.
-for (const [name, fn] of Object.entries({ getActiveOrders, getSalesAnalytics, getLifetimeSalesReport, placeOrder })) {
-  test(`${name} keeps a 120s server timeout above the 60s client deadline (F4)`, () => {
+// The six F3 mutations all pair a 60s client deadline (kds.ts, notes.ts,
+// menu-manager.ts) and must outlive it server-side.
+const TIMED_CALLABLES = {
+  getActiveOrders, getSalesAnalytics, getLifetimeSalesReport, placeOrder,
+  updateOrderStatus, updateOrderFees, updateFeedbackStatus,
+  updateMenuOverride, saveCustomMenuItem, deleteCustomMenuItem,
+};
+for (const [name, fn] of Object.entries(TIMED_CALLABLES)) {
+  test(`${name} keeps a 120s server timeout above the 60s client deadline (F4/F3)`, () => {
     assert.equal(fn.__endpoint.timeoutSeconds, 120, `${name} timeoutSeconds`);
   });
 }

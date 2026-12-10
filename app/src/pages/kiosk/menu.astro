@@ -448,10 +448,13 @@ function writePhotosMirror(idsKey: string, customItems: MenuConfigData['customIt
 // permanent: the next tap/pick retries the fetch (liveConfigOrRetry) so a
 // transient failure recovers in place instead of requiring a reload.
 function fetchLiveConfig(): Promise<MenuConfigData | null> {
-  // Slim public doc first (no base64 photos): prices and stock paint fast.
-  // Custom-item photos still come from the full doc, fetched lazily below.
-  // A missing slim doc during rollout resolves via the full-doc fallback in
-  // fetchPublicMenuConfig; only a genuine fetch failure paints the warn banner.
+  // Slim public doc (no base64 photos): prices and stock paint fast. Custom-
+  // item photos still come from the full doc. Fetches are independent, so
+  // start the full-doc fetch alongside the slim one (F6): only a genuine
+  // slim failure paints the warn banner; photo bytes stay best-effort below.
+  const fullFetch = fetchMenuConfig(fetch, undefined, { throwOnError: true })
+    .then((full) => ({ full, error: null as unknown }))
+    .catch((error: unknown) => ({ full: null as MenuConfigData | null, error }));
   return fetchPublicMenuConfig(fetch, { throwOnError: true }).then(async (config) => {
     $<HTMLElement>('[data-config-warn]').hidden = true;
     if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
@@ -468,9 +471,16 @@ function fetchLiveConfig(): Promise<MenuConfigData | null> {
           .sort()
           .join(',');
         const mirrored = readPhotosMirror();
-        const full = mirrored && mirrored.idsKey === idsKey
-          ? { customItems: mirrored.customItems }
-          : await fetchMenuConfig(fetch, undefined, { throwOnError: true });
+        let full: MenuConfigData;
+        if (mirrored && mirrored.idsKey === idsKey) {
+          // Mirror is fresh: the parallel full fetch is wasted bytes, but it
+          // has already started (shared cache makes it a no-op for paint).
+          full = { items: {}, customItems: mirrored.customItems };
+        } else {
+          const settled = await fullFetch;
+          if (settled.error) throw settled.error;
+          full = settled.full ?? { items: {}, customItems: {} };
+        }
         const withPhotos: MenuConfigData = { items: config.items, customItems: {} };
         for (const [id, slim] of Object.entries(config.customItems)) {
           const photo = full.customItems[id]?.imageDataUrl;

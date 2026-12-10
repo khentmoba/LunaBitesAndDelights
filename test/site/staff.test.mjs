@@ -1563,11 +1563,13 @@ test('gate leaveScreen clears the POS cart and checkout draft on forced expiry (
     window: globalThis.window,
     document: globalThis.document,
     sessionStorage: globalThis.sessionStorage,
+    localStorage: globalThis.localStorage,
     CustomEvent: globalThis.CustomEvent,
   };
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.localStorage = dom.window.localStorage;
   globalThis.CustomEvent = dom.window.CustomEvent;
 
   const log = [];
@@ -1624,13 +1626,16 @@ test('gate leaveScreen clears the POS cart and checkout draft on forced expiry (
     emit(null);
     assert.equal(cart.totalCount(), 0, 'forced expiry must clear the cart');
     assert.equal(dom.window.sessionStorage.getItem(DRAFT), null, 'forced expiry must clear the checkout draft');
-    assert.equal(dom.window.sessionStorage.getItem(PENDING), null, 'forced expiry must clear the pending handoff');
+    assert.equal(dom.window.localStorage.getItem(PENDING), null, 'forced expiry must clear the pending handoff (durable store)');
+    assert.equal(dom.window.sessionStorage.getItem(PENDING), null, 'forced expiry must clear any legacy session pending copy');
   } finally {
     hooks.deregister();
     delete globalThis.__gateStubs;
     globalThis.window = prev.window;
     globalThis.document = prev.document;
     globalThis.sessionStorage = prev.sessionStorage;
+    if (prev.localStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prev.localStorage;
     globalThis.CustomEvent = prev.CustomEvent;
     dom.window.close();
   }

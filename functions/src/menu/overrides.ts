@@ -577,7 +577,10 @@ export function applyCustomMenuOverrideMutation(
 }
 
 /** Staff/admin callable to toggle out-of-stock or update live item/variant prices. */
-export const updateMenuOverride = onCall(async (request) => {
+// 120s: pairs with the 60s client deadline (menu-manager.ts). Each mutation
+// rewrites both config docs in one transaction, so a cold instance can
+// commit right at the 60s platform default while the client aborts.
+export const updateMenuOverride = onCall({ timeoutSeconds: 120 }, async (request) => {
   const updatedBy = requireStaff(request);
   await enforceFixedWindowRateLimit(
     `staff:menu:${updatedBy}`,
@@ -640,7 +643,7 @@ export const updateMenuOverride = onCall(async (request) => {
 });
 
 /** Staff/admin callable to create or edit a live custom menu item. */
-export const saveCustomMenuItem = onCall(async (request) => {
+export const saveCustomMenuItem = onCall({ timeoutSeconds: 120 }, async (request) => {
   const updatedBy = requireStaff(request);
   await enforceFixedWindowRateLimit(
     `staff:menu:${updatedBy}`,
@@ -683,8 +686,8 @@ export const saveCustomMenuItem = onCall(async (request) => {
   };
 });
 
-/** Staff/admin callable to delete a live custom menu item. */
-export const deleteCustomMenuItem = onCall(async (request) => {
+/** Staff/admin callable to delete a live menu item. */
+export const deleteCustomMenuItem = onCall({ timeoutSeconds: 120 }, async (request) => {
   const updatedBy = requireStaff(request);
   await enforceFixedWindowRateLimit(
     `staff:menu:${updatedBy}`,

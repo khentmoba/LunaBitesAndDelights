@@ -11,13 +11,58 @@ globalThis.sessionStorage = {
 };
 globalThis.window = new EventTarget();
 
+const localStore = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+  setItem: (k, v) => localStore.set(k, String(v)),
+  removeItem: (k) => localStore.delete(k),
+};
+
 const { resolvePicks, displayPrice } = await import('../../app/src/kiosk/preselect.ts');
 const { cart } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
 const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
-const { validReceipt, validPending, normalizeDraft } = await import('../../app/src/kiosk/handoff.ts');
+const { validReceipt, validPending, normalizeDraft, load: loadHandoff, save: saveHandoff, RECEIPT: RECEIPT_KEY, PENDING: PENDING_KEY, DRAFT: DRAFT_KEY, DURABLE_TTL_MS } = await import('../../app/src/kiosk/handoff.ts');
 const fees = await import('../../app/src/kiosk/fees.ts');
+
+test('receipt/pending hand-offs durably persist in localStorage with a 24h expiry (F9)', () => {
+  localStore.clear();
+  const receipt = {
+    orderNumber: 'LU-1', customerName: 'Ana', customerAddress: '', customerPhone: '0917',
+    items: [{ name: 'Wrap', price: 60, quantity: 1 }], total: 60, timeStr: 'now',
+    orderType: 'Pickup', isWalkIn: false,
+  };
+  saveHandoff(RECEIPT_KEY, receipt);
+  assert.equal(store.has(RECEIPT_KEY), false, 'receipt must not sit in sessionStorage (dies with the tab)');
+  assert.deepEqual(loadHandoff(RECEIPT_KEY), receipt, 'receipt round-trips through localStorage');
+  assert.equal(validReceipt(loadHandoff(RECEIPT_KEY)), true);
+
+  saveHandoff(PENDING_KEY, { orderDocId: 'abc123', orderId: 'LU-1', amount: 60, items: receipt.items, customerName: 'Ana', customerPhone: '0917', receipt });
+  assert.deepEqual(loadHandoff(PENDING_KEY)?.orderId, 'LU-1');
+
+  // The checkout draft stays session-scoped: a shared kiosk must not leak the
+  // next customer's form across tabs/restarts.
+  saveHandoff(DRAFT_KEY, { name: 'Ana', phone: '0917' });
+  assert.equal(localStore.has(DRAFT_KEY), false, 'draft must not land in localStorage');
+  assert.equal(loadHandoff(DRAFT_KEY)?.name, 'Ana');
+
+  // Expiry: an envelope older than the TTL reads as absent and is swept.
+  localStore.set(RECEIPT_KEY, JSON.stringify({ at: Date.now() - DURABLE_TTL_MS - 1, value: receipt }));
+  assert.equal(loadHandoff(RECEIPT_KEY), null, 'stale receipt expires');
+  assert.equal(localStore.has(RECEIPT_KEY), false, 'expired receipt is removed');
+
+  // Legacy sessionStorage copy (pre-durability rollout) still reads.
+  sessionStorage.setItem(RECEIPT_KEY, JSON.stringify(receipt));
+  assert.deepEqual(loadHandoff(RECEIPT_KEY), receipt, 'legacy session copy still readable');
+
+  // Clearing removes both stores (ORDER AGAIN / resetKiosk path).
+  saveHandoff(RECEIPT_KEY, null);
+  assert.equal(localStore.has(RECEIPT_KEY), false);
+  assert.equal(store.has(RECEIPT_KEY), false);
+  localStore.clear();
+  store.clear();
+});
 
 test('cart read() keeps built-in lines (catalog ids stripped, not rejected) across reload', async () => {
   // D6 regression: cart producers stamp built-in lines with catalog ids

@@ -597,6 +597,10 @@ export const verifyStaff = onCall(
   // 120s: the fallback for never-indexed PINs scans up to 500 hashes at low
   // concurrency; the login client allows 60s (login.ts), so the server
   // must outlive it rather than be killed mid-scan.
+  // NOTE: STAFF_PIN_PEPPER is declared in secrets.ts but deliberately NOT
+  // bound here yet — firebase-tools validates bound secrets at deploy time
+  // and throws on a 404, and the secret is not provisioned in prod. Bind
+  // `secrets: [staffPinPepper]` only after provisioning (DEPLOYMENT_STATE §1/§8).
   { memory: '512MiB', concurrency: 10, timeoutSeconds: 120 },
   async (request) => {
   const pin = typeof request.data?.pin === 'string' ? request.data.pin.trim() : null;
@@ -611,6 +615,7 @@ export const verifyStaff = onCall(
 });
 
 export const updateStaffPin = onCall(
+  // No STAFF_PIN_PEPPER binding yet — see the note on verifyStaff above.
   { memory: '512MiB', concurrency: 10, timeoutSeconds: 120 },
   async (request) => {
   const uid = requireStaff(request);
