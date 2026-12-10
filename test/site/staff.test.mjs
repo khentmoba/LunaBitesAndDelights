@@ -1426,6 +1426,7 @@ test('mountDashboard preserves focus and clears live Daily Summary button when f
 
 test('payment exception tiles normalize the DTO and render the queue line', async () => {
   const { paymentExceptionTile, paymentExceptionLine } = await import('../../app/src/staff/dashboard.ts');
+  const { localStamp } = await import('../../app/src/kiosk/order.ts');
 
   const tile = paymentExceptionTile({
     id: 'cs_1', sessionId: 'cs_1', orderDocId: 'ord_1', referenceNumber: 'LU-1',
@@ -1434,7 +1435,7 @@ test('payment exception tiles normalize the DTO and render the queue line', asyn
   assert.deepEqual(tile, {
     id: 'cs_1', sessionId: 'cs_1', orderDocId: 'ord_1', referenceNumber: 'LU-1',
     paidCentavos: 9900, expectedCentavos: 12000, reason: 'amount_mismatch',
-    lastSeenAt: '2026-12-10  09:00',
+    lastSeenAt: localStamp(new Date('2026-12-10T01:00:00.000Z')),
   });
   assert.equal(
     paymentExceptionLine(tile),
