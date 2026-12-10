@@ -1,5 +1,5 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { getFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
+import { getFirestore, Firestore, FieldValue, FieldPath } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { toIsoTimestamp } from './kds';
 
@@ -98,7 +98,10 @@ async function sweepExpiredOrders(
     if (lastDoc) {
       q = q.startAfter(lastDoc);
     } else if (cursorId) {
-      q = q.startAfter(cursorId);
+      // A bare string cursor is a field-value boundary, which needs an
+      // explicit order matching it; without `orderBy('__name__')` the
+      // implicit-order builder has no field order to bind the value to.
+      q = q.orderBy(FieldPath.documentId()).startAfter(cursorId);
     }
     const snap = await q.get();
     if (snap.empty) {

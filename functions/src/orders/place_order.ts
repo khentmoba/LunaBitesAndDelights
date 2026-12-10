@@ -183,13 +183,18 @@ export function orderIdentityIdFingerprint(
   });
 }
 
+/** Server custom-item id shape (`custom_<lowercase alnum/underscore>`, bounded). */
+const FINGERPRINT_MENU_ITEM_ID_RE = /^custom_[a-z0-9_]{4,40}$/;
+
 function storedFingerprintItems(
   existing: { items?: unknown },
 ): Array<{ name: string; variant: string; price: number; quantity: number; menuItemId?: string }> {
   if (!Array.isArray(existing.items)) return [];
   return existing.items.map((raw) => {
     const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-    const menuItemId = typeof r.menuItemId === 'string' && r.menuItemId ? r.menuItemId : undefined;
+    // Only well-shaped server ids participate in id-keyed dedupe; anything
+    // else keys by name (legacy orders stored before `menuItemId` persisted).
+    const menuItemId = typeof r.menuItemId === 'string' && FINGERPRINT_MENU_ITEM_ID_RE.test(r.menuItemId) ? r.menuItemId : undefined;
     return {
       name: typeof r.name === 'string' ? r.name : '',
       variant: typeof r.variant === 'string' ? r.variant : '',
@@ -451,10 +456,12 @@ export function normalizeRequestItemsForFingerprint(
   for (const raw of rawItems) {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
-    // `menuItemId` rides along (bounded like the client payload) so the
-    // id-keyed identity/cart fingerprints can pin custom-item lines across a
-    // staff rename; built-in lines carry none and key by name.
-    const menuItemId = typeof r.menuItemId === 'string' && r.menuItemId.trim() ? r.menuItemId.trim() : undefined;
+    // `menuItemId` rides along (well-shaped server ids only, mirroring
+    // `storedFingerprintItems`) so the id-keyed identity/cart fingerprints
+    // can pin custom-item lines across a staff rename; built-in lines carry
+    // none and key by name. A garbage id is dropped here rather than
+    // poisoning every later dedupe fingerprint.
+    const menuItemId = typeof r.menuItemId === 'string' && FINGERPRINT_MENU_ITEM_ID_RE.test(r.menuItemId.trim()) ? r.menuItemId.trim() : undefined;
     const name = typeof r.name === 'string' ? r.name.trim() : '';
     const variant = typeof r.variant === 'string' ? r.variant.trim() : '';
     const price = Number(r.price);

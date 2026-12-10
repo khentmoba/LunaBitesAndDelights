@@ -150,8 +150,10 @@ export function validateAndPriceItems(
       total += lineTotal;
       // The canonical name is the *current* custom name; `menuItemId` pins the
       // line to the item so a later staff rename cannot defeat idempotent
-      // dedupe (see `matchesIdempotentOrder` in place_order.ts).
-      return { name: customItem.name, variant, price, quantity, total: lineTotal, menuItemId: rawMenuItemId ?? customItem.id };
+      // dedupe (see `matchesIdempotentOrder` in place_order.ts). Always the
+      // server-resolved id — never the client-supplied one, which may be a
+      // garbage string that merely matched by name.
+      return { name: customItem.name, variant, price, quantity, total: lineTotal, menuItemId: customItem.id };
     }
     const override = options?.overridesByName && Object.prototype.hasOwnProperty.call(options.overridesByName, name)
       ? options.overridesByName[name]

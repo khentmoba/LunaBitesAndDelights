@@ -15,6 +15,8 @@ export interface CartItem {
 const KEY = 'luna.cart';
 const EVENT = 'luna:cart';
 export const MAX_ITEM_QTY = 99;
+/** Server custom-item id shape; anything else is not a pin-able menuItemId. */
+const CUSTOM_MENU_ITEM_ID_RE = /^custom_[a-z0-9_]{4,40}$/;
 
 const clampQty = (q: number): number => Math.max(1, Math.min(MAX_ITEM_QTY, Math.trunc(q) || 1));
 
@@ -23,7 +25,7 @@ function isValidCartItem(v: unknown): v is CartItem {
   const o = v as Record<string, unknown>;
   return (
     typeof o.id === 'string' && o.id.length > 0 &&
-    (o.menuItemId === undefined || typeof o.menuItemId === 'string') &&
+    (o.menuItemId === undefined || (typeof o.menuItemId === 'string' && CUSTOM_MENU_ITEM_ID_RE.test(o.menuItemId))) &&
     typeof o.name === 'string' && o.name.length > 0 &&
     typeof o.emoji === 'string' &&
     typeof o.imageUrl === 'string' &&

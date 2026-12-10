@@ -917,7 +917,7 @@ test('M1: custom-item rename still dedupes via menuItemId (id-keyed identity + c
     lat: null,
     lng: null,
     items: [
-      { name: 'Old Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abc' },
+      { name: 'Old Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abcd' },
       { name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 },
     ],
     fees: [],
@@ -927,7 +927,7 @@ test('M1: custom-item rename still dedupes via menuItemId (id-keyed identity + c
     customerName: 'Ana', customerPhone: '09171234567', customerAddress: 'Pickup',
     lat: null, lng: null,
     items: [
-      { name: 'New Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abc' },
+      { name: 'New Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abcd' },
       { name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 },
     ],
     fees: [],
@@ -1006,7 +1006,7 @@ test('M1: full-payload hash stays name-keyed (byte-compatible with stored idempo
     entryType: 'Kiosk', type: 'Pickup', paymentMethod: 'Cash',
     customerName: 'Ana', customerPhone: '09171234567', customerAddress: 'Pickup',
     lat: null, lng: null,
-    items: [{ name: 'New Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abc' }],
+    items: [{ name: 'New Name', variant: '', price: 100, quantity: 1, menuItemId: 'custom_abcd' }],
     fees: [],
   };
   assert.equal(orderPayloadFingerprint(input), orderPayloadFingerprint({ ...input, items: [{ name: 'New Name', variant: '', price: 100, quantity: 1 }] }));
@@ -1047,6 +1047,10 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
   const orderQ = {
     where: () => orderQ,
     limit: () => orderQ,
+    // A bare-string cursor is a field-value boundary and needs an explicit
+    // `orderBy('__name__')` to bind to (D3); record both so the resume
+    // assertion below proves the code path, not just the cursor value.
+    orderBy: (field) => { orderQ._orderedBy = field; return orderQ; },
     startAfter: (cursor) => {
       const fromId = typeof cursor === 'string' ? cursor : cursor.id;
       orderQ._after = fromId;
@@ -1058,6 +1062,7 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
       return { empty: docs.length === 0, docs };
     },
     _after: null,
+    _orderedBy: null,
   };
   const db = {
     collection: (name) => {
@@ -1080,8 +1085,11 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
   const run1 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
   assert.equal(run1.expired, 2);
   assert.equal(state.get('cursor')?.lastDocId, 'ord_1', 'cursor persisted at the last scanned doc');
-  // Run 2 resumes after ord_1 instead of restarting at ord_0.
+  // Run 2 resumes after ord_1 instead of restarting at ord_0 — via the
+  // explicit documentId order the string-cursor branch must apply (D3).
+  orderQ._orderedBy = null;
   const run2 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
+  assert.equal(orderQ._orderedBy?.segments?.[0] ?? orderQ._orderedBy?.fieldPath ?? orderQ._orderedBy, '__name__');
   assert.equal(orderQ._after, 'ord_1');
   assert.equal(run2.expired, 2);
   assert.equal(state.get('cursor')?.lastDocId, 'ord_3');

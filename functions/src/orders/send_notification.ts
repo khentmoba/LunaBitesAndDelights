@@ -828,14 +828,24 @@ export async function reconcileMissedOrderNotifications(
     // Re-check terminal status at deliver time (L1): the scan-time exclusion
     // cannot see an order that completes/cancels between scan and deliver
     // (claim lookups + TTL wait in between), and `notifyOrderOnce` has no
-    // terminal guard of its own. Returning not-sent skips the alert cleanly;
-    // the claim stays unclaimed for the next sweep's terminal exclusion.
-    deliver: (orderDocId, orderData) => {
-      if (orderData.status === 'Cancelled' || orderData.status === 'Completed') {
-        logger.info(`Skipping reconciliation alert for ${orderDocId}: order is already ${orderData.status}`);
-        return Promise.resolve({ sent: false });
+    // terminal guard of its own. `orderData` here is the frozen scan
+    // snapshot, so re-read the doc fresh before deciding; a read failure
+    // falls back to the snapshot (still better than skipping a live order).
+    // Returning not-sent skips the alert cleanly; the claim stays unclaimed
+    // for the next sweep's terminal exclusion.
+    deliver: async (orderDocId, orderData) => {
+      let fresh = orderData;
+      try {
+        const snap = await db.collection('orders').doc(orderDocId).get();
+        if (snap.exists) fresh = snap.data()!;
+      } catch (err) {
+        logger.warn(`Could not re-read order ${orderDocId} before reconciliation alert; using scan snapshot`, err);
       }
-      return notifyOrderOnce(orderDocId, orderData, '', { db, source: 'reconciler' });
+      if (fresh.status === 'Cancelled' || fresh.status === 'Completed') {
+        logger.info(`Skipping reconciliation alert for ${orderDocId}: order is already ${fresh.status}`);
+        return { sent: false };
+      }
+      return notifyOrderOnce(orderDocId, fresh, '', { db, source: 'reconciler' });
     },
   });
 }
