@@ -2064,7 +2064,8 @@ test('reconcilePaidCheckoutSession marks matching paid sessions PAID and rejects
     [{ id: 'pay_1', attributes: { status: 'paid', amount: 9900, currency: 'PHP' } }],
     markPaid,
   );
-  assert.strictEqual(ok, true);
+  assert.strictEqual(ok.reconciled, true);
+  assert.strictEqual(ok.paymentReview, false);
   assert.strictEqual(calls.length, 1);
   assert.deepStrictEqual(calls[0].slice(0, 5), [orderRef, 'pay_1', 'LU-PAID-1', 'cs_paid_1', 9900]);
 
@@ -2075,7 +2076,8 @@ test('reconcilePaidCheckoutSession marks matching paid sessions PAID and rejects
     [{ id: 'pay_2', attributes: { status: 'paid', amount: 5000, currency: 'PHP' } }],
     markPaid,
   );
-  assert.strictEqual(mismatch, false);
+  assert.strictEqual(mismatch.reconciled, false);
+  assert.strictEqual(mismatch.paymentReview, true, 'paid-but-unattached must surface as paymentReview, not a bare false');
   assert.strictEqual(calls.length, 1);
 });
 

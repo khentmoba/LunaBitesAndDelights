@@ -41,9 +41,10 @@ for (const item of items) {
   if (item.variants?.length && !item.allowMultiSelect) {
     const vp = Object.fromEntries(item.variants.map((v) => [v.label, v.price]));
     catalog[item.id] = { name: item.name, variantPrices: vp };
-    if (new Set(item.variants.map((v) => v.price)).size > 1) {
-      variantPrices[item.name] = vp;
-    }
+    // Emit for every non-multi variant item, not only multi-price ones: an
+    // equal-price variant item with no map would skip label validation in
+    // validateAndPriceItems (price checked against the flat list only).
+    variantPrices[item.name] = vp;
   } else if (item.allowMultiSelect && item.variants?.length) {
     // Multi-select items need their variant labels and prices server-side:
     // the generated line-price subset sums alone cannot tell a valid

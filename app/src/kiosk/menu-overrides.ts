@@ -73,11 +73,15 @@ export function parseFirestoreOverridesDoc(doc: unknown): MenuOverridesMap {
 }
 
 const MENU_CONFIG_CACHE_TTL_MS = 60_000;
-let menuConfigCache: { endpoint: string; data: MenuConfigData; expiresAt: number } | null = null;
+/** Per-endpoint slots: the slim (`menuPublic`) and full (`menuOverrides`)
+ * docs are fetched side by side on the menu screens, so a single shared slot
+ * made each fetch evict the other's cache entry and re-download both docs on
+ * every refresh despite the TTL. */
+const menuConfigCache = new Map<string, { data: MenuConfigData; expiresAt: number }>();
 /** One shared in-flight fetch per endpoint: overlapping page loads must not
  * race each other or let an older response overwrite a fresher cache entry. */
-let menuConfigInFlight: { endpoint: string; promise: Promise<MenuConfigData> } | null = null;
-let menuConfigFetchSeq = 0;
+const menuConfigInFlight = new Map<string, Promise<MenuConfigData>>();
+const menuConfigFetchSeq = new Map<string, number>();
 
 export const MENU_CONFIG_FETCH_TIMEOUT_MS = 8_000;
 
@@ -99,17 +103,22 @@ export async function fetchMenuConfig(
   opts: FetchMenuConfigOptions = {},
 ): Promise<MenuConfigData> {
   const useCache = fetchImpl === fetch && !opts.bypassCache;
-  if (useCache && menuConfigCache && menuConfigCache.endpoint === endpoint && Date.now() < menuConfigCache.expiresAt) {
-    return menuConfigCache.data;
+  if (useCache) {
+    const cached = menuConfigCache.get(endpoint);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.data;
+    }
   }
   // Single-flight: a second cache-using caller for the same endpoint shares
   // the pending fetch instead of starting a competing one whose older
   // snapshot could land in the cache after a fresher response.
-  if (useCache && menuConfigInFlight?.endpoint === endpoint) {
-    return menuConfigInFlight.promise;
+  if (useCache) {
+    const pending = menuConfigInFlight.get(endpoint);
+    if (pending) return pending;
   }
-  const startedSeq = useCache ? ++menuConfigFetchSeq : 0;
-  const canCache = () => useCache && startedSeq === menuConfigFetchSeq;
+  const startedSeq = useCache ? (menuConfigFetchSeq.get(endpoint) ?? 0) + 1 : 0;
+  if (useCache) menuConfigFetchSeq.set(endpoint, startedSeq);
+  const canCache = () => useCache && menuConfigFetchSeq.get(endpoint) === startedSeq;
   const promise = (async (): Promise<MenuConfigData> => {
     // Bound the fetch: checkout and storefront picks await this, so a stalled
     // connection must surface as an error/retry instead of an endless spinner.
@@ -143,7 +152,7 @@ export async function fetchMenuConfig(
       const json: unknown = await res.json();
       const parsed = parseFirestoreMenuConfig(json);
       if (canCache()) {
-        menuConfigCache = { endpoint, data: parsed, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS };
+        menuConfigCache.set(endpoint, { data: parsed, expiresAt: Date.now() + MENU_CONFIG_CACHE_TTL_MS });
       }
       return parsed;
     } catch (err) {
@@ -155,14 +164,14 @@ export async function fetchMenuConfig(
     }
   })();
   if (useCache) {
-    menuConfigInFlight = { endpoint, promise };
+    menuConfigInFlight.set(endpoint, promise);
     // Attach a noop catch alongside the caller's await so a shared in-flight
     // rejection that every caller handles never also surfaces as an unhandled
     // rejection (CDP "exceptionThrown" in E2E). The promise itself still
     // rejects for each awaiter.
     void promise.catch(() => {});
     void promise.finally(() => {
-      if (menuConfigInFlight?.promise === promise) menuConfigInFlight = null;
+      if (menuConfigInFlight.get(endpoint) === promise) menuConfigInFlight.delete(endpoint);
     });
   }
   return promise;

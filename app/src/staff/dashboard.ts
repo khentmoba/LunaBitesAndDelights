@@ -76,6 +76,44 @@ export function paymentExceptionLine(e: PaymentExceptionTile): string {
   return bits.join(' · ');
 }
 
+/**
+ * Full Payments-screen shape for a dashboard-resolved tile. The dashboard
+ * projection lacks `status`/`paymentId`/`source`/`expireAt`, which
+ * `renderExceptionCard` needs to paint resolved (any non-RESOLVED status
+ * paints as OPEN with a live resolve button). Passing the dashboard tile
+ * verbatim into the RESOLVED cache therefore wrongly rendered a just-resolved
+ * payment as still stuck. Exported for a behavior test.
+ */
+export function resolvedExceptionForCache(tile: PaymentExceptionTile): {
+  id: string;
+  sessionId: string;
+  paymentId: string;
+  orderDocId: string;
+  referenceNumber: string;
+  paidCentavos: number | null;
+  expectedCentavos: number | null;
+  reason: string;
+  source: string;
+  status: string;
+  lastSeenAt: string;
+  expireAt: string;
+} {
+  return {
+    id: tile.id,
+    sessionId: tile.sessionId,
+    paymentId: '',
+    orderDocId: tile.orderDocId,
+    referenceNumber: tile.referenceNumber,
+    paidCentavos: tile.paidCentavos,
+    expectedCentavos: tile.expectedCentavos,
+    reason: tile.reason,
+    source: '',
+    status: 'RESOLVED',
+    lastSeenAt: tile.lastSeenAt,
+    expireAt: '',
+  };
+}
+
 // Date-scoped so yesterday's payload never paints as today's after midnight.
 function dashboardCacheKey(): string {
   return `dashboard:${phtDateLabel(new Date())}`;
@@ -270,16 +308,18 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       const cached = peekCache<{ exceptions: PaymentExceptionTile[] }>(`payments:${f}`);
       if (!cached) continue;
       // Mirror payments.ts: OPEN drops the tile, RESOLVED gains it (it is
-      // the newest resolved), ALL flips its status. The tile (dashboard
-      // projection) lacks only display fields the cache may carry; the
-      // Payments refetch replaces it wholesale on next visit regardless.
+      // the newest resolved), ALL flips its status. The dashboard tile is a
+      // projection, so the RESOLVED prepend goes through
+      // `resolvedExceptionForCache` (full shape + status) — the verbatim
+      // tile would paint OPEN with a resolve button on the Payments screen.
+      // The Payments refetch replaces the entry wholesale on next visit.
       const next = f === 'OPEN'
         ? cached.exceptions.filter((e) => e.id !== tile.id)
         : f === 'RESOLVED'
           ? cached.exceptions.some((e) => e.id === tile.id)
-            ? cached.exceptions.map((e) => (e.id === tile.id ? { ...tile, ...e } : e))
-            : [tile, ...cached.exceptions]
-          : cached.exceptions.map((e) => (e.id === tile.id ? { ...e, status: 'RESOLVED' } : e));
+            ? cached.exceptions.map((e) => (e.id === tile.id ? { ...(tile as PaymentExceptionTile & { status?: string }), ...e, status: 'RESOLVED' } : e))
+            : [resolvedExceptionForCache(tile) as unknown as PaymentExceptionTile, ...cached.exceptions]
+          : cached.exceptions.map((e) => (e.id === tile.id ? { ...(e as PaymentExceptionTile & { status?: string }), status: 'RESOLVED' } : e));
       writeCache(`payments:${f}`, { exceptions: next });
     }
     render();

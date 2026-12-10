@@ -395,11 +395,14 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
   const { window } = dom;
   window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
   // Primary read is the slim menuPublic doc (photo bytes stripped, hasImage
-  // set); the lazy peek loader reads the full menuOverrides doc.
-  window.fetch = async (input) => ({
-    ok: true,
-    json: async () => (String(input).includes('menuPublic') ? docFor(false) : docFor(true)),
-  });
+  // set); the lazy peek loader reads the full menuOverrides doc — once. The
+  // fetched bytes are mirrored in sessionStorage, so a second peek must not
+  // download the full doc again.
+  let fullFetches = 0;
+  window.fetch = async (input) => {
+    if (!String(input).includes('menuPublic')) fullFetches += 1;
+    return { ok: true, json: async () => (String(input).includes('menuPublic') ? docFor(false) : docFor(true)) };
+  };
   window.eval(scripts[scripts.length - 1][1]);
   await new Promise((r) => setTimeout(r, 20));
   const { document } = window;
@@ -415,7 +418,33 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
   const panelImg = row.querySelector('.row__photo img');
   assert.ok(panelImg, 'peek panel was created');
   assert.equal(panelImg.getAttribute('src'), validImg);
+  assert.equal(fullFetches, 1, 'first peek downloads the full doc exactly once');
+
+  // A fresh page load in the same session (back to the storefront) clears
+  // the in-page promise cache, so only the sessionStorage mirror can prevent
+  // a second full-doc download on the next peek.
+  const savedMirror = window.sessionStorage.getItem('luna.storefront.photos');
+  assert.ok(savedMirror, 'the fetched photos are mirrored in sessionStorage');
+  const dom2 = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const w2 = dom2.window;
+  w2.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  w2.sessionStorage.setItem('luna.storefront.photos', savedMirror);
+  let fullFetches2 = 0;
+  w2.fetch = async (input) => {
+    if (!String(input).includes('menuPublic')) fullFetches2 += 1;
+    return { ok: true, json: async () => (String(input).includes('menuPublic') ? docFor(false) : docFor(true)) };
+  };
+  w2.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const row2 = w2.document.querySelector('.row[data-pick="custom_matcha1"]');
+  assert.ok(row2, 'custom row injected on the second load');
+  assert.equal(row2.getAttribute('data-photo-pending'), '1', 'photo pending again on a fresh page load');
+  row2.querySelector('.row__peek').dispatchEvent(new w2.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row2.getAttribute('data-photo'), validImg, 'mirrored photo applies on the second load');
+  assert.equal(fullFetches2, 0, 'second load answers the peek from the mirror, not the network');
   dom.window.close();
+  dom2.window.close();
 });
 
 test('fetchMenuConfig single-flights concurrent cache callers and caches the shared result', async () => {
@@ -450,6 +479,51 @@ test('fetchMenuConfig single-flights concurrent cache callers and caches the sha
     const third = await fetchMenuConfig();
     assert.equal(calls, 1, 'a later call inside the TTL hits the cache, not the network');
     assert.deepEqual(third, a);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('fetchMenuConfig caches slim and full endpoints independently (no cross-endpoint eviction)', async () => {
+  // Fresh module instance: the shared caches are warm from earlier tests.
+  const fresh = await import(`../../app/src/kiosk/menu-overrides.ts?per-endpoint=${Date.now()}`);
+  const prevFetch = globalThis.fetch;
+  const slimEndpoint = fresh.menuPublicEndpoint();
+  const fullEndpoint = fresh.menuOverridesEndpoint();
+  let slimCalls = 0;
+  let fullCalls = 0;
+  const docFor = (marker) => ({
+    fields: {
+      items: {
+        mapValue: {
+          fields: {
+            e6: { mapValue: { fields: { price: { integerValue: String(marker) } } } },
+          },
+        },
+      },
+      customItems: { mapValue: { fields: {} } },
+    },
+  });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('menuPublic')) {
+      slimCalls += 1;
+      return { status: 200, ok: true, json: async () => docFor(11) };
+    }
+    fullCalls += 1;
+    return { status: 200, ok: true, json: async () => docFor(22) };
+  };
+  try {
+    const slim1 = await fresh.fetchMenuConfig(globalThis.fetch, slimEndpoint);
+    assert.deepEqual(slim1.items, { e6: { price: 11 } });
+    const full1 = await fresh.fetchMenuConfig(globalThis.fetch, fullEndpoint);
+    assert.deepEqual(full1.items, { e6: { price: 22 } });
+    const slim2 = await fresh.fetchMenuConfig(globalThis.fetch, slimEndpoint);
+    const full2 = await fresh.fetchMenuConfig(globalThis.fetch, fullEndpoint);
+    assert.deepEqual(slim2.items, { e6: { price: 11 } }, 'slim entry survives the full fetch');
+    assert.deepEqual(full2.items, { e6: { price: 22 } }, 'full entry survives the slim fetch');
+    assert.equal(slimCalls, 1, 'slim doc fetched once within the TTL');
+    assert.equal(fullCalls, 1, 'full doc fetched once within the TTL');
   } finally {
     globalThis.fetch = prevFetch;
   }

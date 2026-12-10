@@ -1203,11 +1203,18 @@ test('every checkout session write backfills the original session id for legacy 
 
 test('kiosk board scan budget, staff PIN budget and mirror TTL stay inside their limits', () => {
   const kdsSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/kds.ts'), 'utf8');
+  // The constant value is a structural invariant; the scan-budget *behavior*
+  // is asserted against the compiled helpers below (CODING_STANDARDS.md:
+  // behavior over regexes), not against source text.
   assert.match(kdsSrc, /export const MAX_SCAN_DOCS = 2000/);
-  assert.match(kdsSrc, /if \(overBudget\) \{\s*truncated = true;\s*break;/);
-  assert.match(kdsSrc, /scanned \+= snapshot\.docs\.length;/);
-  assert.match(kdsSrc, /return \{ success: true, orders, scanned, truncated \};/);
-  assert.match(kdsSrc, /getActiveOrders stopped after scanning/);
+  const { MAX_SCAN_DOCS, pageSizeForActiveOrders } = require('../lib/orders/kds');
+  assert.strictEqual(MAX_SCAN_DOCS, 2000);
+  // A page never overshoots the remaining scan budget, and the fallthrough
+  // page after the prescan gets only what is left (not a second full budget).
+  assert.equal(pageSizeForActiveOrders(200, true, 30), 30);
+  assert.equal(pageSizeForActiveOrders(200, true, 1), 1);
+  assert.equal(pageSizeForActiveOrders(10, false, 2000), 50);
+  assert.equal(pageSizeForActiveOrders(200, false, 2000), 200);
   // The old fixed 3-page cap is what silently dropped active orders.
   assert.doesNotMatch(kdsSrc, /const maxPages = 3/);
 
