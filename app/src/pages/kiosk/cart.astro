@@ -330,5 +330,7 @@ void fetchPublicMenuConfig(fetch, { throwOnError: true }).then((config) => {
   // of silently trusting them (checkout still re-verifies with the server).
   $<HTMLElement>('[data-config-warn]').hidden = false;
 });
-watchInactivity(undefined, { pauseWhenHidden: true });
+// B-1/D1: the slip is part of the personal-phone flow — same 15-minute window
+// as checkout/map, not the 2-minute shared-kiosk default.
+watchInactivity(15 * 60 * 1000, { pauseWhenHidden: true });
 </script>

@@ -348,21 +348,20 @@ test('kiosk menu mirrors full-doc photos in sessionStorage so revisits skip the 
 });
 
 test('phone ordering pages pause the inactivity wipe while hidden', () => {
-  for (const page of ['menu', 'cart']) {
-    const src = readSrc(`../../app/src/pages/kiosk/${page}.astro`);
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(
+    src,
+    /watchInactivity\(undefined, \{ pauseWhenHidden: true \}\)/,
+    'menu.astro must not burn the idle window in a backgrounded phone tab',
+  );
+  // B-1/D1: cart, map and checkout are the personal-phone order-entry steps —
+  // the 2-minute shared-kiosk default wiped half-filled orders on a still
+  // phone (reading pause = no pointermove). All three get a 15-minute
+  // foreground window (still pausing while hidden).
+  for (const page of ['cart', 'checkout', 'map']) {
+    const pageSrc = readSrc(`../../app/src/pages/kiosk/${page}.astro`);
     assert.match(
-      src,
-      /watchInactivity\(undefined, \{ pauseWhenHidden: true \}\)/,
-      `${page}.astro must not burn the idle window in a backgrounded phone tab`,
-    );
-  }
-  // B-1: checkout/map are the personal-phone order-entry steps — the 2-minute
-  // shared-kiosk default wiped half-filled orders on a still phone. They get
-  // a 15-minute foreground window (still pausing while hidden).
-  for (const page of ['checkout', 'map']) {
-    const src = readSrc(`../../app/src/pages/kiosk/${page}.astro`);
-    assert.match(
-      src,
+      pageSrc,
       /watchInactivity\(15 \* 60 \* 1000, \{ pauseWhenHidden: true \}\)/,
       `${page}.astro must use the 15-minute personal-phone idle window`,
     );

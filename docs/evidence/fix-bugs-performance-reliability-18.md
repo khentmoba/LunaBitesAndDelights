@@ -9,10 +9,10 @@ with observed results.
 
 ### B-1 — personal-phone checkout inactivity wipe (medium)
 
-`checkout.astro` and `map.astro` used the shared-kiosk 2-minute default. A
+`cart.astro`, `checkout.astro` and `map.astro` used the shared-kiosk 2-minute default. A
 customer reading/deciding on their own phone (no pointermove on a still touch
-screen) lost cart + draft after ~2m15s. Both pages now pass 15 minutes (like
-receipt's 30 for customers; GCash already 5). Menu/cart keep the 2-minute
+screen) lost cart + draft after ~2m15s. All three pages now pass 15 minutes (like
+receipt's 30 for customers; GCash already 5). Menu keeps the 2-minute
 default. `watchInactivity` accepts an explicit window at all call sites, and
 the default is now the exported `DEFAULT_IDLE_TIMEOUT_MS`.
 
@@ -95,11 +95,14 @@ Root cause remains the owner-gated derived-views backfill (P-2).
 Regression tests added:
 
 - `functions/test/audit_fixes.test.js`: daily-report scan-cap branch asserts
-  the ops warning reaches a mocked Telegram bot.
+  the ops warning reaches a mocked Telegram bot. Plus: B-2 test drives the
+  real `placeOrder.run` with a counting limiter and asserts the per-phone
+  budget is not charged on missing-address, missing-pin, and malformed-key
+  rejects (mutation-checked: fails against the pre-fix ordering).
 - `functions/test/payment_reconciliation.test.js`: fallback count memoizes
   within the TTL and invalidates on demand.
 - `functions/test/staff_auth.test.js`: ten concurrent cold `ensureStaffSeeded`
   calls pay exactly one read.
-- `test/site/audit-fixes.test.mjs`: checkout/map pin the 15-minute window;
+- `test/site/audit-fixes.test.mjs`: cart/checkout/map pin the 15-minute window;
   cart drops the both-empty early return; `syncCartWithOverrides` drops a
   `custom_` line missing from the live config.
