@@ -85,22 +85,35 @@ try {
       if (!restored) throw new Error(`checkout restore never painted (${run.name})`);
     }
 
-    // Type like a shopper: the order type, then name and phone, then CONFIRM.
-    await evaluate(`(() => {
-      document.querySelector('[data-group="type"][data-value="${run.type}"]').click();
+    // restore() runs on pageshow AND again when the staff hint settles
+    // non-staff (checkout.astro:771-777), and it overwrites the inputs from
+    // the stored draft each time. [data-filled] unhides on the immediate
+    // renderCart() subscribe, so typing can land before that second pass:
+    // on slow runners the values get clobbered back to empty and never stick.
+    // Re-type inside the wait loop so the values survive the late restore.
+    const typeShopper = async () => evaluate(`(() => {
+      document.querySelector('[data-group="type"][data-value="${run.type}"]')?.click();
       document.querySelector('[data-group="pay"][data-value="Cash"]')?.click();
-      const set = (sel, v) => { const el = document.querySelector(sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+      const set = (sel, v) => { const el = document.querySelector(sel); if (!el) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
       set('input[name=name]', 'Ana Reyes');
       set('input[name=phone]', '0917 123 4567');
       return true;
-    })()`);
+    })()`).catch(() => false);
+    await typeShopper();
     // The form's input handlers (name/phone validation, draft persistence)
     // run on the input events dispatched above; wait until the typed values
     // are reflected so the click below submits a valid order, instead of a
     // fixed 200ms sleep. (CONFIRM's disabled state only tracks the
     // delivery-block/loading flags in render(), so it is not a readiness
     // signal for pickup.)
-    const typed = await waitFor(`document.querySelector('input[name=name]').value === 'Ana Reyes' && document.querySelector('input[name=phone]').value.includes('123')`);
+    const typedOk = async () => evaluate(`document.querySelector('input[name=name]')?.value === 'Ana Reyes' && document.querySelector('input[name=phone]')?.value.includes('123')`).catch(() => false);
+    let typed = false;
+    const typedDeadline = Date.now() + 30000;
+    while (Date.now() < typedDeadline) {
+      if (await typedOk()) { typed = true; break; }
+      await typeShopper();
+      await sleep(150);
+    }
     if (!typed) throw new Error(`checkout inputs never took the typed values (${run.name})`);
     const button = await evaluate(`document.querySelector('[data-confirm]').textContent.trim()`);
     const t0 = Date.now();
