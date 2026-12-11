@@ -4,7 +4,7 @@ import { callFn } from '../kiosk/firebase.ts';
 import { fnError, isAuthCode, logout } from './session.ts';
 
 export type StaffCallFailure =
-  | { ok: false; kind: 'auth'; code: string; message: string }
+  | { ok: false; kind: 'auth'; code: string; message: string; serverMessage: string }
   | { ok: false; kind: 'rejected'; code: string; message: string }
   | { ok: false; kind: 'offline'; message: string };
 
@@ -16,6 +16,14 @@ export interface StaffCallOptions {
   offline?: string;
   /** Ends the staff session automatically when kind === 'auth'. Defaults to true. */
   logoutOnAuth?: boolean;
+  /**
+   * Server messages that mean "caller is still signed in" even though the
+   * error code is an auth code (e.g. updateStaffPin's permission-denied for a
+   * wrong current password). A matching auth failure is downgraded to
+   * 'rejected' — inline message, no sign-out — while every other auth-code
+   * failure (unauthenticated, "Session revoked", ...) stays kind 'auth'.
+   */
+  signedInMessages?: readonly string[];
 }
 
 export interface StaffCallDeps {
@@ -31,7 +39,7 @@ export type StaffCaller = <T = Record<string, unknown>>(
 
 export function classifyStaffError(
   err: unknown,
-  options: Pick<StaffCallOptions, 'prefix' | 'offline' | 'logoutOnAuth'> = {},
+  options: Pick<StaffCallOptions, 'prefix' | 'offline' | 'logoutOnAuth' | 'signedInMessages'> = {},
   onAuthExpired: () => void | Promise<void> = () => logout(),
 ): StaffCallFailure {
   const fe = fnError(err);
@@ -40,13 +48,19 @@ export function classifyStaffError(
     return { ok: false, kind: 'offline', message: fallback };
   }
   if (isAuthCode(fe.code)) {
-    if (options.logoutOnAuth !== false) void onAuthExpired();
-    return {
-      ok: false,
-      kind: 'auth',
-      code: fe.code,
-      message: `Staff session expired (${fe.code}). Please sign in again.`,
-    };
+    const signedIn = options.signedInMessages?.some((msg) => msg !== '' && fe.message.includes(msg)) ?? false;
+    if (!signedIn) {
+      if (options.logoutOnAuth !== false) void onAuthExpired();
+      return {
+        ok: false,
+        kind: 'auth',
+        code: fe.code,
+        message: `Staff session expired (${fe.code}). Please sign in again.`,
+        serverMessage: fe.message,
+      };
+    }
+    // Caller is still signed in (e.g. wrong current password): fall through
+    // to the rejected branch so the caller can show the reason inline.
   }
   const message = options.prefix ? `${options.prefix}: ${fe.message}` : fe.message;
   return { ok: false, kind: 'rejected', code: fe.code, message };

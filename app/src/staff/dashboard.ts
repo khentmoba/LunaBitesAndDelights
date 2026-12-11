@@ -469,10 +469,11 @@ ${
       cancelBtn.disabled = true;
       errEl.hidden = true;
       try {
-        // `logoutOnAuth: false`: updateStaffPin throws permission-denied for a
-        // wrong current password, which staffCall would otherwise classify as
-        // session expiry and log the staffer out mid-dialog.
-        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 150, logoutOnAuth: false });
+        // updateStaffPin throws permission-denied for a wrong current
+        // password. `signedInMessages` keeps that case inline in this dialog
+        // ("Invalid current password."); a real expiry (unauthenticated /
+        // "Session revoked") still classifies as auth below and closes it.
+        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 150, logoutOnAuth: false, signedInMessages: ['Invalid current password'] });
         if (disposed || !d.isConnected) return;
         if (res.ok && res.data.success === true) {
           d.close();
