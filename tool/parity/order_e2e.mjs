@@ -159,7 +159,11 @@ try {
 const out = join(outDir, 'ts-kiosk-order-e2e.json');
 writeFileSync(out, JSON.stringify(results, null, 2) + '\n');
 console.log(JSON.stringify(results, null, 2));
-if (results.some((r) => !r.reachedReceipt || !r.saved)) process.exit(1);
+// Fail on page exceptions and console.error (the fees suite gates the same
+// way); console.warning stays recorded in the JSON but must not fail the
+// suite, so filter it out of the gate rather than dropping it from evidence.
+const pageErrors = (r) => r.errors.filter((e) => !e.startsWith('console.warning '));
+if (results.some((r) => !r.reachedReceipt || !r.saved || pageErrors(r).length)) process.exit(1);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

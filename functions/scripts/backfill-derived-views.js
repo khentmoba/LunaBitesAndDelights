@@ -98,8 +98,25 @@ async function backfill(db, { apply = false, skipToday = false, log = console.lo
   for (let attempt = 1; attempt <= BACKFILL_MAX_ATTEMPTS; attempt++) {
     const { days, recent, ordersRead, fingerprint: scannedFingerprint } = await scanOrders(db, cutoff);
 
-    const existing = await db.collection('dailyStats').get();
-    const stale = existing.docs.filter((d) => !days.has(d.id) && d.id !== todayLabel);
+    // Page dailyStats by document ID (same pattern as fingerprintOrders)
+    // instead of loading the whole collection into memory: only ids/refs
+    // are needed for the stale-day delete pass, and the collection is
+    // design-capped but nothing here should depend on that staying true.
+    const stale = [];
+    {
+      let lastDoc = null;
+      for (;;) {
+        let query = db.collection('dailyStats').orderBy(FieldPath.documentId()).limit(ORDERS_PAGE_SIZE);
+        if (lastDoc) query = query.startAfter(lastDoc);
+        const page = await query.get();
+        if (page.empty) break;
+        for (const d of page.docs) {
+          if (!days.has(d.id) && d.id !== todayLabel) stale.push({ id: d.id, ref: d.ref });
+        }
+        lastDoc = page.docs[page.docs.length - 1];
+        if (page.size < ORDERS_PAGE_SIZE) break;
+      }
+    }
     if (todayLabel) days.delete(todayLabel);
 
     const summary = {
