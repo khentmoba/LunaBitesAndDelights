@@ -6,6 +6,7 @@
 //   npm --prefix functions run build
 //   npm run e2e:fees
 import { createRequire } from 'node:module';
+import { cartFingerprint } from '../../app/src/kiosk/order.ts';
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -227,17 +228,22 @@ try {
     })();`,
   });
   // Seed the state a timed-out POS submit leaves behind: an idempotency key
-  // whose pendingCart was priced WITH the fee. The first restore() runs
-  // before the staff role resolves (fees price as []), so reconciling
+  // whose pendingCart fingerprint was priced WITH the fee. The first restore()
+  // runs before the staff role resolves (fees price as []), so reconciling
   // pendingCart there would wipe the key and duplicate the order on retry.
+  // pendingCart is a cartFingerprint (16 hex), not raw cart JSON: normalizeDraft
+  // drops any other shape, which would clear the key on the staff-resolved
+  // restore and fail the idempotencyKeyKept assertion below.
+  const SEEDED_FEES = [{ label: 'Delivery fee', amount: 30 }];
+  const seededItems = JSON.parse(await evaluate(`sessionStorage.getItem('luna.cart')`)).map((i) => ({
+    ...(i.menuItemId ? { menuItemId: i.menuItemId } : {}),
+    name: i.name, variant: i.variant, price: i.price, quantity: i.quantity,
+  }));
+  const seededFingerprint = cartFingerprint(seededItems, SEEDED_FEES);
   await evaluate(`(() => {
-    const items = JSON.parse(sessionStorage.getItem('luna.cart')).map((i) => ({
-      ...(i.menuItemId ? { menuItemId: i.menuItemId } : {}),
-      name: i.name, variant: i.variant, price: i.price, quantity: i.quantity,
-    }));
     const draft = JSON.parse(sessionStorage.getItem('luna.checkout'));
     draft.idempotencyKey = 'fees-e2e-pending-key-0001';
-    draft.pendingCart = JSON.stringify({ items, fees: [{ label: 'Delivery fee', amount: 30 }] });
+    draft.pendingCart = ${JSON.stringify(seededFingerprint)};
     sessionStorage.setItem('luna.checkout', JSON.stringify(draft));
     return true;
   })()`);

@@ -47,5 +47,9 @@ const preconnect = ['https://us-central1-lunaexpress.cloudfunctions.net', 'https
 </head>
 <body class:list={['staff', { 'staff--blush': ground === 'blush' }]}>
 <div id="app" class="staff-boot"><span class="sboot" role="progressbar" aria-label="Loading Luna Staff"></span></div>
+<script>
+  import { installRuntimeErrorLog } from '../kiosk/runtime-errors';
+  installRuntimeErrorLog();
+</script>
 </body>
 </html>

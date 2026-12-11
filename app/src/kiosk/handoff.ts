@@ -6,7 +6,7 @@
 // token (F9), but a shared tablet must not expose the previous customer's
 // receipt + status token for a full day. They are cleared on ORDER AGAIN /
 // kiosk reset like before.
-import { STORE, sliceCodeUnits, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
+import { CART_FINGERPRINT_LENGTH, STORE, sliceCodeUnits, type OrderItem, type OrderType, type PaymentMethod } from './order.ts';
 import { isOrderFee, normalizeFeeList, type OrderFee } from './fees.ts';
 
 /** The checkout form, kept while the shopper visits the map or GCash and comes back. */
@@ -23,7 +23,7 @@ export interface CheckoutDraft {
   /** An order already saved for GCash, reused on retry until the form or cart changes. */
   pendingDocId: string | null;
   pendingNumber: string | null;
-  /** The cart lines that order was saved with. */
+  /** Short fingerprint of the cart + fees that order was saved with (`cartFingerprint`). */
   pendingCart?: string;
   /** Stable idempotency key for retrying a timed-out order submission. */
   idempotencyKey?: string;
@@ -185,7 +185,12 @@ export function normalizeDraft(raw: unknown): CheckoutDraft | null {
     distance: numOr(d.distance, 0, 0, 500),
     pendingDocId,
     pendingNumber: pending(d.pendingNumber),
-    ...(typeof d.pendingCart === 'string' ? { pendingCart: d.pendingCart.slice(0, 4096) } : {}),
+    // Only a fingerprint-length value is a usable pendingCart. Legacy drafts
+    // stored the full cart JSON here (truncated at 4,096 chars); keeping one
+    // would never equal the recomputed fingerprint and would mint a fresh
+    // idempotency key on retry — dropping it fails closed into the same
+    // mismatch path, minus the truncation-collision risk.
+    ...(typeof d.pendingCart === 'string' && d.pendingCart.length === CART_FINGERPRINT_LENGTH ? { pendingCart: d.pendingCart } : {}),
     ...(typeof d.idempotencyKey === 'string' && d.idempotencyKey.length <= 128 ? { idempotencyKey: d.idempotencyKey } : {}),
     ...(typeof d.gcashCancelled === 'boolean' ? { gcashCancelled: d.gcashCancelled } : {}),
     ...(Array.isArray(d.fees) ? { fees: normalizeFeeList(d.fees) } : {}),

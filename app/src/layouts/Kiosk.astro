@@ -43,5 +43,9 @@ const {
 </head>
 <body>
 <slot />
+<script>
+  import { installRuntimeErrorLog } from '../kiosk/runtime-errors';
+  installRuntimeErrorLog();
+</script>
 </body>
 </html>

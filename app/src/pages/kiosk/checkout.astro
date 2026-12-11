@@ -265,7 +265,7 @@ import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, resolveStaffCheckoutSync
 import { menuItems } from '../../data/menu';
 import { submitCheckoutOrder } from '../../kiosk/checkout-submit';
 import {
-  STORE, inspectPhone, orderItems, type OrderType, type PaymentMethod,
+  STORE, cartFingerprint, inspectPhone, orderItems, type OrderType, type PaymentMethod,
 } from '../../kiosk/order';
 import { snack } from '../../kiosk/snackbar';
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
@@ -393,8 +393,13 @@ function clearPending() {
  */
 const effectiveFees = (): OrderFee[] => (isStaff ? normalizeFeeList(draft.fees) : []);
 
-/** The saved GCash order only stands for the cart and fees it was saved with. */
-const cartKey = () => JSON.stringify({ items: orderItems(cart.items()), fees: effectiveFees() });
+/**
+ * The saved order only stands for the cart and fees it was saved with. A short
+ * fingerprint, not raw JSON: the JSON form outgrew the 4,096-char pendingCart
+ * slice on large carts, so a reload always mismatched and minted a fresh
+ * idempotency key (duplicate order). See `cartFingerprint` in order.ts.
+ */
+const cartKey = () => cartFingerprint(orderItems(cart.items()), effectiveFees());
 
 /** Everything the customer owes: the food plus the fees staff put on it. */
 const orderTotal = () => cart.totalPrice() + feesTotal(effectiveFees());

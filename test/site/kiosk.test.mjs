@@ -180,12 +180,108 @@ test('normalizeDraft repairs corrupt checkout drafts instead of wedging the map 
   // Fees are normalized, optionals preserved only when well-formed.
   const withFees = normalizeDraft({
     fees: [{ label: 'Delivery fee', amount: 50 }, { label: '', amount: 0 }, 'junk'],
-    pendingCart: 'cart-key', idempotencyKey: 'key-1', gcashCancelled: true,
+    pendingCart: '0123456789abcdef', idempotencyKey: 'key-1', gcashCancelled: true,
   });
   assert.deepEqual(withFees.fees, [{ label: 'Delivery fee', amount: 50 }]);
-  assert.equal(withFees.pendingCart, 'cart-key');
+  assert.equal(withFees.pendingCart, '0123456789abcdef');
   assert.equal(withFees.idempotencyKey, 'key-1');
   assert.equal(withFees.gcashCancelled, true);
+});
+
+test('cart fingerprint survives storage and distinguishes large carts (audit F1)', async () => {
+  const { cartFingerprint, CART_FINGERPRINT_LENGTH, orderItems } = await import('../../app/src/kiosk/order.ts');
+  const { normalizeDraft: nd } = await import('../../app/src/kiosk/handoff.ts');
+  const longLine = (i) => ({
+    id: `id-${i}`, name: `Special sisig rice meal extra egg and drinks bundle ${i}`,
+    variant: 'Large with extra rice', price: 129, quantity: 2, menuItemId: `custom_item_number_${String(i).padStart(2, '0')}_abcdef`,
+  });
+  const items50 = Array.from({ length: 50 }, (_, i) => longLine(i + 1));
+  const fees = [{ label: 'Delivery fee', amount: 40 }, { label: 'Lunch box', amount: 10 }];
+  const key = cartFingerprint(orderItems(items50), fees);
+
+  // The whole point: the stored pendingCart must equal the recomputed key after
+  // a reload on even the largest legal cart. The raw-JSON key this replaced
+  // overflowed the 4,096 slice and minted a fresh idempotency key -> duplicate.
+  assert.equal(key.length, CART_FINGERPRINT_LENGTH);
+  assert.match(key, /^[0-9a-f]{16}$/);
+  assert.equal(nd({ pendingCart: key })?.pendingCart, key);
+  assert.equal(cartFingerprint(orderItems(items50), fees), key, 'stable across recomputation');
+
+  // Any priced change (quantity, price, fee) must change the fingerprint.
+  const bumpedQty = items50.map((l, i) => (i === 49 ? { ...l, quantity: 7 } : l));
+  assert.notEqual(cartFingerprint(orderItems(bumpedQty), fees), key);
+  const bumpedPrice = items50.map((l, i) => (i === 0 ? { ...l, price: 130 } : l));
+  assert.notEqual(cartFingerprint(orderItems(bumpedPrice), fees), key);
+  assert.notEqual(cartFingerprint(orderItems(items50), []), key);
+
+  // Legacy raw-JSON pendingCart values are not fingerprints: dropped, not kept
+  // truncated (a truncated prefix could collide two different large carts).
+  const legacy = JSON.stringify({ items: orderItems(items50), fees });
+  assert.equal(legacy.length > CART_FINGERPRINT_LENGTH, true);
+  assert.equal(nd({ pendingCart: legacy })?.pendingCart, undefined);
+  assert.equal(nd({ pendingCart: 'cart-key' })?.pendingCart, undefined);
+});
+
+test('submitCheckoutOrder reuses the idempotency key for a large-cart retry after reload (audit F1)', async () => {
+  const { submitCheckoutOrder } = await import('../../app/src/kiosk/checkout-submit.ts');
+  const { cartFingerprint, orderItems } = await import('../../app/src/kiosk/order.ts');
+  const { menuItems } = await import('../../app/src/data/menu.ts');
+  const sample = [...menuItems.values()][0];
+  const bigItems = Array.from({ length: 50 }, (_, i) => ({
+    id: `big-${i}`, name: `Special sisig rice meal extra egg and drinks bundle ${i + 1}`,
+    variant: 'Large with extra rice', price: sample.price, quantity: 2,
+  }));
+  const fingerprint = cartFingerprint(orderItems(bigItems), []);
+  let seenKey;
+  const outcome = await submitCheckoutOrder(
+    {
+      items: bigItems, orderType: 'Pickup', paymentMethod: 'Cash',
+      rawName: 'Ana Reyes', rawPhone: '09171234567', rawAddress: '',
+      lat: null, lng: null, distance: 0, isStaff: false, fees: [], total: sample.price * 100,
+      cartKey: fingerprint, pendingDocId: null, pendingNumber: null,
+      pendingCart: fingerprint, idempotencyKey: 'idem-large-cart-retry',
+      catalogItems: [...menuItems.values()],
+    },
+    {
+      generateIdempotencyKey: () => { throw new Error('must not mint a fresh key'); },
+      submitOrder: async (_order, key) => { seenKey = key; return { docId: 'ord_big', orderId: 'LU-BIG', totalAmount: sample.price * 100 }; },
+    },
+  );
+  assert.equal(seenKey, 'idem-large-cart-retry', 'retry reuses the stored key instead of minting a new one');
+  assert.equal(outcome.kind, 'placed');
+});
+
+test('runtime error tripwire logs unhandled rejections and errors with page context (audit F9)', async () => {
+  const { installRuntimeErrorLog } = await import('../../app/src/kiosk/runtime-errors.ts');
+  const prevWindow = globalThis.window;
+  const prevLocation = globalThis.location;
+  const target = new EventTarget();
+  globalThis.window = target;
+  globalThis.location = { pathname: '/kiosk/checkout/', search: '?x=1' };
+  const errors = [];
+  const prevError = console.error;
+  console.error = (...args) => errors.push(args);
+  try {
+    installRuntimeErrorLog();
+    const rej = new Event('unhandledrejection');
+    rej.reason = new Error('boom-rejection');
+    target.dispatchEvent(rej);
+    const err = new Event('error');
+    err.message = 'boom-error';
+    err.filename = 'app.js';
+    err.lineno = 42;
+    target.dispatchEvent(err);
+  } finally {
+    console.error = prevError;
+    globalThis.window = prevWindow;
+    globalThis.location = prevLocation;
+  }
+  assert.equal(errors.length, 2);
+  assert.match(String(errors[0][0]), /unhandled rejection on \/kiosk\/checkout\/\?x=1/);
+  assert.equal(errors[0][1].message, 'boom-rejection');
+  assert.match(String(errors[1][0]), /runtime error on \/kiosk\/checkout\/\?x=1/);
+  assert.equal(errors[1][1], 'boom-error');
+  assert.equal(errors[1][2], 'app.js:42');
 });
 
 test('receipt handoff rejects corrupt shapes so the page never blanks out', () => {

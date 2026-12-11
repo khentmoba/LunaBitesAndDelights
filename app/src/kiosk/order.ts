@@ -225,6 +225,38 @@ export const orderItems = (items: readonly CartItem[]): OrderItem[] =>
     quantity: i.quantity,
   }));
 
+/**
+ * Short stable fingerprint of the priced cart + fees the checkout idempotency
+ * key is bound to (`pendingCart`). The raw JSON it replaced could exceed the
+ * 4,096-char storage slice in `normalizeDraft`, so after a reload the stored
+ * copy never equalled the recomputed key: the client minted a fresh
+ * idempotency key and placed a second live order (and distinct large carts
+ * could collide on the truncated prefix and dedupe into a retry loop).
+ * Equality-only: two passes over the same cart/fees always agree; a changed
+ * line, price, or fee must not, absent a hash collision.
+ */
+export const CART_FINGERPRINT_LENGTH = 16;
+
+export function cartFingerprint(items: readonly OrderItem[], fees: readonly OrderFee[]): string {
+  const canonical = JSON.stringify({
+    items: items.map((i) => [i.menuItemId ?? '', i.name, i.variant, i.price, i.quantity]),
+    fees: fees.map((f) => [f.label, f.amount]),
+  });
+  // cyrb53 (public-domain, bryc): two parallel 32-bit imul lanes over the
+  // canonical JSON, rendered as 16 lowercase hex chars. Sync-safe on a shared
+  // tablet; the server-side idempotency fingerprint remains the authority.
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < canonical.length; i += 1) {
+    const ch = canonical.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 /** Generates an alphanumeric idempotency key for safe order submission retries. */
 export function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
