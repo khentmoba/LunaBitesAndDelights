@@ -188,7 +188,7 @@ test('stored docs round-trip and tolerate missing fields', () => {
   const day = emptyDay('2026-11-15');
   applyToDay(day, contributionOf({ ...randomOrder(rng(3)), paymentMethod: 'Cash', items: [{ name: 'A/B', price: 10, quantity: 2 }], totalAmount: 20 }), 1);
   assert.deepStrictEqual(dayFromDoc('2026-11-15', JSON.parse(JSON.stringify(day))), day);
-  assert.ok(day.items['A∕B'], 'slash in item name is stored safely');
+  assert.ok(day.items['A∕B∕0rbo5cj'], 'slash in item name is stored safely (lossy key carries a collision suffix)');
   const sparse = dayFromDoc('2026-11-15', { revenue: 5, orders: 1 });
   assert.strictEqual(sparse.channel.pickup.count, 0);
   assert.strictEqual(sparse.date, '2026-11-15');
@@ -392,12 +392,29 @@ test('contributionOf and finiteNumber tolerate malformed items and non-finite nu
 });
 
 test('statsItemKey strips Firestore-reserved characters so custom names cannot poison the stats write', () => {
-  assert.strictEqual(statsItemKey('Luna Special No. 1', ''), 'Luna Special No∕ 1');
-  assert.strictEqual(statsItemKey('A/B ~ C * D [E]', ''), 'A∕B ∕ C ∕ D ∕E∕');
-  assert.strictEqual(statsItemKey('__proto__', ''), '∕∕proto∕∕');
+  assert.strictEqual(statsItemKey('Luna Special No. 1', ''), 'Luna Special No∕ 1∕0mq56c8');
+  assert.strictEqual(statsItemKey('A/B ~ C * D [E]', ''), 'A∕B ∕ C ∕ D ∕E∕∕0g47k01');
+  assert.strictEqual(statsItemKey('__proto__', ''), '∕∕proto∕∕∕1lb5uvb');
   assert.strictEqual(statsItemKey('__reserved__', 'Large'), '__reserved__ (Large)', 'variant suffix breaks the reserved pattern, key stays');
   assert.strictEqual(statsItemKey('Shawarma Wrap', 'Large'), 'Shawarma Wrap (Large)', 'built-in keys stay unchanged');
   assert.strictEqual(statsItemKey('', ''), 'Unknown');
+});
+
+test('statsItemKey is a pure function: colliding lossy names keep distinct, call-order-independent keys (B3/D1)', () => {
+  // Both names sanitise to "Milo∕Oreo"; the lossy key gets a deterministic
+  // hash suffix of the ORIGINAL (name, variant), so the mapping is identical
+  // in every process regardless of which item was seen first.
+  const dotted = statsItemKey('Milo.Oreo', '');
+  const slashed = statsItemKey('Milo/Oreo', '');
+  assert.strictEqual(dotted, 'Milo∕Oreo∕1fxehcn');
+  assert.strictEqual(slashed, 'Milo∕Oreo∕1fks28y');
+  assert.notStrictEqual(dotted, slashed);
+  assert.strictEqual(statsItemKey('Milo.Oreo', ''), dotted);
+  assert.strictEqual(statsItemKey('Milo/Oreo', ''), slashed);
+  // Lossless (built-in) keys carry no suffix — historical stats docs keep
+  // reading under the same keys.
+  assert.strictEqual(statsItemKey('Shawarma Wrap', 'Large'), 'Shawarma Wrap (Large)');
+  assert.strictEqual(statsItemKey('__reserved__', 'Large'), '__reserved__ (Large)');
 });
 
 test('contributionOf keeps dotted custom items under a Firestore-safe key', () => {
@@ -409,10 +426,10 @@ test('contributionOf keeps dotted custom items under a Firestore-safe key', () =
     items: [{ name: 'Luna Special No. 1', variant: '', price: 75, quantity: 2 }],
   });
   assert.ok(c);
-  assert.deepStrictEqual(Object.keys(c.items), ['Luna Special No∕ 1']);
-  assert.strictEqual(c.items['Luna Special No∕ 1'].name, 'Luna Special No. 1', 'display name keeps the dot');
+  assert.deepStrictEqual(Object.keys(c.items), ['Luna Special No∕ 1∕0mq56c8']);
+  assert.strictEqual(c.items['Luna Special No∕ 1∕0mq56c8'].name, 'Luna Special No. 1', 'display name keeps the dot');
   const payload = incrementPayload({ ...emptyDay('2026-12-10'), revenue: 150, orders: 1, itemsSold: 2, items: c.items });
-  assert.ok(Object.prototype.hasOwnProperty.call(payload.items, 'Luna Special No∕ 1'));
+  assert.ok(Object.prototype.hasOwnProperty.call(payload.items, 'Luna Special No∕ 1∕0mq56c8'));
 });
 
 test('daily stats aggregation handles Object.prototype item names safely', () => {
@@ -435,8 +452,8 @@ test('daily stats aggregation handles Object.prototype item names safely', () =>
   assert.strictEqual(day.items.toString.qty, 1);
   // `__proto__` is a reserved pattern for Firestore map keys, so statsItemKey
   // remaps it before any write; the in-memory slot stays a plain own property.
-  assert.strictEqual(Object.prototype.hasOwnProperty.call(day.items, '∕∕proto∕∕'), true);
-  assert.strictEqual(day.items['∕∕proto∕∕'].name, '__proto__');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(day.items, '∕∕proto∕∕∕1lb5uvb'), true);
+  assert.strictEqual(day.items['∕∕proto∕∕∕1lb5uvb'].name, '__proto__');
   assert.strictEqual(Object.getPrototypeOf(day.items), Object.prototype);
 
   const analytics = salesAnalyticsFromDay('2026-11-24', day);

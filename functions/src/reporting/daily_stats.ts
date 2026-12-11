@@ -150,9 +150,32 @@ export interface Contribution {
  * is swapped to the division slash rather than failing the stats write.
  * Built-in names carry none of these characters, so their keys are stable.
  */
+/**
+ * Collision disambiguation (B3, pure redesign): the sanitisation above is
+ * lossy — "Milo.Oreo" and "Milo/Oreo" both become "Milo∕Oreo" — so a LOSSY
+ * key is suffixed with a deterministic hash of the ORIGINAL (name, variant).
+ * Pure function of (name, variant), no module registry: every instance
+ * derives the same key regardless of call order (the first-seen registry
+ * this replaced flipped bare vs suffixed keys across instances). Lossless
+ * keys — every built-in and all pre-existing behaviour — are unchanged, so
+ * historical stored stats docs keep reading under the same keys.
+ */
+function collisionHash(name: string, variant: string): string {
+  let h = 0x811c9dc5;
+  const s = `${name}\u0000${variant}`;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36).padStart(7, '0');
+}
+
 export const statsItemKey = (name: string, variant: string): string => {
-  const key = itemKey(name, variant).replace(/[./~*[\]]/g, '∕');
-  return (key && !/^__.*__$/.test(key) ? key : key.replace(/_/g, '∕')) || 'Unknown';
+  const raw = itemKey(name, variant);
+  let key = raw.replace(/[./~*[\]]/g, '∕');
+  if (!key || /^__.*__$/.test(key)) key = key.replace(/_/g, '∕');
+  if (!key) return 'Unknown';
+  return key === raw ? key : `${key}∕${collisionHash(name, variant)}`;
 };
 
 const bucket = (): ChannelBucket => ({ revenue: 0, count: 0 });

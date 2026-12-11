@@ -1952,6 +1952,47 @@ test('paymongoWebhook rejects invalid signatures before touching Firestore rate 
   }
 });
 
+test('paymongoWebhook logs error when signature header present but rawBody missing (R5)', async () => {
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret } = require('../lib/secrets');
+  const { logger } = require('firebase-functions');
+  const origSecret = paymongoWebhookSecret.value;
+  const origError = logger.error;
+  const origWarn = logger.warn;
+  let errorLines = 0;
+  let warnLines = 0;
+  logger.error = () => { errorLines++; };
+  logger.warn = () => { warnLines++; };
+  let statusCode = null;
+  const req = {
+    method: 'POST',
+    headers: { 'paymongo-signature': 't=1700000000,li=0000000000000000000000000000000000000000000000000000000000000000' },
+    // No rawBody: the framework failed to populate the signed bytes.
+    body: {},
+    ip: '203.0.113.11',
+  };
+  const res = {
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    send() {
+      return this;
+    },
+  };
+  try {
+    paymongoWebhookSecret.value = () => 'whsec_test_secret';
+    await paymongoWebhook(req, res);
+    assert.strictEqual(statusCode, 401);
+    assert.strictEqual(errorLines, 1, 'missing rawBody with a signature header is an ops-visible error, not a silent warn');
+    assert.strictEqual(warnLines, 0);
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    logger.error = origError;
+    logger.warn = origWarn;
+  }
+});
+
 test('paymongoWebhook throttles authentic-but-stale deliveries before the durable exception write (audit L2/D6)', async () => {
   const crypto = require('node:crypto');
   const { paymongoWebhook } = require('../lib/payments/webhook');
