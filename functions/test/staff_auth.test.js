@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, pinAccountHashStale, verifyStaff, NEW_PIN_RE } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, pinAccountHashStale, verifyStaff, ensureStaffSeeded, NEW_PIN_RE } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -1029,5 +1029,56 @@ describe('staff auth: scrypt PIN and password verification', () => {
       firestoreMod.getFirestore = origGetFirestore;
       authMod.getAuth = origGetAuth;
     }
+  });
+});
+
+describe('staff auth: ensureStaffSeeded negative cache (reliability)', () => {
+  // A fresh fake db object per case: the per-db WeakMap caches start empty
+  // by construction, so no reset hook is needed.
+  function fakeSeedDb({ empty }) {
+    let reads = 0;
+    const db = {
+      collection() {
+        return {
+          limit() {
+            return {
+              async get() {
+                reads++;
+                return { empty, docs: [] };
+              },
+            };
+          },
+        };
+      },
+    };
+    return { db, reads: () => reads };
+  }
+
+  test('misconfigured verdict is negative-cached: repeat calls throw without another read or log line', async () => {
+    const { logger } = require('firebase-functions');
+    const savedFlag = process.env.LUNA_SEED_STAFF_ACCOUNTS;
+    delete process.env.LUNA_SEED_STAFF_ACCOUNTS;
+    const { db, reads } = fakeSeedDb({ empty: true });
+    const origError = logger.error;
+    let errorLines = 0;
+    logger.error = () => { errorLines++; };
+    try {
+      await assert.rejects(() => ensureStaffSeeded(db), (err) => err && err.code === 'internal');
+      await assert.rejects(() => ensureStaffSeeded(db), (err) => err && err.code === 'internal');
+      await assert.rejects(() => ensureStaffSeeded(db), (err) => err && err.code === 'internal');
+      assert.equal(reads(), 1, 'only the first call paid a Firestore read');
+      assert.equal(errorLines, 1, 'the flood brake state is logged once, not per attempt');
+    } finally {
+      logger.error = origError;
+      if (savedFlag === undefined) delete process.env.LUNA_SEED_STAFF_ACCOUNTS;
+      else process.env.LUNA_SEED_STAFF_ACCOUNTS = savedFlag;
+    }
+  });
+
+  test('non-empty collection still resolves and caches the positive verdict', async () => {
+    const { db, reads } = fakeSeedDb({ empty: false });
+    await ensureStaffSeeded(db);
+    await ensureStaffSeeded(db);
+    assert.equal(reads(), 1, 'positive verdict cached after first read');
   });
 });

@@ -95,6 +95,24 @@ export function resetMissingBearerTokenWarning(): void {
 
 export async function requireStaffAsync(request: CallableRequest): Promise<string> {
   const uid = requireStaff(request);
+  await verifySessionNotRevoked(request);
+  return uid;
+}
+
+/**
+ * Revocation half of `requireStaffAsync`, split out for the mixed-audience
+ * callables (placeOrder, createCheckoutSession, verifyCheckoutPayment) whose
+ * staff privileges ride on the same claim check but which also serve
+ * anonymous customers. Callers gate on the claim first, then — only when a
+ * staff/admin claim is present — await this so a revoked session fails
+ * closed instead of enjoying POS privileges until token expiry (~1h).
+ * Customers without a staff claim never reach it (no Auth call, no new
+ * failure mode). Same narrow fallbacks as `requireStaffAsync`: no bearer
+ * token (test `.run()` seams) proceeds on verified claims with a throttled
+ * warning; a non-revocation verify error (Auth blip) warns and proceeds;
+ * revocation/deleted-user errors always reject.
+ */
+export async function verifySessionNotRevoked(request: CallableRequest): Promise<void> {
   const rawToken = extractBearerToken(request.rawRequest);
   if (!rawToken) {
     // Test seams (`.run()` with simulated claims) land here. Production
@@ -110,7 +128,7 @@ export async function requireStaffAsync(request: CallableRequest): Promise<strin
         'Expected only from unit-test .run() seams — if this fires in production, the callable framework is not forwarding the Authorization header.',
       );
     }
-    return uid;
+    return;
   }
   try {
     await getAuth().verifyIdToken(rawToken, true);
@@ -120,7 +138,6 @@ export async function requireStaffAsync(request: CallableRequest): Promise<strin
     }
     logger.warn('Staff token revocation check inconclusive; proceeding on verified claims', err);
   }
-  return uid;
 }
 
 /**

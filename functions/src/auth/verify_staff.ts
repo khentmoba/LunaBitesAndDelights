@@ -77,6 +77,13 @@ const SEED_CHECK_TTL_MS = 5 * 60 * 1000;
 // a module-global timestamp leaks visibility across databases in tests and
 // multi-project tooling, hiding an empty collection on a second database.
 const staffSeededAtByDb = new WeakMap<object, number>();
+// Negative twin of the cache above: a "staff_accounts empty and seeding
+// disabled" verdict. Without it, verifyStaff pays a Firestore read plus an
+// error log BEFORE any login limiter can engage (ensureStaffSeeded runs
+// first), so a flood into the degraded state costs a read per attempt and
+// spams logs. Keyed per-db like the positive cache so tests/multi-project
+// tooling cannot leak the verdict across databases.
+const staffMisconfiguredAtByDb = new WeakMap<object, number>();
 // Short-TTL cache for the index-miss fallback scan: a wrong PIN matches no
 // fingerprint but still pays a full staff_accounts read (up to
 // STAFF_SCAN_MAX_ACCOUNTS docs) before the dummy scrypt, and the global
@@ -233,13 +240,26 @@ export async function pinAccountHashStale<T extends { docRef: FirebaseFirestore.
  * functions/scripts/reset-staff-credentials.js.
  */
 export async function ensureStaffSeeded(db: Firestore): Promise<void> {
+  // Negative cache first: a fresh "empty and unseedable" verdict throws
+  // without touching Firestore or logging again (see the map declaration).
+  const misconfiguredAt = staffMisconfiguredAtByDb.get(db) ?? 0;
+  if (misconfiguredAt && Date.now() - misconfiguredAt < SEED_CHECK_TTL_MS) {
+    throw new HttpsError('internal', 'Server misconfigured');
+  }
   const seededAt = staffSeededAtByDb.get(db) ?? 0;
   if (seededAt && Date.now() - seededAt < SEED_CHECK_TTL_MS) return;
   if (!(await db.collection('staff_accounts').limit(1).get()).empty) {
     staffSeededAtByDb.set(db, Date.now());
+    staffMisconfiguredAtByDb.delete(db);
     return;
   }
   if ((process.env.LUNA_SEED_STAFF_ACCOUNTS || '').trim() !== '1') {
+    // Negative-cache for the same TTL as the positive verdict: a warm
+    // instance in this degraded state then rejects with zero reads and no
+    // repeated error logs. An operator who provisions accounts (or sets the
+    // seed flag) recovers within SEED_CHECK_TTL_MS, exactly like a cleared
+    // collection.
+    staffMisconfiguredAtByDb.set(db, Date.now());
     logger.error('staff_accounts is empty and LUNA_SEED_STAFF_ACCOUNTS is not set; refusing to auto-seed random credentials. Provision accounts with functions/scripts/reset-staff-credentials.js.');
     throw new HttpsError('internal', 'Server misconfigured');
   }
@@ -271,6 +291,7 @@ export async function ensureStaffSeeded(db: Firestore): Promise<void> {
     if (err?.code !== 6 && err?.code !== 'already-exists') throw err;
   }
   staffSeededAtByDb.set(db, Date.now());
+  staffMisconfiguredAtByDb.delete(db);
 }
 
 /** Mints the Firebase Auth UID for a staff_accounts document ID so updateStaffPin resolves the same doc. */

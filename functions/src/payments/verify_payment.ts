@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
-import { ALNUM_DOC_ID, cleanStr, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
+import { ALNUM_DOC_ID, cleanStr, clientIpFromRequest, enforceFixedWindowRateLimit, verifySessionNotRevoked } from '../util/security';
 import {
   expectedPaidAmountPhp,
   paymongoAuthHeader,
@@ -31,6 +31,10 @@ export const verifyCheckoutPayment = onCall(
   async (request) => {
     const role = (request.auth?.token as any)?.role;
     const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
+    // A staff claim here buys rate-limit exemption and order-proof bypass, so
+    // enforce live-session revocation exactly like requireStaffAsync (see
+    // placeOrder) — a revoked token must fail closed, not coast to expiry.
+    if (isStaff) await verifySessionNotRevoked(request);
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
     if (!isStaff) {
       await enforceFixedWindowRateLimit(
