@@ -852,6 +852,8 @@ describe('staff auth: scrypt PIN and password verification', () => {
     authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
     try {
       invalidateStaffScanCache(fakeDb);
+      // The warm-up below logs in with no client IP: it must not be
+      // throttled by the shared no-IP lockout bucket (covered separately).
       // Warm the cache with the old hash via a successful (wrong-PIN) miss path:
       // a wrong PIN populates the cached scan. Then flip the hash.
       const warm = await asPinLogin('9999');
@@ -863,6 +865,122 @@ describe('staff auth: scrypt PIN and password verification', () => {
       invalidateStaffScanCache(fakeDb);
       const fresh = await asPinLogin('5678');
       assert.equal(fresh.success, true);
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
+  test('verifyStaff PIN login without a derivable client IP is not locked out shop-wide by the shared bucket', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff, invalidateStaffScanCache } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: await hashPasswordAsync('1234'),
+    });
+    // Firestore coerces Date -> Timestamp on write and Timestamp -> Date on
+    // read; the fake must do the same for `lockedUntil`, or checkRateLimit's
+    // `lockedUntil?.toDate?.()` probe misses the lock and clears it.
+    const { Timestamp } = require('firebase-admin/firestore');
+    const coerce = (payload) => Object.fromEntries(Object.entries(payload).map(([k, v]) => [
+      k,
+      v instanceof Date ? Timestamp.fromDate(v) : v,
+    ]));
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...coerce(payload) });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...coerce(payload) });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const queryFor = (name) => {
+      const q = {
+        select: () => q,
+        orderBy: () => q,
+        limit: () => q,
+        startAfter: () => q,
+        where: () => q,
+        async get() {
+          const docs = [...store.entries()]
+            .filter(([k]) => k.startsWith(`${name}/`))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => {
+              const id = k.slice(name.length + 1);
+              const ref = docRef(name, id);
+              return { id, ref, exists: true, data: () => ({ ...v }) };
+            });
+          return { docs, empty: docs.length === 0, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return { doc: (id) => docRef(name, id), ...queryFor(name), limit: () => queryFor(name) };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: async (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    const noIp = (pin) => verifyStaff.run({ rawRequest: { headers: {} }, data: { pin } });
+    const withIp = (pin) => verifyStaff.run({
+      rawRequest: { headers: { 'x-forwarded-for': '198.51.100.7' } },
+      data: { pin },
+    });
+    try {
+      invalidateStaffScanCache(fakeDb);
+      // Five failed PINs with no derivable client IP must not engage the
+      // shop-wide shared lockout bucket: the 6th call still reaches PIN
+      // verification (success, not resource-exhausted). The global
+      // attempt/fail budgets (120/20 per 15min) still bound guessing.
+      for (let i = 0; i < 5; i++) {
+        const bad = await noIp('9999');
+        assert.equal(bad.success, false, `no-IP bad PIN #${i + 1} must reach verification, not a lockout`);
+      }
+      const ok = await noIp('1234');
+      assert.equal(ok.success, true, 'correct PIN still signs in after 5 no-IP failures');
+      assert.equal(
+        [...store.keys()].some((k) => k.startsWith('login_attempts/')),
+        false,
+        'no-IP failures must not write any login_attempts lockout bucket',
+      );
+
+      // With an IP present the per-IP 5-failure lockout still engages.
+      for (let i = 0; i < 5; i++) {
+        const bad = await withIp('9999');
+        assert.equal(bad.success, false);
+      }
+      await assert.rejects(
+        withIp('1234'),
+        (err) => err?.code === 'resource-exhausted',
+        'per-IP lockout must still engage when an IP is derivable',
+      );
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
       authMod.getAuth = origGetAuth;

@@ -1177,20 +1177,29 @@ test('REL-03: backfill --apply aborts when an order changes during the scan', as
   assert.equal(writerSets, 0, 'nothing is written when the scan went stale');
 });
 
-test('REL-03b: backfill refuses to mark stats_meta when an order changes during the writes', async () => {
+test('REL-03b: backfill rescans after write-window drift and marks stats_meta only on a clean fingerprint', async () => {
   const { backfill } = require('../scripts/backfill-derived-views');
   const { Timestamp } = require('firebase-admin/firestore');
+  // A drift-free, countable order so the retry actually rewrites a day doc.
+  const orderData = {
+    status: 'Completed',
+    paymentMethod: 'Cash',
+    items: [{ name: 'Luna Wrap', quantity: 1, price: 99 }],
+    total: 99,
+    timestamp: Timestamp.fromMillis(1_700_000_000_000),
+  };
   const makeDoc = (id, ms) => ({
     id,
     updateTime: Timestamp.fromMillis(ms),
-    data: () => ({}),
-    get: () => undefined,
+    data: () => ({ ...orderData }),
+    get: (field) => (field === 'timestamp' ? orderData.timestamp : undefined),
     ref: {},
   });
-  // Scan and pre-write fingerprint agree (o2@2000); an order lands during
-  // the bulk write (o2@9999 on the post-write fingerprint). The writes
-  // already happened, so the script must refuse to mark stats_meta and
-  // tell the operator to rerun instead of silently losing the sale.
+  // Attempt 1: scan + pre-write fingerprint agree (o2@2000); an order lands
+  // during the bulk write (o2@9999 on the post-write fingerprint). The
+  // script rescans and rewrites (attempt 2 reads o2@9999 three times,
+  // clamped) and marks stats_meta only after the clean fingerprint — the
+  // old throw-on-drift behavior left stale views written with no marker.
   const passes = [
     [makeDoc('o1', 1000), makeDoc('o2', 2000)],
     [makeDoc('o1', 1000), makeDoc('o2', 2000)],
@@ -1224,11 +1233,67 @@ test('REL-03b: backfill refuses to mark stats_meta when an order changes during 
     }),
     doc: () => ({ set: async () => { metaWrites += 1; } }),
   };
+  const summary = await backfill(db, { apply: true, log: () => {} });
+  assert.equal(summary.ordersRead, 2, 'the retry rescans the drifted order set');
+  assert.equal(writerSets >= 2, true, 'both attempts write derived views (dailyStats day + kds mirror)');
+  assert.equal(metaWrites, 1, 'stats_meta is marked only after a clean post-write fingerprint');
+});
+
+test('REL-03d: backfill still refuses to mark stats_meta after bounded retries exhausted', async () => {
+  const { backfill } = require('../scripts/backfill-derived-views');
+  const { Timestamp } = require('firebase-admin/firestore');
+  // Every pass drifts: the post-write fingerprint never matches the scan,
+  // so the bounded retry (3 attempts) exhausts and the script still refuses
+  // to mark stats_meta instead of looping forever or going silent.
+  const orderData = {
+    status: 'Completed',
+    paymentMethod: 'Cash',
+    items: [{ name: 'Luna Wrap', quantity: 1, price: 99 }],
+    total: 99,
+    timestamp: Timestamp.fromMillis(1_700_000_000_000),
+  };
+  let driftMs = 2000;
+  const makeDoc = (id, ms) => ({
+    id,
+    updateTime: Timestamp.fromMillis(ms),
+    data: () => ({ ...orderData }),
+    get: (field) => (field === 'timestamp' ? orderData.timestamp : undefined),
+    ref: {},
+  });
+  let getCalls = 0;
+  let metaWrites = 0;
+  const ordersQuery = () => {
+    const q = {
+      orderBy: () => q,
+      limit: () => q,
+      startAfter: () => q,
+      get: async () => {
+        // Scan and pre-write passes read the current stamp; the post-write
+        // pass bumps it BEFORE building its docs, so drift is detected on
+        // every attempt.
+        const call = getCalls++;
+        if (call % 3 === 2) driftMs += 1000;
+        const docs = [makeDoc('o1', 1000), makeDoc('o2', driftMs)];
+        return { empty: false, docs, size: docs.length };
+      },
+    };
+    return q;
+  };
+  const db = {
+    collection(name) {
+      if (name === 'orders') return { orderBy: () => ordersQuery() };
+      if (name === 'dailyStats') return { get: async () => ({ docs: [] }), doc: (id) => ({ id }) };
+      return { doc: (id) => ({ id }) };
+    },
+    bulkWriter: () => ({ set: () => {}, delete: () => {}, close: async () => {} }),
+    doc: () => ({ set: async () => { metaWrites += 1; } }),
+  };
   await assert.rejects(
     backfill(db, { apply: true, log: () => {} }),
-    /orders changed during the backfill write/,
+    /orders kept changing during the backfill writes after 3 attempts/,
   );
-  assert.equal(metaWrites, 0, 'stats_meta must not be marked when writes raced a new order');
+  assert.equal(metaWrites, 0, 'stats_meta must not be marked when every retry raced a new order');
+  assert.equal(getCalls, 9, 'exactly 3 attempts x (scan + pre-write + post-write) order reads');
 });
 
 // ---------------------------------------------------------------------------
