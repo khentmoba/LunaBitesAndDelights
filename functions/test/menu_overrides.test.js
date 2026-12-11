@@ -484,7 +484,7 @@ test('loadMenuConfig reads the slim menuPublic projection first and never the fu
   invalidateMenuConfigCache(db);
 });
 
-test('loadMenuConfig falls back to the full doc only when the slim projection is missing (rollout window)', async () => {
+test('loadMenuConfig falls back to the full doc only when the slim projection is missing (P-4)', async () => {
   const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
   const reads = [];
   const db = {
@@ -495,8 +495,6 @@ test('loadMenuConfig falls back to the full doc only when the slim projection is
           if (id === 'menuPublic') return { exists: false, data: () => undefined };
           return { exists: true, data: () => ({ items: { e6: { price: 222 } }, customItems: {} }) };
         },
-        // create-if-absent self-seed (F8): present so the stub stays faithful.
-        create: async () => {},
       }),
     }),
   };
@@ -506,9 +504,14 @@ test('loadMenuConfig falls back to the full doc only when the slim projection is
   invalidateMenuConfigCache(db);
 });
 
-test('loadMenuConfig self-seeds menuPublic from the full doc when the slim projection is missing (F8)', async () => {
+test('loadMenuConfig never writes config/menuPublic on a read (P-4 self-seed cleanup)', async () => {
+  // config/menuPublic is live in production and every staff mutation writes
+  // both docs in one transaction, so the read path must not heal it: a
+  // create-if-absent seed from a stale full-doc read could only diverge
+  // from a concurrent mutation's slim write. The full-doc fallback stays
+  // as the pricing safety net; the read itself stays read-only.
   const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
-  const created = [];
+  const writes = [];
   const db = {
     collection: () => ({
       doc: (id) => ({
@@ -522,36 +525,14 @@ test('loadMenuConfig self-seeds menuPublic from the full doc when the slim proje
             }),
           };
         },
-        create: async (body) => { created.push(body); },
+        create: async (body) => { writes.push({ id, body }); },
+        set: async (body) => { writes.push({ id, body }); },
       }),
     }),
   };
   const config = await loadMenuConfig(db, 1_000);
-  assert.equal(created.length, 1, 'missing slim doc must be seeded once from the full doc');
-  assert.equal(created[0].items.e6.price, 222);
-  assert.equal(created[0].customItems.custom_x1234.hasImage, true);
-  assert.equal('imageDataUrl' in created[0].customItems.custom_x1234, false, 'seeded projection stays slim (no photo bytes)');
+  assert.deepEqual(writes, [], 'a pricing read must never write the slim projection');
   assert.equal(config.items.e6.price, 222);
-  invalidateMenuConfigCache(db);
-});
-
-test('loadMenuConfig tolerates a racing menuPublic create (already-exists) without failing pricing (F8)', async () => {
-  const { loadMenuConfig, invalidateMenuConfigCache } = require('../lib/menu/overrides');
-  const alreadyExists = new Error('ALREADY_EXISTS: Document already exists');
-  alreadyExists.code = 6;
-  const db = {
-    collection: () => ({
-      doc: (id) => ({
-        get: async () => {
-          if (id === 'menuPublic') return { exists: false, data: () => undefined };
-          return { exists: true, data: () => ({ items: { e6: { price: 333 } }, customItems: {} }) };
-        },
-        create: async () => { throw alreadyExists; },
-      }),
-    }),
-  };
-  const config = await loadMenuConfig(db, 1_000);
-  assert.equal(config.items.e6.price, 333, 'a lost seed race must not fail the pricing read');
   invalidateMenuConfigCache(db);
 });
 

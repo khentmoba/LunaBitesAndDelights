@@ -180,9 +180,8 @@ function groups(items: MenuItem[]) {
 /* Category chips (< 1000px) */
 .chips { display: flex; gap: 8px; padding: 8px 16px; overflow-x: auto; background: var(--paper); border-bottom: 2px solid var(--pink); scrollbar-width: none; flex: none; }
 .chips::-webkit-scrollbar { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 8px; flex: none; height: 34px; padding: 0 18px; margin: 3px 0; background: var(--card); color: var(--ink); border: 1.5px solid var(--pink-ink); border-radius: var(--radius); font-size: 14px; font-weight: 700; line-height: 1.4; letter-spacing: .1px; white-space: nowrap; background-clip: padding-box; }
+.chip { display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 44px; padding: 0 18px; margin: 0; background: var(--card); color: var(--ink); border: 1.5px solid var(--pink-ink); border-radius: var(--radius); font-size: 14px; font-weight: 700; line-height: 1.4; letter-spacing: .1px; white-space: nowrap; background-clip: padding-box; }
 .chip { position: relative; }
-.chip::after { content: ""; position: absolute; inset: -3px 0; }
 .chip__check { display: none; font-size: 18px; }
 .chip[aria-pressed="true"] { background: var(--plate); border-color: var(--plate); color: var(--on-plate); padding-left: 12px; }
 .chip[aria-pressed="true"] .chip__check { display: inline-block; }

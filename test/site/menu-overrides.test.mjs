@@ -740,7 +740,8 @@ test('fetchMenuConfig negative-caches a missing slim doc briefly, then refetches
     const url = String(input);
     if (url.includes('menuPublic')) {
       slimCalls += 1;
-      // Unseeded slim doc: 404 on the first probe, then "seeded" with data.
+      // Unwritten slim doc: 404 on the first probe, then present with data
+      // (a staff mutation wrote config/menuPublic; reads never seed it, P-4).
       // (Audit M5: the bypass call below no longer consumes a probe, so the
       // seed threshold is the first probe only.)
       if (slimCalls <= 1) return { status: 404, ok: false, json: async () => ({}) };
@@ -766,11 +767,11 @@ test('fetchMenuConfig negative-caches a missing slim doc briefly, then refetches
     const bypassed = await fresh.fetchPublicMenuConfig(globalThis.fetch, { bypassCache: true });
     assert.deepEqual(bypassed.items, { e6: { price: 22 } }, 'bypass still returns the fresh full doc');
     assert.equal(slimCalls, 1, 'bypassCache honors the slim-doc negative cache within the window');
-    // On a fresh module instance (empty caches) the now-seeded slim doc is
+    // On a fresh module instance (empty caches) the now-present slim doc is
     // trusted directly, without touching the full doc.
     const fresh2 = await import(`../../app/src/kiosk/menu-overrides.ts?neg-cache2=${Date.now() + 1}`);
     const seeded = await fresh2.fetchPublicMenuConfig(globalThis.fetch);
-    assert.deepEqual(seeded.items, { e6: { price: 11 } }, 'seeded slim doc is trusted without the fallback');
+    assert.deepEqual(seeded.items, { e6: { price: 11 } }, 'present slim doc is trusted without the fallback');
     void fullEndpoint;
   } finally {
     globalThis.fetch = prevFetch;

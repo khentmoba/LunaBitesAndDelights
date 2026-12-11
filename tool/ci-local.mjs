@@ -107,9 +107,57 @@ export function isFastSkippedStep(step) {
   return /^\s*npm\s+(?:outdated|audit)\b/.test(step.run ?? '');
 }
 
-/** A step whose commands assume a Linux runner; Git Bash on Windows cannot run the Linux gitleaks binary. */
+/** A step whose commands assume a Linux runner; Git Bash on Windows and macOS
+ * shells cannot run the Linux gitleaks binary the CI step downloads. */
 export function isLinuxOnlyStep(step) {
   return /(curl[^|]*github\.com\/gitleaks|gitleaks-bin\/gitleaks)/.test(step.run ?? '');
+}
+
+/**
+ * Runs the bounded local secret-scan fallback (tool/local-secret-scan.mjs)
+ * in place of the CI-only gitleaks step on non-Linux runners. The fallback
+ * is a high-precision tripwire over the working-tree diff (the exact lines
+ * a push would ship); full-history gitleaks with .gitleaks.toml still runs
+ * in PR CI and remains the authority. Returns `{ code, tail }` like runStep
+ * so the caller's PASS/FAIL + job-stop handling is identical to a real step.
+ */
+export async function runLocalSecretScanFallback(verbose = false) {
+  const node = process.execPath;
+  return new Promise((done) => {
+    const tail = [];
+    const keep = (chunk) => {
+      for (const line of chunk.toString().split(/\r?\n/)) if (line.trim()) tail.push(line);
+      tail.splice(0, Math.max(0, tail.length - 40));
+    };
+    let p;
+    try {
+      p = spawn(node, [join(root, 'tool', 'local-secret-scan.mjs')], {
+        cwd: root,
+        // Inherit PATH etc. so `git` resolves exactly as it would for the
+        // surrounding local run (which already depends on it above).
+        env: process.env,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
+    } catch (e) {
+      done({ code: 1, tail: [String(e)] });
+      return;
+    }
+    const timer = setTimeout(() => {
+      keep(Buffer.from('Local secret scan timed out after 120s'));
+      killTree(p);
+    }, 120_000);
+    p.stdout?.on('data', (c) => { if (verbose) process.stdout.write(c); keep(c); });
+    p.stderr?.on('data', (c) => { if (verbose) process.stderr.write(c); keep(c); });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      done({ code: code ?? 1, tail });
+    });
+    p.on('error', (e) => {
+      clearTimeout(timer);
+      done({ code: 1, tail: [String(e)] });
+    });
+  });
 }
 
 async function ensureRootDeps() {
@@ -287,13 +335,28 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
       skippedNonInstall++;
       continue;
     }
-    if (process.platform === 'win32' && isLinuxOnlyStep(s)) {
-      // Git Bash cannot execute the Linux x64 gitleaks binary downloaded by
-      // this step; CI (ubuntu-latest) runs it for real. Never fake-pass it.
-      jobLines.push(`SKIP  ${s.name} (${s.cwd}) linux-only binary; runs in CI`);
-      console.log(`SKIP  ${j.job} › ${s.name} (${s.cwd}) linux-only binary; runs in CI`);
-      skipped++;
-      skippedNonInstall++;
+    if (process.platform !== 'linux' && isLinuxOnlyStep(s)) {
+      // Git Bash (Windows) and macOS shells cannot execute the Linux x64
+      // gitleaks binary downloaded by this step; CI (ubuntu-latest) runs it
+      // for real. Never fake-pass it: run the bounded local fallback scan
+      // (tool/local-secret-scan.mjs) instead, which fails the job the same
+      // way a gitleaks finding would. Full-history gitleaks stays CI-only.
+      const t0 = Date.now();
+      const { code, tail } = await runLocalSecretScanFallback(verbose);
+      const secs = ((Date.now() - t0) / 1000).toFixed(0);
+      const status = code === 0 ? 'PASS' : 'FAIL';
+      jobLines.push(`${status}  ${s.name} (${s.cwd}) exit=${code} ${secs}s [local fallback: tool/local-secret-scan.mjs; full gitleaks runs in CI]`);
+      console.log(`${status}  ${j.job} › ${s.name} (${s.cwd}) ${secs}s [local fallback]`);
+      if (code !== 0) {
+        failed++;
+        const snippet = tail.slice(-25);
+        jobLines.push(...snippet.map((l) => `      ${l}`));
+        if (!verbose && tail.length) {
+          console.error(tail.map((l) => `  | ${l}`).join('\n'));
+        }
+        jobLines.push(`STOP  ${s.name} failed; remaining steps in this job skipped`);
+        break;
+      }
       continue;
     }
     const needsContext = unresolvedEnv(s.env);

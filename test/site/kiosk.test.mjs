@@ -62,9 +62,14 @@ test('receipt/pending hand-offs durably persist in localStorage with a 2h expiry
   localStore.set(RECEIPT_KEY, JSON.stringify({ at: Date.now() + 60_000, value: receipt }));
   assert.deepEqual(loadHandoff(RECEIPT_KEY), receipt, 'small future clock skew still reads');
 
-  // Legacy sessionStorage copy (pre-durability rollout) still reads.
+  // Legacy sessionStorage copy (pre-durability rollout) carries no `at`
+  // envelope, so no age can be proven: it is dropped on read instead of
+  // resurfacing indefinitely on a shared tablet (audit R-6). Clear the
+  // durable copy first so load() reaches the legacy branch.
+  localStore.delete(RECEIPT_KEY);
   sessionStorage.setItem(RECEIPT_KEY, JSON.stringify(receipt));
-  assert.deepEqual(loadHandoff(RECEIPT_KEY), receipt, 'legacy session copy still readable');
+  assert.equal(loadHandoff(RECEIPT_KEY), null, 'legacy session copy without an age envelope is dropped');
+  assert.equal(store.has(RECEIPT_KEY), false, 'legacy copy is removed on read');
 
   // Clearing removes both stores (ORDER AGAIN / resetKiosk path).
   saveHandoff(RECEIPT_KEY, null);

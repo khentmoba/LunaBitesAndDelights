@@ -1359,7 +1359,11 @@ test('L2: terminal orders are never stale-unpaid (no Completed + PAYMENT_EXPIRED
   assert.equal(isStaleUnpaidOrder({ paymentStatus: 'AWAITING_PAYMENT', status: 'Pending', timestamp: oldIso }, now), true);
 });
 
-test('M2: sweep persists a rotating cursor and resumes from it next run', async () => {
+test('M2 fallback: sweep persists a rotating cursor and resumes from it next run when the index is missing', async () => {
+  // The (paymentStatus, timestamp) composite is live in production (verified
+  // 2026-12-11), so the cursor rotation now only runs as the missing-index
+  // fallback (R-2). Force that path by failing the oldest-first attempt with
+  // FAILED_PRECONDITION the way Firestore would without the index.
   const day = 24 * 60 * 60 * 1000;
   const now = Date.now();
   const oldIso = new Date(now - day - 1000).toISOString();
@@ -1370,13 +1374,24 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
   });
   const allDocs = Array.from({ length: 5 }, (_, i) => mkDoc(`ord_${i}`));
   const state = new Map();
+  const orderBys = [];
   const orderQ = {
     where: () => orderQ,
     limit: () => orderQ,
-    // A bare-string cursor is a field-value boundary and needs an explicit
-    // `orderBy('__name__')` to bind to (D3); record both so the resume
-    // assertion below proves the code path, not just the cursor value.
-    orderBy: (field) => { orderQ._orderedBy = field; return orderQ; },
+    // Oldest-first (`timestamp`) fails without the composite; the fallback
+    // then applies the explicit doc-ID order the bare-string cursor needs
+    // (D3). Record both so the resume assertion proves the code path.
+    orderBy: (field) => {
+      const path = field?.fieldPath ?? field;
+      orderBys.push(path);
+      if (path === 'timestamp') {
+        const err = new Error('The query requires an index.');
+        err.code = 9;
+        throw err;
+      }
+      orderQ._orderedBy = field;
+      return orderQ;
+    },
     startAfter: (cursor) => {
       const fromId = typeof cursor === 'string' ? cursor : cursor.id;
       orderQ._after = fromId;
@@ -1406,11 +1421,11 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
       update: () => {},
     }),
   };
-  // Run 1 scans ord_0..ord_1 (2 pages of… 1 page of 2? maxPages=1) and stops.
+  // Run 1 scans ord_0..ord_1 and stops at the page cap.
   orderQ._after = null;
   const run1 = await sweepStaleUnpaidOrders(db, { nowMs: now, batchLimit: 2, maxPages: 1, concurrency: 1 });
   assert.equal(run1.expired, 2);
-  assert.equal(state.get('cursor')?.lastDocId, 'ord_1', 'cursor persisted at the last scanned doc');
+  assert.equal(state.get('cursor')?.lastDocId, 'ord_1', 'fallback cursor persisted at the last scanned doc');
   // Run 2 resumes after ord_1 instead of restarting at ord_0 — via the
   // explicit documentId order the string-cursor branch must apply (D3).
   orderQ._orderedBy = null;
@@ -1419,9 +1434,10 @@ test('M2: sweep persists a rotating cursor and resumes from it next run', async 
   assert.equal(orderQ._after, 'ord_1');
   assert.equal(run2.expired, 2);
   assert.equal(state.get('cursor')?.lastDocId, 'ord_3');
+  assert.ok(orderBys.includes('timestamp'), 'oldest-first attempted before each fallback');
 });
 
-test('M2 wrap: a resumed run ending on a partial page clears the cursor so the next run wraps', async () => {
+test('M2 wrap (fallback): a resumed run ending on a partial page clears the cursor so the next run wraps', async () => {
   // Regression (audit P2): run 1 stops on the page cap and persists the
   // cursor at ord_1. Run 2 resumes and hits the partial tail page
   // (ord_2..ord_3 of a 4-doc backlog, page < limit) — the sweep must delete
@@ -1440,7 +1456,15 @@ test('M2 wrap: a resumed run ending on a partial page clears the cursor so the n
   const orderQ = {
     where: () => orderQ,
     limit: () => orderQ,
-    orderBy: (field) => { orderQ._orderedBy = field; return orderQ; },
+    orderBy: (field) => {
+      if ((field?.fieldPath ?? field) === 'timestamp') {
+        const err = new Error('The query requires an index.');
+        err.code = 9;
+        throw err;
+      }
+      orderQ._orderedBy = field;
+      return orderQ;
+    },
     startAfter: (cursor) => {
       orderQ._after = typeof cursor === 'string' ? cursor : cursor.id;
       return orderQ;

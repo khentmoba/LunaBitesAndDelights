@@ -95,8 +95,9 @@ interface DurableEnvelope {
 export function load<T>(key: string): T | null {
   try {
     if (DURABLE_KEYS.has(key)) {
-      // Read the durable copy first; fall back to any legacy sessionStorage
-      // copy written before this change (migrated on first durable save).
+      // Read the durable copy first. There is no legacy fallback: a
+      // pre-durability sessionStorage copy carries no `at` envelope, so it
+      // is dropped below instead of trusted.
       const durableRaw = localStorage.getItem(key);
       if (durableRaw) {
         const env = JSON.parse(durableRaw) as Partial<DurableEnvelope>;
@@ -108,7 +109,13 @@ export function load<T>(key: string): T | null {
         return (env.value ?? null) as T | null;
       }
       const legacyRaw = sessionStorage.getItem(key);
-      return legacyRaw ? (JSON.parse(legacyRaw) as T) : null;
+      if (!legacyRaw) return null;
+      // Legacy (pre-durability) copies carry no `at` envelope, so no age can be
+      // proven. Drop the copy and read as absent rather than letting a receipt
+      // written by an old build resurface indefinitely on a shared tablet — the
+      // exact cross-customer leak the durable 2h TTL exists to prevent.
+      sessionStorage.removeItem(key);
+      return null;
     }
     const raw = sessionStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : null;
