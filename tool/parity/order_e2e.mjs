@@ -69,8 +69,21 @@ try {
     await s.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('e2e.seeded')) { ${seed.join('')} sessionStorage.setItem('e2e.seeded', '1'); }` });
     await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
-    for (let i = 0; i < 100 && (await evaluate(`document.readyState`)) !== 'complete'; i++) await sleep(100);
-    await sleep(500);
+    // Wait for the checkout form itself (same waitFor pattern as staff_e2e):
+    // a readyState poll that proceeds regardless after 10s turns a slow load
+    // into clicks on missing elements whose failures evaluate swallows.
+    const waitFor = async (expression, ms = 30000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await evaluate(expression).catch(() => false)) return true; await sleep(150); } return false; };
+    // Existence is not paint: [data-confirm]/inputs sit in hidden static
+    // HTML at parse. Wait for [data-filled] to unhide (cart.subscribe runs
+    // renderCart() immediately, and restore() runs on pageshow) — that is
+    // the first post-restore paint, and typing before it gets clobbered by
+    // restore() (the old fixed 500ms sleep masked this).
+    const formReady = await waitFor(`!document.querySelector('[data-filled]')?.hidden`);
+    if (!formReady) throw new Error(`checkout form never rendered (${run.name})`);
+    if (run.draft) {
+      const restored = await waitFor(`document.querySelector('textarea[name=address]').value === ${JSON.stringify(run.draft.address)}`);
+      if (!restored) throw new Error(`checkout restore never painted (${run.name})`);
+    }
 
     // Type like a shopper: the order type, then name and phone, then CONFIRM.
     await evaluate(`(() => {
@@ -81,14 +94,26 @@ try {
       set('input[name=phone]', '0917 123 4567');
       return true;
     })()`);
-    await sleep(200);
+    // The form's input handlers (name/phone validation, draft persistence)
+    // run on the input events dispatched above; wait until the typed values
+    // are reflected so the click below submits a valid order, instead of a
+    // fixed 200ms sleep. (CONFIRM's disabled state only tracks the
+    // delivery-block/loading flags in render(), so it is not a readiness
+    // signal for pickup.)
+    const typed = await waitFor(`document.querySelector('input[name=name]').value === 'Ana Reyes' && document.querySelector('input[name=phone]').value.includes('123')`);
+    if (!typed) throw new Error(`checkout inputs never took the typed values (${run.name})`);
     const button = await evaluate(`document.querySelector('[data-confirm]').textContent.trim()`);
     const t0 = Date.now();
     await evaluate(`document.querySelector('[data-confirm]').click(), true`);
     let path = '';
     while (Date.now() - t0 < 30000 && path.replace(/\/$/, '') !== '/kiosk/receipt') { await sleep(200); path = await evaluate('location.pathname').catch(() => ''); }
     const elapsed = Date.now() - t0;
-    await sleep(1500);
+    // Receipt paint is async (session + callable round-trips); wait for the
+    // receipt to unhide with a populated headline instead of a fixed 1.5s
+    // settle before reading ([data-headline] exists empty in hidden static
+    // HTML, so existence alone proves nothing).
+    const painted = await waitFor(`!document.querySelector('[data-receipt]')?.hidden && !!document.querySelector('[data-headline]')?.textContent?.trim()`, 15000);
+    if (!painted) throw new Error(`receipt never painted (${run.name})`);
     const receipt = await evaluate(`({
       headline: document.querySelector('[data-headline]')?.textContent,
       number: document.querySelector('[data-number]')?.textContent,

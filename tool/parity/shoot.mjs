@@ -48,7 +48,7 @@ const SCREENS = [
   { name: 'staff-login', path: '/staff/' },
   { name: 'staff-payments', path: '/staff/payments?staff=1', settle: 7000 },
   { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }) },
-  { name: 'staff-kds', path: '/staff/kds?staff=1' },
+  { name: 'staff-kds', path: '/staff/kds?staff=1', ready: '.kds [data-board] [data-list]' },
   { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', settle: 7000 },
   { name: 'staff-analytics', path: '/staff/analytics?staff=1', settle: 7000 },
   { name: 'staff-lifetime', path: '/staff/lifetime?staff=1', settle: 7000 },
@@ -222,7 +222,22 @@ try {
       }
       if (!ready) timedOut.push(`${screen.name}-${w}`);
       await evaluate(`document.fonts ? document.fonts.ready.then(() => true) : true`).catch(() => {});
-      await sleep(screen.settle ?? (path.startsWith('/kiosk/') || path.startsWith('/staff/') ? 2500 : 800));
+      // A fixed settle sleep can capture a loading state on a slow/loaded
+      // emulator (the KDS initial fallback alone is 4s), so screens naming a
+      // `ready` selector poll for it instead; the sleep stays only as a
+      // paint-drain after readiness (or for screens without one).
+      if (screen.ready) {
+        const readyT0 = Date.now();
+        let painted = false;
+        while (!painted && Date.now() - readyT0 < 45000) {
+          painted = await evaluate(`!!document.querySelector(${JSON.stringify(screen.ready)})`).catch(() => false);
+          if (!painted) await sleep(100);
+        }
+        if (!painted) timedOut.push(`${screen.name}-${w}`);
+        await sleep(250);
+      } else {
+        await sleep(screen.settle ?? (path.startsWith('/kiosk/') || path.startsWith('/staff/') ? 2500 : 800));
+      }
       await evaluate(`document.querySelectorAll('.firebase-emulator-warning').forEach((e) => e.remove()); true`).catch(() => {});
       const shot = { format: 'png' };
       if (screen.full) {

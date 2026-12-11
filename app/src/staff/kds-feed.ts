@@ -267,7 +267,16 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     pollIntervalMs = nextPollDelay();
     pollTimer = clock.setTimeout(() => {
       pollTimer = null;
-      if (!hidden && !isOffline && deps.isSignedIn()) void sync({ silent: true });
+      // A hidden tab must not kill the poll chain: this timer is the only
+      // scheduling point, so dropping it here strands truncated-live mode
+      // (and the cache-fallback path) with no further polls until some
+      // unrelated event happens to reschedule. Keep the chain alive; the
+      // sync itself stays gated on visibility/offline/sign-in below.
+      if (hidden) {
+        scheduleNextPoll();
+        return;
+      }
+      if (!isOffline && deps.isSignedIn()) void sync({ silent: true });
     }, pollIntervalMs);
   }
 
@@ -524,6 +533,10 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
 
           if (fromCache && polledFresh) {
             if (!fetchInFlight) loading = false;
+            // The truncated-live poll chain must not depend on a later
+            // changed snapshot: re-arm the fallback timers on every early
+            // return below when truncation keeps polling engaged.
+            if (truncated) ensureFallbackTimers();
             emit();
             return;
           }
@@ -535,6 +548,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
             ev.hasDocChanges === false
           ) {
             if (!fetchInFlight) loading = false;
+            if (truncated) ensureFallbackTimers();
             emit();
             return;
           }
@@ -550,6 +564,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
           );
           if (unchanged) {
             if (!fetchInFlight) loading = false;
+            if (truncated) ensureFallbackTimers();
             emit();
             return;
           }
@@ -658,6 +673,10 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     hiddenAt = 0;
     if (!isOffline && deps.isSignedIn()) {
       if (!isLive || fromCache) void sync({ silent: true });
+      // Truncated-live mode engages polling without either branch above
+      // (live and not from cache): nothing else reschedules the poll chain
+      // after a hidden-tab gap, so re-arm it here when polling is engaged.
+      if (pollingEngaged()) scheduleNextPoll();
       if (shouldReconnectOnVisible({ isOffline, isLive, fromCache, connecting, hiddenMs })) {
         void startLiveListener();
       }
