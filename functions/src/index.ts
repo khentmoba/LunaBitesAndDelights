@@ -4,7 +4,7 @@ import { setGlobalOptions } from 'firebase-functions/v2';
 initializeApp();
 setGlobalOptions({ maxInstances: 10 });
 
-export { telegramToken, telegramChatIds, paymongoSecret, googleMapsApiKey } from './secrets';
+export { telegramToken, telegramChatIds, paymongoSecret, paymongoWebhookSecret, googleMapsApiKey } from './secrets';
 
 export { dailySalesReport } from './reporting/daily_report';
 export { triggerManualReport } from './reporting/manual_report';

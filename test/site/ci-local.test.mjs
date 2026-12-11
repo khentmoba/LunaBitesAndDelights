@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv } from '../../tool/ci-local.mjs';
+import { ciSummary, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS } from '../../tool/ci-local.mjs';
 import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
 import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
@@ -189,6 +189,11 @@ test('ci-local --fast skips only network-bound outdated/audit steps', () => {
   assert.equal(isFastSkippedStep({ run: 'npm audit --omit=dev --audit-level=high' }), true);
   assert.equal(isFastSkippedStep({ run: 'npm test' }), false);
   assert.equal(isFastSkippedStep({ run: 'npm run build' }), false);
+});
+
+test('ci-local retries npm ci once so a transient Windows lock does not fail the run', () => {
+  assert.equal(NPM_CI_RETRY_ATTEMPTS, 2, 'one retry after the first npm ci attempt');
+  assert.ok(NPM_CI_RETRY_DELAY_MS >= 2000, 'a real pause lets AV/indexer locks release before retrying');
 });
 
 test('ci-local gives only the e2e step the longer local timeout; explicit override still wins', () => {

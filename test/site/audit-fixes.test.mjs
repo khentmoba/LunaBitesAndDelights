@@ -442,6 +442,36 @@ test('GCash cancel keeps the placed order pending instead of claiming none was s
   assert.doesNotMatch(cancelSrc, /no order was saved/);
 });
 
+test('customer callables outlive their 120s server timeouts on every client path', () => {
+  // CODING_STANDARDS.md ("client outlives server"): every customer-facing
+  // callable runs with timeoutSeconds 120 on the server, so the browser
+  // deadline must exceed it or a slow cold instance commits after the
+  // client already reported failure (the staff paths pinned this already).
+  const gcashSrc = readSrc('../../app/src/pages/kiosk/gcash.astro');
+  assert.match(gcashSrc, /verifyCheckoutPayment[\s\S]{0,400}\},\s*150\);/, 'verifyCheckoutPayment (cancel) client deadline beats the 120s server timeout');
+  assert.match(gcashSrc, /createCheckoutSession[\s\S]{0,900}\},\s*150\);/, 'createCheckoutSession client deadline beats the 120s server timeout');
+  assert.match(gcashSrc, /verifyCheckoutPayment[\s\S]{0,400}\},\s*150\);[\s\S]*verifyCheckoutPayment/, 'both verify sites use 150s');
+  assert.equal((gcashSrc.match(/\},\s*150\);/g) ?? []).length, 3, 'all three GCash call sites use 150s');
+
+  const feedbackSrc = readSrc('../../app/src/kiosk/feedback.ts');
+  assert.match(feedbackSrc, /submitFeedback[\s\S]{0,400}\},\s*150\);/, 'kiosk submitFeedback client deadline beats the 120s server timeout');
+
+  const noteDialogSrc = readSrc('../../app/src/storefront/note-dialog.js');
+  assert.match(noteDialogSrc, /\},\s*150000\)/, 'storefront note abort deadline beats the 120s server timeout');
+
+  const receiptSrc = readSrc('../../app/src/kiosk/receipt-status.ts');
+  assert.match(receiptSrc, /getOrderStatus[\s\S]{0,120}\},\s*30\)/, 'receipt poller deadline exceeds the 15s default without wedging Refresh');
+});
+
+test('paymongo webhook secret is exported from the functions entry point', () => {
+  const entrySrc = readSrc('../../functions/src/index.ts');
+  // firebase-tools discovers bound secrets through the entry-point module
+  // graph; a secret bound only via a deep import may never be provisioned
+  // into the deployed webhook function (GCash stays dormant until this AND
+  // the sandbox E2E pass — see docs/DEPLOYMENT_STATE.md §8).
+  assert.match(entrySrc, /export \{[^}]*paymongoWebhookSecret[^}]*\} from '\.\/secrets';/, 'paymongoWebhookSecret re-exported from the entry point');
+});
+
 test('dashboard View-all sheet tells staff when a refresh raced it', () => {
   const src = readSrc('../../app/src/staff/dashboard.ts');
   assert.match(src, /Refreshing orders — tap View all again/);

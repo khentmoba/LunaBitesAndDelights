@@ -156,12 +156,15 @@ async function cancelAfterVerify(p: PendingPayment) {
   setVerifying(true); // also disables every [data-cancel] button mid-check
   setVerifyError(null);
   try {
+    // 150s: the server timeout is 120s (CODING_STANDARDS.md "client outlives
+    // server"); a shorter deadline could report "unable to verify" while the
+    // server is still settling, and this gate must not convert a paid order.
     const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
       ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
       checkoutSessionId: sessionId,
-    }, 45);
+    }, 150);
     if (res.paid === true) {
       cart.clear();
       save(DRAFT, null);
@@ -224,10 +227,10 @@ async function start(p: PendingPayment) {
   show('loading');
   $<HTMLButtonElement>('[data-retry]').disabled = true;
   try {
-    // 60s: worst case is cold start + order/config reads + a stored-session
-    // re-check (10s) then the PayMongo POST (10s) sequentially; 30s could
-    // abort the client while the server still creates/reuses the session
-    // (retry recovers via reuse, but the first attempt would spuriously fail).
+    // 150s: the server timeout is 120s (CODING_STANDARDS.md "client outlives
+    // server"); worst case is cold start + order/config reads + a
+    // stored-session re-check (10s) then the PayMongo POST (10s)
+    // sequentially, under the 120s server budget.
     const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
@@ -241,7 +244,7 @@ async function start(p: PendingPayment) {
       // future maintainer to trust them.
       customerName: p.customerName,
       customerPhone: p.customerPhone,
-    }, 60);
+    }, 150);
     if (data.alreadyPaid === true) {
       cart.clear();
       save(DRAFT, null);
@@ -321,12 +324,13 @@ async function verify(p: PendingPayment) {
   setVerifying(true);
   setVerifyError(null);
   try {
+    // 150s: see cancelAfterVerify — the server timeout is 120s.
     const res = await callFn<{ paid?: boolean; paymentStatus?: string }>('verifyCheckoutPayment', {
       orderDocId: p.orderDocId,
       orderId: p.orderId,
       ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
       checkoutSessionId: sessionId,
-    }, 45);
+    }, 150);
     if (res.paid === true) {
       cart.clear();
       save(DRAFT, null);
