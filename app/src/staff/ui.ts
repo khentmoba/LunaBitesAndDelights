@@ -64,7 +64,17 @@ export function showDialog(html: string, cls = 'sdialog'): HTMLDialogElement {
     if (e.target === d) d.close();
   });
   document.body.append(d);
-  d.showModal();
+  try {
+    d.showModal();
+  } catch {
+    // Another modal is already open (fee sheet, item sheet, a nested
+    // showDialog): showModal() throws InvalidStateError. Don't leave an
+    // untracked, never-open dialog in the DOM — remove it and return the
+    // closed element so callers' close handlers stay safe no-ops. Mirrors
+    // fee-sheet.ts's guard.
+    openDialogs.delete(d);
+    d.remove();
+  }
   return d;
 }
 

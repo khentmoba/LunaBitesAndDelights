@@ -77,7 +77,7 @@ const SCREENS = [
   { nav: 'Reports', path: '/staff/analytics/', root: '.rep .rep__main .rcard', active: '/staff/analytics/', blush: true },
   { nav: 'Notes', path: '/staff/notes/', root: '.snotes [data-notes-body] .snotes-card', active: '/staff/notes/', blush: true },
   { nav: 'Payments', path: '/staff/payments/', root: '.spay [data-payments-body]', active: '/staff/payments/', blush: true },
-  { nav: 'Live Orders', path: '/staff/kds/', root: '.kds [data-board] .kcol', active: '/staff/kds/', blush: false },
+  { nav: 'Live Orders', path: '/staff/kds/', root: '.kds [data-board] [data-list]', active: '/staff/kds/', blush: false },
 ];
 
 const results = [];
@@ -229,9 +229,14 @@ try {
   for (const [w, h] of [[320, 720], [390, 844], [768, 1024], [1440, 900]]) {
     await s.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: w < 500 ? 2 : 1, mobile: w < 500 });
     await sleep(400);
-    for (const screen of [{ nav: 'Overview', href: '/staff/dashboard/' }, { nav: 'Menu', href: '/staff/menu/' }, { nav: 'Live Orders', href: '/staff/kds/' }]) {
+    for (const screen of [{ nav: 'Overview', href: '/staff/dashboard/', root: '.dash .stat' }, { nav: 'Menu', href: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item' }, { nav: 'Live Orders', href: '/staff/kds/', root: '.kds [data-board] [data-list]' }]) {
       await evaluate(`document.querySelector('.snav__link[href="${screen.href}"]').click(), true`);
-      await sleep(900);
+      // Wait for the screen's own root (45s budget, as the sign-in wait above)
+      // instead of a fixed 900ms settle that can capture a spinner on a slow
+      // emulator; keep a short drain so the first paint lands.
+      const painted = await waitFor(`!!document.querySelector('${screen.root}')`, 45000);
+      check(`screenshot ${screen.nav} paints before capture`, painted, screen.root);
+      await sleep(250);
       const shot = await shoot(`ts-staff-nav-${screen.href.split('/').filter(Boolean).pop()}-${w}.png`);
       check(`screenshot ${shot.name}`, shot.bytes > 2000 && shot.distinctColors > 8, JSON.stringify({ bytes: shot.bytes, distinctColors: shot.distinctColors }));
     }
