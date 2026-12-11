@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  getOrderStatus,
   generateStatusToken,
   verifyStatusToken,
   serializeOrderStatus,
@@ -88,6 +89,61 @@ test('post-token limiter is keyed per order, not per IP (shared-NAT receipt poll
   assert.notStrictEqual(a, b);
   assert.match(a, /^order_status:doc:/);
   assert.ok(!a.includes('delete-me'), 'docId is used verbatim');
+});
+
+test('getOrderStatus charges the probe limiter only on the token-invalid path (F5)', async () => {
+  // Counting fake limiter: keys are recorded in call order. A valid poll
+  // must charge exactly one (per-order doc) slot; an invalid poll exactly
+  // one (per-IP probe) slot; a missing order likewise. Pre-fix, valid
+  // polls paid both (two writes per 15s poll per tab).
+  const firestoreMod = require('firebase-admin/firestore');
+  const securityMod = require('../lib/util/security');
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origGetFirestore = firestoreMod.getFirestore;
+  const token = generateStatusToken();
+  const orders = new Map([
+    ['docA', { orderId: 'LU-1', status: 'Pending', paymentStatus: 'NOT PAID', type: 'Pickup', statusToken: token, timestamp: { toMillis: () => 1_700_000_000_000 } }],
+  ]);
+  const fakeDb = {
+    collection() {
+      return {
+        doc(id) {
+          return {
+            async get() {
+              const data = orders.get(id);
+              return { exists: data !== undefined, data: () => data };
+            },
+          };
+        },
+      };
+    },
+  };
+  const charges = [];
+  securityMod.enforceFixedWindowRateLimit = async (key) => { charges.push(key); };
+  firestoreMod.getFirestore = () => fakeDb;
+  const req = (ip) => ({ data: { docId: 'docA', statusToken: token }, rawRequest: { headers: { 'x-forwarded-for': ip } } });
+  try {
+    const ok = await getOrderStatus.run(req('203.0.113.1'));
+    assert.equal(ok.success, true);
+    assert.deepEqual(charges, [orderStatusRateKey('docA')], 'a valid poll charges only the per-order limiter');
+
+    charges.length = 0;
+    await assert.rejects(
+      () => getOrderStatus.run({ data: { docId: 'docA', statusToken: generateStatusToken() }, rawRequest: { headers: { 'x-forwarded-for': '203.0.113.2' } } }),
+      (err) => err && err.code === 'not-found',
+    );
+    assert.deepEqual(charges, [probeRateKey('203.0.113.2')], 'an invalid token charges only the per-IP probe limiter');
+
+    charges.length = 0;
+    await assert.rejects(
+      () => getOrderStatus.run({ data: { docId: 'missing', statusToken: token }, rawRequest: { headers: { 'x-forwarded-for': '203.0.113.3' } } }),
+      (err) => err && err.code === 'not-found',
+    );
+    assert.deepEqual(charges, [probeRateKey('203.0.113.3')], 'a missing order charges only the probe limiter');
+  } finally {
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    firestoreMod.getFirestore = origGetFirestore;
+  }
 });
 
 test('buildKdsMirrorWrite never copies statusToken into the staff kds_orders mirror', () => {

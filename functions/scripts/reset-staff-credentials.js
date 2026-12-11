@@ -3,7 +3,10 @@
 // Usage:
 //   cd functions && npm run build
 //   STAFF_PASSWORD="..." STAFF_PIN="123456" node scripts/reset-staff-credentials.js --username admin --role admin
-//   node scripts/reset-staff-credentials.js --username staff1 --pin 654321
+//   STAFF_PIN="654321" node scripts/reset-staff-credentials.js --username staff1
+//
+// Secrets are read from the environment ONLY (F12): a --password/--pin flag
+// would land the secret in shell history and the process list.
 //
 // Auth: GOOGLE_APPLICATION_CREDENTIALS (service account) or gcloud ADC.
 const { initializeApp, getApps } = require('firebase-admin/app');
@@ -37,16 +40,22 @@ async function findPinOwner(db, pin, exceptUsername) {
   return null;
 }
 
+const KNOWN_FLAGS = new Set(['--username', '--role']);
+
 function parseArgs(argv) {
+  for (const arg of argv) {
+    if (arg === '--password' || arg === '--pin') {
+      throw new Error(`${arg} is not accepted (secrets on the command line leak into shell history and the process list); set STAFF_PASSWORD / STAFF_PIN in the environment instead`);
+    }
+  }
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--username' || arg === '--role' || arg === '--password' || arg === '--pin') {
+    if (KNOWN_FLAGS.has(arg)) {
       const value = argv[i + 1];
       // A flag without its value must fail loud: storing undefined would read
-      // as "flag absent" and silently fall back to env credentials. Only the
-      // known flags signal a missing value; a secret value may start with --.
-      if (value === undefined || value === '--username' || value === '--role' || value === '--password' || value === '--pin') {
+      // as "flag absent" and silently fall back to env credentials.
+      if (value === undefined || value === '--username' || value === '--role') {
         throw new Error(`Missing value for ${arg}`);
       }
       out[arg.slice(2)] = value;
@@ -71,7 +80,7 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
     throw new Error('Invalid PIN (must be 6-8 digits)');
   }
   if (password === undefined && pin === undefined) {
-    throw new Error('Provide at least one of --password / STAFF_PASSWORD or --pin / STAFF_PIN');
+    throw new Error('Provide at least one of STAFF_PASSWORD or STAFF_PIN in the environment');
   }
   if (pin !== undefined) {
     const owner = await findPinOwner(db, pin, username);
@@ -143,8 +152,9 @@ module.exports = { resetStaffCredentials, parseArgs, findPinOwner };
 
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
-  const password = args.password ?? process.env.STAFF_PASSWORD;
-  const pin = args.pin ?? process.env.STAFF_PIN;
+  // Env only (F12): argv secrets leak into shell history and the process list.
+  const password = process.env.STAFF_PASSWORD;
+  const pin = process.env.STAFF_PIN;
   if (!getApps().length) initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'lunaexpress' });
   resetStaffCredentials(getFirestore(), {
     username: args.username,

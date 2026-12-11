@@ -733,7 +733,9 @@ export const updateStaffPin = onCall(
   // No STAFF_PIN_PEPPER binding yet — see the note on verifyStaff above.
   { memory: '512MiB', concurrency: 10, timeoutSeconds: 120 },
   async (request) => {
-  const uid = await requireStaffAsync(request);
+  // Credential mutation: fail closed on an inconclusive revocation check
+  // (F6) — a revoked session must not rotate the PIN during an Auth outage.
+  const uid = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   const updateRateKey = `staff:pin_update:${uid}`;
   await enforceFixedWindowRateLimit(
     `staff:pin_update_window:${uid}`,

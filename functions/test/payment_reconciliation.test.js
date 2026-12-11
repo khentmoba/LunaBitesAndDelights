@@ -2075,6 +2075,74 @@ test('paymongoWebhook throttles authentic-but-stale deliveries before the durabl
   }
 });
 
+test('paymongoWebhook answers 500 (not 401) when the stale-signature exception persist fails (F8)', async () => {
+  const crypto = require('node:crypto');
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret } = require('../lib/secrets');
+  const securityMod = require('../lib/util/security');
+  const firestoreMod = require('firebase-admin/firestore');
+  const origSecret = paymongoWebhookSecret.value;
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origGetFirestore = firestoreMod.getFirestore;
+  const secret = 'whsec_test_secret';
+  // Same authentic-but-stale paid delivery as the throttling test above, but
+  // the durable write throws: the handler must ask PayMongo to redeliver
+  // (500) instead of acking 401 and dropping verified money to logs only.
+  const body = JSON.stringify({
+    data: {
+      attributes: {
+        type: 'checkout_session.payment.paid',
+        data: { id: 'cs_stale_persist_fail' },
+      },
+    },
+  });
+  const t = String(Math.floor(Date.now() / 1000) - 3600);
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+  const failingDb = {
+    collection() {
+      return {
+        doc() {
+          return {
+            async get() { throw new Error('firestore down'); },
+            async set() { throw new Error('firestore down'); },
+          };
+        },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async () => { throw new Error('firestore down'); },
+        set: () => { throw new Error('firestore down'); },
+      });
+    },
+  };
+  const makeRes = () => {
+    const r = { statusCode: null, body: null };
+    r.status = (code) => { r.statusCode = code; return r; };
+    r.send = (msg) => { r.body = msg; return r; };
+    return r;
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    firestoreMod.getFirestore = () => failingDb;
+    securityMod.enforceFixedWindowRateLimit = async () => undefined;
+    const res = makeRes();
+    await paymongoWebhook({
+      method: 'POST',
+      headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+      rawBody: Buffer.from(body),
+      body: JSON.parse(body),
+      ip: '203.0.113.100',
+    }, res);
+    assert.equal(res.statusCode, 500, 'a failed stale-exception persist must request redelivery, not 401');
+    assert.equal(res.body, 'Retry');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('paymongoWebhook records a payment exception and returns 200 when a paid session cannot attach', async () => {
   const { paymongoWebhook } = require('../lib/payments/webhook');
   const { paymongoWebhookSecret, paymongoSecret } = require('../lib/secrets');

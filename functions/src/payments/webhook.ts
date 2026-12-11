@@ -174,6 +174,12 @@ export const paymongoWebhook = onRequest(
           logger.error(
             `PayMongo webhook HMAC valid but timestamp stale (event ${staleEvent?.type || 'unknown'}${staleSessionId ? `, session ${staleSessionId}` : ''}); rejecting with 401${isPaidEvent ? ' and recording for reconciliation' : ''}`,
           );
+          // Mirror the valid-verdict branches: a failed durable write must
+          // not fall through to 401 — PayMongo may never redeliver a 401,
+          // leaving verified money only in logs. 500 asks for redelivery
+          // (a fresh signature takes the valid path); the exception writer
+          // is idempotent by session-derived doc id, so the retry is safe.
+          let stalePersistFailed = false;
           if (isPaidEvent && staleSessionId) {
             try {
               await recordPaymentException(getFirestore(), {
@@ -182,8 +188,13 @@ export const paymongoWebhook = onRequest(
                 source: 'webhook',
               });
             } catch (err) {
+              stalePersistFailed = true;
               logger.error(`Failed to persist stale-signature payment exception for session ${staleSessionId}`, err);
             }
+          }
+          if (stalePersistFailed) {
+            res.status(500).send('Retry');
+            return;
           }
         } else {
           // R5: a missing rawBody with a present signature header means the

@@ -79,7 +79,7 @@ body { overflow: hidden; }
 .gc-verify-error { display: flex; align-items: flex-start; gap: 8px; width: 100%; margin: 0 0 14px; padding: 12px; border: 1px solid rgb(179 38 30 / .35); border-radius: var(--radius-sm); background: rgb(179 38 30 / .08); color: var(--error); font-size: 12px; font-weight: 600; line-height: 1.4; text-align: left; }
 .gc-verify-error .icon { flex: none; font-size: 18px; }
 /* OutlinedButton: stadium, 1px outline, 40px less the 8px compact density. */
-.gc-outlined { width: 100%; min-height: 32px; margin-top: 12px; padding: 0 24px; border: 1px solid var(--pink-ink); border-radius: 999px; color: var(--plate); font-size: 14px; font-weight: 500; letter-spacing: .1px; line-height: 20px; }
+.gc-outlined { width: 100%; min-height: 44px; margin-top: 12px; padding: 0 24px; border: 1px solid var(--pink-ink); border-radius: 999px; color: var(--plate); font-size: 14px; font-weight: 500; letter-spacing: .1px; line-height: 20px; }
 .gc-outlined:hover { background: rgb(217 21 102 / .08); }
 .gc-outlined:disabled { border-color: rgb(42 15 30 / .12); color: rgb(42 15 30 / .38); cursor: default; }
 
@@ -99,7 +99,7 @@ import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { verifyPaymentErrorMessage } from '../../kiosk/order';
-import { parseCheckoutSessionResponse } from '../../kiosk/payment-host';
+import { isStaleCheckoutOrderError, parseCheckoutSessionResponse } from '../../kiosk/payment-host';
 
 const pending = load<PendingPayment>(PENDING);
 
@@ -278,17 +278,18 @@ async function start(p: PendingPayment) {
     // session. Send the shopper back to checkout to review the refreshed
     // total instead of retrying the same stale snapshot forever.
     const message = e instanceof Error ? e.message : '';
-    // Server-authored stale-order refusals only: the failed-precondition
-    // price/expiry messages plus the invalid-argument pricing messages
-    // (Unknown item / Price mismatch) that a stale persisted order hits
-    // instead. Already-paid surfaces differently (alreadyPaid /
-    // paidAmountMismatch succeed), so this never clears a paid order.
-    // The GCash kill switch's refusal belongs here too: orders placed while
-    // the switch was on (or hand-edited drafts) dedupe before the check and
-    // hand off to this page, where RETRY would re-fail forever. Bouncing to
-    // checkout clears the pending state and normalizeDraft coerces the
-    // method to Cash — the shopper's only real escape, one screen early.
-    const isStaleOrder = /Menu prices changed|Persisted order total mismatch|payment session has expired|Unknown item|Price mismatch|GCash payment is not available yet|Please pay with cash/.test(message);
+    // Server-authored stale-order refusals (see isStaleCheckoutOrderError):
+    // the failed-precondition price/expiry/state messages plus the
+    // invalid-argument pricing messages (Unknown item / Price mismatch /
+    // Invalid variant) that a stale persisted order hits instead.
+    // Already-paid surfaces differently (alreadyPaid / paidAmountMismatch
+    // succeed), so this never clears a paid order. The GCash kill switch's
+    // refusal belongs here too: orders placed while the switch was on (or
+    // hand-edited drafts) dedupe before the check and hand off to this page,
+    // where RETRY would re-fail forever. Bouncing to checkout clears the
+    // pending state and normalizeDraft coerces the method to Cash — the
+    // shopper's only real escape, one screen early.
+    const isStaleOrder = isStaleCheckoutOrderError(message);
     if (isStaleOrder) {
       // The placed order is stale (prices moved or it expired). Keeping its
       // idempotency key would dedupe the resubmit back to the same stored

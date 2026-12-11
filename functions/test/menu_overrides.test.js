@@ -572,6 +572,11 @@ test('loadMenuConfig does not cache a fetch invalidated mid-flight by a staff mu
 
 test('menu mutations never write the staff UID into the public config docs (F6)', async () => {
   const firestoreMod = require('firebase-admin/firestore');
+  const authMod = require('firebase-admin/auth');
+  // Menu mutations fail closed on an inconclusive revocation check (F6);
+  // the `.run()` seam must carry a bearer + stubbed live verify like prod.
+  const origGetAuth = authMod.getAuth;
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
   const origGetFirestore = firestoreMod.getFirestore;
   const store = new Map();
   store.set('config/menuOverrides', { items: {}, customItems: {}, updatedAt: '2026-01-01T00:00:00.000Z', updatedBy: 'staff_legacy' });
@@ -603,7 +608,10 @@ test('menu mutations never write the staff UID into the public config docs (F6)'
     },
   };
   firestoreMod.getFirestore = () => fakeDb;
-  const asStaff = { auth: { uid: 'staff_admin', token: { role: 'admin' } } };
+  const asStaff = {
+    auth: { uid: 'staff_admin', token: { role: 'admin' } },
+    rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+  };
   try {
     await updateMenuOverride.run({ ...asStaff, data: { itemId: 'e6', outOfStock: true } });
     assert.equal('updatedBy' in (store.get('config/menuOverrides') || {}), false, 'full doc must not carry updatedBy');
@@ -619,5 +627,6 @@ test('menu mutations never write the staff UID into the public config docs (F6)'
     assert.equal('updatedBy' in (store.get('config/menuPublic') || {}), false);
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = origGetAuth;
   }
 });

@@ -47,6 +47,40 @@ function dropEntry(key: string): void {
   }
 }
 
+/**
+ * Sweeps entries past every screen's paint window. Expiry was only checked
+ * when a key was re-read, so date-scoped keys (`dashboard:2026-12-01`,
+ * `analytics:2026-11`) accumulated in memory and sessionStorage forever on
+ * a long-lived tablet. Runs on write (the key count is a handful of
+ * screens x days). `kds-board` is swept against its own 6h peek window
+ * instead of the 5min default, so the offline paint it exists for is kept
+ * without exempting it from bounding entirely.
+ */
+const KDS_BOARD_TTL_MS = 6 * 60 * 60 * 1000;
+function pruneWindowMs(key: string): number {
+  return key === 'kds-board' ? KDS_BOARD_TTL_MS : STAFF_CACHE_TTL_MS;
+}
+function pruneExpired(): void {
+  const now = Date.now();
+  for (const [key, entry] of [...memory]) {
+    const ageMs = now - entry.__lunaCacheAt;
+    if (ageMs < 0 || ageMs > pruneWindowMs(key)) dropEntry(key);
+  }
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = sessionStorage.key(i);
+      if (!key?.startsWith(MIRROR_PREFIX)) continue;
+      const bare = key.slice(MIRROR_PREFIX.length);
+      if (memory.has(bare)) continue;
+      const entry = readMirror(bare);
+      const ageMs = entry ? now - entry.__lunaCacheAt : NaN;
+      if (!entry || ageMs < 0 || ageMs > pruneWindowMs(bare)) dropEntry(bare);
+    }
+  } catch {
+    // No storage at all (private mode): the memory sweep above still ran.
+  }
+}
+
 /** The last payload drawn for `key` within `maxAgeMs`, or null when absent or stale. */
 export function peekCache<T>(key: string, maxAgeMs: number = STAFF_CACHE_TTL_MS): T | null {
   const entry = memory.get(key) ?? readMirror(key);
@@ -64,6 +98,7 @@ export function peekCache<T>(key: string, maxAgeMs: number = STAFF_CACHE_TTL_MS)
 
 /** Records the payload a screen just drew, so the next visit can paint it. */
 export function writeCache<T>(key: string, value: T): void {
+  pruneExpired();
   const entry: CacheEntry<T> = { __lunaCacheAt: Date.now(), data: value };
   memory.set(key, entry);
   try {

@@ -158,9 +158,14 @@ export function resetMissingBearerTokenWarning(): void {
  * of `verifySessionNotRevoked`; the missing-bearer branch keeps its own
  * throttled warn alongside. Per-instance by design (observability only).
  */
-function recordInconclusiveCheck(): void {
+function recordInconclusiveCheck(kind: 'missing-bearer' | 'auth-blip'): void {
   const now = Date.now();
   revokedCheckInconclusiveAt.push(now);
+  // Structured per-check line: the per-instance threshold below can stay
+  // silent fleet-wide under instance fan-out (10 instances splitting the
+  // rate), so every inconclusive also emits a log-based metric line a
+  // fleet-wide alert can count. Message prefix is the aggregation key.
+  logger.warn(`REVOCATION_CHECK_INCONCLUSIVE kind=${kind}`);
   while (revokedCheckInconclusiveAt.length && revokedCheckInconclusiveAt[0] < now - REVOKED_CHECK_INCONCLUSIVE_WINDOW_MS) {
     revokedCheckInconclusiveAt.shift();
   }
@@ -172,9 +177,20 @@ function recordInconclusiveCheck(): void {
   }
 }
 
-export async function requireStaffAsync(request: CallableRequest): Promise<string> {
+export interface RequireStaffOptions {
+  /**
+   * Mutations fail closed on an inconclusive revocation check (Auth blip or
+   * missing bearer) instead of proceeding on verified claims: a revoked
+   * staffer keeps read access during an outage but cannot change prices,
+   * fees, or PINs until Auth recovers. Reads keep the default fail-open
+   * posture so an Auth outage never locks the shop out of its own board.
+   */
+  failClosedOnInconclusive?: boolean;
+}
+
+export async function requireStaffAsync(request: CallableRequest, opts?: RequireStaffOptions): Promise<string> {
   const uid = requireStaff(request);
-  await verifySessionNotRevoked(request);
+  await verifySessionNotRevoked(request, opts);
   return uid;
 }
 
@@ -193,7 +209,8 @@ export async function requireStaffAsync(request: CallableRequest): Promise<strin
  * (`auth/id-token-expired`, malformed) also reject (BUG-3): coasting on
  * verified claims is only safe while the token might still be live.
  */
-export async function verifySessionNotRevoked(request: CallableRequest): Promise<void> {
+export async function verifySessionNotRevoked(request: CallableRequest, opts?: RequireStaffOptions): Promise<void> {
+  const failClosed = opts?.failClosedOnInconclusive === true;
   const rawToken = extractBearerToken(request.rawRequest);
   if (!rawToken) {
     // Test seams (`.run()` with simulated claims) land here. Production
@@ -209,7 +226,14 @@ export async function verifySessionNotRevoked(request: CallableRequest): Promise
         'Expected only from unit-test .run() seams — if this fires in production, the callable framework is not forwarding the Authorization header.',
       );
     }
-    recordInconclusiveCheck();
+    recordInconclusiveCheck('missing-bearer');
+    // Fail-closed mutations reject WITHOUT a bearer too (F6): production
+    // always carries one, so a header-less mutation request is either a
+    // test seam (which must stub a live token) or a stripped-header proxy
+    // — both must not reach a write. Reads keep the warn-and-proceed seam.
+    if (failClosed) {
+      throw new HttpsError('unavailable', 'Session check unavailable. Try again shortly.');
+    }
     return;
   }
   try {
@@ -227,7 +251,10 @@ export async function verifySessionNotRevoked(request: CallableRequest): Promise
     // R1: fail-open on Auth blips is deliberate (never lock the shop out), but
     // count sustained inconclusives so an Auth outage is visible as a rate,
     // not silent privilege retention (missing-bearer counts the same way).
-    recordInconclusiveCheck();
+    recordInconclusiveCheck('auth-blip');
+    if (failClosed) {
+      throw new HttpsError('unavailable', 'Session check unavailable. Try again shortly.');
+    }
     logger.warn('Staff token revocation check inconclusive; proceeding on verified claims', err);
   }
 }

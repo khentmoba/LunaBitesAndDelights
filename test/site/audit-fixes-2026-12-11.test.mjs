@@ -5,6 +5,7 @@ import { createStaffCaller } from '../../app/src/staff/call.ts';
 import {
   createKdsFeed,
   KDS_POLL_MS,
+  KDS_REVOCATION_HEARTBEAT_MS,
 } from '../../app/src/staff/kds-feed.ts';
 import { kdsOrderSignature } from '../../app/src/staff/kds-data.ts';
 
@@ -169,6 +170,172 @@ test('KDS unchanged live snapshot in truncated mode keeps polling engaged (audit
   feed.dispose();
 });
 
+test('KDS revocation heartbeat fires in complete-live mode and halts on auth rejection (F2 interim)', async () => {
+  // Complete-live mode engages no poll, so without the heartbeat a revoked
+  // staffer's stale claim keeps the kds_orders listener authorized until
+  // token expiry. The heartbeat's limit:1 summaryOnly call runs the server
+  // revocation check; an `auth` rejection must halt the feed (tearing the
+  // listener down) instead of streaming orders.
+  const clock = createFakeClock();
+  let onEvent = null;
+  let unsubCalls = 0;
+  const calls = [];
+  let heartbeatPhase = 'ok';
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async (name, params) => {
+        calls.push({ name, params });
+        if (heartbeatPhase === 'revoked') {
+          const err = new Error('Session revoked. Sign in again.');
+          err.code = 'permission-denied';
+          throw err;
+        }
+        return { success: true, orders: [], truncated: false, scanned: 0 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => { unsubCalls++; };
+    },
+  });
+
+  await feed.open();
+  // Complete-live snapshot (201st-doc sentinel absent): heartbeat arms.
+  onEvent({ orders: [newTicket], fromCache: false, docCount: 1, hasDocChanges: true });
+  assert.equal(feed.getSnapshot().mode, 'live');
+
+  // Count only heartbeat-shaped calls (limit:1 + summaryOnly) vs full polls.
+  const heartbeatCalls = () => calls.filter((c) => c.params?.limit === 1 && c.params?.summaryOnly === true).length;
+  const pollCalls = () => calls.filter((c) => c.params?.limit !== 1).length;
+
+  // One heartbeat interval: exactly one heartbeat call, no board poll.
+  clock.advance(KDS_REVOCATION_HEARTBEAT_MS);
+  await tick();
+  assert.equal(heartbeatCalls(), 1, 'complete-live mode heartbeats once per interval');
+  assert.equal(pollCalls(), 0, 'heartbeat must not trigger a full board poll');
+  assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['new'], 'heartbeat never overwrites the live board');
+
+  // Revoked: the next heartbeat rejects auth and halts the feed.
+  heartbeatPhase = 'revoked';
+  clock.advance(KDS_REVOCATION_HEARTBEAT_MS);
+  await tick();
+  assert.equal(feed.getSnapshot().mode, 'halted');
+  assert.equal(feed.getSnapshot().authHalted, true);
+  assert.ok(unsubCalls >= 1, 'halt tears down the live listener');
+
+  // No further heartbeats after halt.
+  const afterHalt = heartbeatCalls();
+  clock.advance(KDS_REVOCATION_HEARTBEAT_MS * 2);
+  await tick();
+  assert.equal(heartbeatCalls(), afterHalt);
+  feed.dispose();
+});
+
+test('KDS heartbeat deadline survives intervening live snapshots (D1 starvation)', async () => {
+  // Every complete-live snapshot runs clearPollAndReconnect-then-arm; if
+  // the clear also cancelled the heartbeat timer, snapshots arriving <60s
+  // apart (routine in a rush, plus metadata-only snapshots) would defer
+  // the heartbeat forever. The deadline must be preserved across them.
+  const clock = createFakeClock();
+  let onEvent = null;
+  const calls = [];
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async (name, params) => {
+        calls.push(params);
+        return { success: true, orders: [], truncated: false, scanned: 0 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+  await feed.open();
+  onEvent({ orders: [newTicket], fromCache: false, docCount: 1, hasDocChanges: true });
+  // t+30s: another complete-live snapshot (changed doc). Pre-fix this
+  // cancelled and restarted the heartbeat timer, pushing it to t+90s.
+  clock.advance(30_000);
+  onEvent({ orders: [newTicket], fromCache: false, docCount: 1, hasDocChanges: true });
+  await tick();
+  assert.equal(calls.length, 0, 'no heartbeat before the original 60s deadline');
+  // t+60s from the FIRST arm: the heartbeat fires despite the snapshot.
+  clock.advance(30_000);
+  await tick();
+  assert.equal(calls.length, 1, 'heartbeat fires at the original deadline, not deferred by the snapshot');
+  feed.dispose();
+});
+
+test('KDS heartbeat stays paused while hidden and re-arms on return (F2 interim)', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  const calls = [];
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async (name, params) => {
+        calls.push(params);
+        return { success: true, orders: [], truncated: false, scanned: 0 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+  await feed.open();
+  onEvent({ orders: [newTicket], fromCache: false, docCount: 1, hasDocChanges: true });
+  feed.setHidden(true);
+  clock.advance(KDS_REVOCATION_HEARTBEAT_MS);
+  await tick();
+  assert.equal(calls.length, 0, 'no heartbeat (and no poll) fires while hidden');
+  feed.setHidden(false);
+  clock.advance(KDS_REVOCATION_HEARTBEAT_MS);
+  await tick();
+  assert.equal(calls.length, 1, 'heartbeat resumes after the tab returns');
+  feed.dispose();
+});
+
+test('staff cache prunes expired date-scoped entries on write (F9)', async () => {
+  const { peekCache, writeCache, STAFF_CACHE_TTL_MS } = await import('../../app/src/staff/cache.ts');
+  const realNow = Date.now;
+  const t0 = realNow();
+  try {
+    writeCache('dashboard:2026-12-01', { day: 1 });
+    writeCache('analytics:2026-11', { month: 11 });
+    writeCache('kds-board', [{ id: 'keep' }]);
+    // An hour later (past the 5min default, inside kds-board's 6h window),
+    // writing a fresh date key sweeps yesterday's date-scoped entries from
+    // both stores instead of accumulating them forever, while kds-board's
+    // longer offline-paint window is honored rather than cut to 5min.
+    Date.now = () => t0 + 60 * 60 * 1000;
+    writeCache('dashboard:2026-12-02', { day: 2 });
+    Date.now = () => t0 + 60 * 60 * 1000 + 1000;
+    assert.equal(peekCache('dashboard:2026-12-01'), null, 'stale dashboard entry pruned');
+    assert.equal(peekCache('analytics:2026-11'), null, 'stale analytics entry pruned');
+    assert.deepEqual(peekCache('dashboard:2026-12-02'), { day: 2 }, 'fresh entry survives');
+    assert.deepEqual(peekCache('kds-board', 6 * 60 * 60 * 1000), [{ id: 'keep' }], 'kds-board survives inside its 6h window');
+    // Past kds-board's own 6h window it is swept too (bounded, not exempt).
+    Date.now = () => t0 + 7 * 60 * 60 * 1000;
+    writeCache('dashboard:2026-12-03', { day: 3 });
+    assert.equal(peekCache('kds-board', 6 * 60 * 60 * 1000), null, 'kds-board pruned past its 6h window');
+    void STAFF_CACHE_TTL_MS;
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test('BUG-5: KDS card signatures cannot collide across field boundaries', () => {
   // Raw `|` joins made these two different cards share a signature, and the
   // feed skips the board rebuild on signature equality — a real change
@@ -182,6 +349,42 @@ test('BUG-5: KDS card signatures cannot collide across field boundaries', () => 
   const c = { id: 'y', customerAddress: 'Line 1\nLine 2', items: [{ name: 'Wrap: Solo', quantity: 2, price: 55 }] };
   const d = { id: 'y', customerAddress: 'Line 1', items: [{ name: 'Wrap', variant: 'Solo\nLine 2', quantity: 2, price: 55 }] };
   assert.notEqual(kdsOrderSignature(c), kdsOrderSignature(d));
+});
+
+test('POS fee-sheet save guards the idempotency key on unchanged fees (F1)', () => {
+  // Structural guard (the checkout page is an Astro island, driven end-to-end
+  // by tool/parity/fees_e2e.mjs). sameFeeList must gate clearPending in the
+  // checkout fee handler exactly like the KDS twin (staff/kds.ts editFees):
+  // saving the sheet unchanged after a lost-response submit must keep the
+  // key so the retry dedupes instead of placing a second live order.
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/checkout.astro', import.meta.url), 'utf8');
+  assert.match(src, /sameFeeList\(cleaned, current\)/, 'checkout fee save compares normalized fees before clearing pending');
+  assert.match(src, /const cleaned = normalizeFeeList\(next\);/, 'fee sheet output is normalized before comparison');
+  const kds = readFileSync(new URL('../../app/src/staff/kds.ts', import.meta.url), 'utf8');
+  assert.match(kds, /if \(sameFeeList\(next, current\)\) return;/, 'KDS twin keeps the same guard');
+});
+
+test('checkout restore preserves typed fields when storage is blocked (F11)', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/checkout.astro', import.meta.url), 'utf8');
+  assert.match(src, /if \(!saved\) \{[\s\S]*?draft\.name = nameInput\.value;/, 'restore keeps live input values when there is no saved draft');
+  assert.match(src, /draft\.phone = phoneInput\.value;/);
+  assert.match(src, /draft\.address = addressInput\.value;/);
+});
+
+test('parity shoot seeds durable hand-offs with the {at, value} envelope (F4)', () => {
+  const src = readFileSync(new URL('../../tool/parity/shoot.mjs', import.meta.url), 'utf8');
+  assert.match(src, /DURABLE = new Set\(\['luna\.receipt', 'luna\.pending'\]\)/, 'durable hand-offs seeded in localStorage, not sessionStorage');
+  assert.match(src, /localStorage\.setItem\(.*JSON\.stringify\(\{ at: Date\.now\(\), value:/, 'seeded with the {at, value} envelope handoff\.ts accepts');
+  assert.match(src, /ready: '\[data-headline\]'/, 'receipt capture waits for the fixture headline, not the redirect target');
+  assert.match(src, /ready: '\[data-summary\]'/, 'GCash capture waits for the fixture summary, not the redirect target');
+});
+
+test('kiosk touch targets meet the 44px floor (F10)', () => {
+  const gcash = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
+  assert.match(gcash, /\.gc-outlined \{[^}]*min-height: 44px;/, 'GCash cancel meets the 44px floor');
+  const receipt = readFileSync(new URL('../../app/src/pages/kiosk/receipt.astro', import.meta.url), 'utf8');
+  assert.match(receipt, /\.rc-stub__close \{[^}]*width: 44px; height: 44px;/, 'receipt feedback close meets the 44px floor');
+  assert.match(receipt, /\.rc-stub__btn \{[^}]*min-height: 44px;/, 'receipt note button meets the 44px floor (D5)');
 });
 
 test('staff showDialog guards showModal against an already-open modal (audit F1 low-confidence)', () => {

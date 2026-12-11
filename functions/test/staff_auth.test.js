@@ -516,6 +516,11 @@ describe('staff auth: scrypt PIN and password verification', () => {
 
   test('updateStaffPin enforces an atomic fixed-window rate limit per staff UID', async () => {
     const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    // updateStaffPin fails closed on an inconclusive revocation check (F6);
+    // the `.run()` seam must carry a bearer + stubbed live verify like prod.
+    const origGetAuth = authMod.getAuth;
+    authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
     const { updateStaffPin } = require('../lib/auth/verify_staff');
     const origGetFirestore = firestoreMod.getFirestore;
     const store = new Map();
@@ -573,28 +578,32 @@ describe('staff auth: scrypt PIN and password verification', () => {
       },
     };
     firestoreMod.getFirestore = () => fakeDb;
+    const asAdmin = (data) => updateStaffPin.run({
+      auth: { uid: 'staff_admin', token: { role: 'admin' } },
+      rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+      data,
+    });
     try {
       for (let i = 0; i < 10; i++) {
-        const res = await updateStaffPin.run({
-          auth: { uid: 'staff_admin', token: { role: 'admin' } },
-          data: { currentPassword: 'correct-password', newPin: String(200000 + i) },
-        });
+        const res = await asAdmin({ currentPassword: 'correct-password', newPin: String(200000 + i) });
         assert.equal(res.success, true);
       }
       await assert.rejects(
-        updateStaffPin.run({
-          auth: { uid: 'staff_admin', token: { role: 'admin' } },
-          data: { currentPassword: 'correct-password', newPin: '999999' },
-        }),
+        asAdmin({ currentPassword: 'correct-password', newPin: '999999' }),
         /Too many PIN update attempts/,
       );
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
     }
   });
 
   test('updateStaffPin rejects 4-digit PINs but accepts 6-8 digits; login still takes legacy 4-digit PINs', async () => {
     const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    // F6 seam: updateStaffPin fails closed without a live revocation check.
+    const origGetAuth = authMod.getAuth;
+    authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
     const { updateStaffPin } = require('../lib/auth/verify_staff');
     const origGetFirestore = firestoreMod.getFirestore;
     const store = new Map();
@@ -652,7 +661,11 @@ describe('staff auth: scrypt PIN and password verification', () => {
       },
     };
     firestoreMod.getFirestore = () => fakeDb;
-    const asAdmin = (data) => updateStaffPin.run({ auth: { uid: 'staff_admin', token: { role: 'admin' } }, data });
+    const asAdmin = (data) => updateStaffPin.run({
+      auth: { uid: 'staff_admin', token: { role: 'admin' } },
+      rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+      data,
+    });
     try {
       // 4- and 5-digit new PINs are refused before any password check.
       for (const newPin of ['1234', '12345', 'abcdef', '123456789']) {
@@ -668,6 +681,7 @@ describe('staff auth: scrypt PIN and password verification', () => {
       }
     } finally {
       firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
     }
   });
 

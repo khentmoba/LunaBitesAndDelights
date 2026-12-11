@@ -589,7 +589,9 @@ export function applyCustomMenuOverrideMutation(
 // rewrites both config docs in one transaction, so a cold instance can
 // commit near the client deadline without the client reading it as failed.
 export const updateMenuOverride = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const updatedBy = await requireStaffAsync(request);
+  // Mutations fail closed on an inconclusive revocation check (F6): a
+  // revoked staffer must not edit prices during an Auth outage.
+  const updatedBy = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   await enforceFixedWindowRateLimit(
     `staff:menu:${updatedBy}`,
     MENU_MUTATION_RATE_MAX,
@@ -652,7 +654,7 @@ export const updateMenuOverride = onCall({ timeoutSeconds: 120 }, async (request
 
 /** Staff/admin callable to create or edit a live custom menu item. */
 export const saveCustomMenuItem = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const updatedBy = await requireStaffAsync(request);
+  const updatedBy = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   await enforceFixedWindowRateLimit(
     `staff:menu:${updatedBy}`,
     MENU_MUTATION_RATE_MAX,
@@ -696,7 +698,7 @@ export const saveCustomMenuItem = onCall({ timeoutSeconds: 120 }, async (request
 
 /** Staff/admin callable to delete a live menu item. */
 export const deleteCustomMenuItem = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const updatedBy = await requireStaffAsync(request);
+  const updatedBy = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   await enforceFixedWindowRateLimit(
     `staff:menu:${updatedBy}`,
     MENU_MUTATION_RATE_MAX,

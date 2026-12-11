@@ -51,6 +51,102 @@ test('R1: sustained inconclusive revocation checks emit one error line, then res
   }
 });
 
+test('F6: menu/fee mutations reject unavailable on an Auth blip while reads proceed', async () => {
+  const securityMod = require('../lib/util/security');
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  // Fail-closed mutations consult the rate limiter only after the revocation
+  // check; stub it so the test stays off Firestore either way.
+  securityMod.enforceFixedWindowRateLimit = async () => undefined;
+  const orig = authMod.getAuth;
+  const origWarn = logger.warn;
+  const origError = logger.error;
+  logger.warn = () => {};
+  logger.error = () => {};
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('blip');
+      err.code = 'auth/internal-error';
+      throw err;
+    },
+  });
+  const blip = { authorization: 'Bearer blip-token' };
+  try {
+    const { updateMenuOverride, saveCustomMenuItem, deleteCustomMenuItem } = require('../lib/menu/overrides');
+    const { updateOrderFees } = require('../lib/orders/fees');
+    const staff = { auth: { uid: 'staff_admin', token: { role: 'admin' } }, data: {}, rawRequest: { headers: blip } };
+    for (const [name, fn, req] of [
+      ['updateMenuOverride', updateMenuOverride, { ...staff, data: { itemId: 'x', outOfStock: true } }],
+      ['saveCustomMenuItem', saveCustomMenuItem, { ...staff, data: { name: 'X', price: 1, sectionId: 'drinks' } }],
+      ['deleteCustomMenuItem', deleteCustomMenuItem, { ...staff, data: { itemId: 'x' } }],
+      ['updateOrderFees', updateOrderFees, { ...staff, data: { orderId: 'ord1', fees: [] } }],
+    ]) {
+      await assert.rejects(
+        () => fn.run(req),
+        (err) => err && err.code === 'unavailable',
+        `${name} must fail closed during an Auth outage`,
+      );
+    }
+    // PIN rotation is a credential mutation: same posture.
+    const { updateStaffPin } = require('../lib/auth/verify_staff');
+    await assert.rejects(
+      () => updateStaffPin.run({ ...staff, data: { currentPassword: 'x', newPin: '654321' } }),
+      (err) => err && err.code === 'unavailable',
+      'updateStaffPin must fail closed during an Auth outage',
+    );
+    // Reads keep the fail-open posture (reaches the handler body, which
+    // errors on the fake store — anything but `unavailable` proves the
+    // revocation check did not block it).
+    const { getActiveOrders } = require('../lib/orders/kds');
+    await assert.rejects(
+      () => getActiveOrders.run({ ...staff, data: {} }),
+      (err) => err && err.code !== 'unavailable',
+      'getActiveOrders (read) must not fail closed on an Auth blip',
+    );
+  } finally {
+    authMod.getAuth = orig;
+    logger.warn = origWarn;
+    logger.error = origError;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    resetMissingBearerTokenWarning();
+  }
+});
+
+test('D3: getActiveOrders heartbeat shape short-circuits after the revocation check (zero reads)', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const { getActiveOrders } = require('../lib/orders/kds');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const orig = authMod.getAuth;
+  // A db that explodes on any collection access: the heartbeat shape must
+  // return before touching it, while the dashboard shape (limit 10) must
+  // still reach the scan (and fail on this db) after passing auth.
+  firestoreMod.getFirestore = () => ({
+    collection() { throw new Error('must not scan'); },
+  });
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
+  const asStaff = (data) => ({
+    auth: { uid: 'staff_admin', token: { role: 'admin' } },
+    rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+    data,
+  });
+  try {
+    const heartbeat = await getActiveOrders.run(asStaff({ limit: 1, summaryOnly: true }));
+    assert.deepEqual(heartbeat, { success: true, orders: [], scanned: 0, truncated: false });
+    await assert.rejects(
+      () => getActiveOrders.run(asStaff({ limit: 10, summaryOnly: true })),
+      (err) => err && err.code === 'internal',
+      'non-heartbeat shapes still scan (and surface the failure)',
+    );
+    await assert.rejects(
+      () => getActiveOrders.run(asStaff({ limit: 1 })),
+      (err) => err && err.code === 'internal',
+      'limit:1 without summaryOnly is not the heartbeat shape',
+    );
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = orig;
+  }
+});
+
 test("requireStaffAsync rejects a revoked token even with a valid staff claim", async () => {
   const orig = authMod.getAuth;
   authMod.getAuth = () => ({
@@ -197,6 +293,57 @@ test('verifySessionNotRevoked passes a live token and tolerates an inconclusive 
     await verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer t' }));
   } finally {
     authMod.getAuth = orig;
+  }
+});
+
+test('F6: mutations fail closed on inconclusive revocation checks; reads stay fail-open', async () => {
+  const orig = authMod.getAuth;
+  const origWarn = logger.warn;
+  const origError = logger.error;
+  const metricLines = [];
+  logger.warn = (...args) => { metricLines.push(args.join(' ')); };
+  logger.error = () => {};
+  try {
+    // Auth blip: default (read) posture proceeds; fail-closed rejects.
+    authMod.getAuth = () => ({
+      verifyIdToken: async () => {
+        const err = new Error('blip');
+        err.code = 'auth/internal-error';
+        throw err;
+      },
+    });
+    assert.equal(await requireStaffAsync(fakeRequest({ authorization: 'Bearer t' })), 'staff_anna', 'reads proceed on verified claims');
+    await assert.rejects(
+      () => requireStaffAsync(fakeRequest({ authorization: 'Bearer t' }), { failClosedOnInconclusive: true }),
+      (err) => err && err.code === 'unavailable',
+    );
+    // Missing bearer: same split (mutations reject, reads proceed).
+    assert.equal(await requireStaffAsync(fakeRequest()), 'staff_anna');
+    await assert.rejects(
+      () => requireStaffAsync(fakeRequest(), { failClosedOnInconclusive: true }),
+      (err) => err && err.code === 'unavailable',
+    );
+    // A live token passes fail-closed too.
+    authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_anna' }) });
+    assert.equal(
+      await requireStaffAsync(fakeRequest({ authorization: 'Bearer live' }), { failClosedOnInconclusive: true }),
+      'staff_anna',
+    );
+    // Every inconclusive emitted the structured metric line for fleet-wide
+    // log-based alerting (the per-instance threshold alone can stay silent).
+    assert.ok(
+      metricLines.some((l) => l.includes('REVOCATION_CHECK_INCONCLUSIVE kind=auth-blip')),
+      'auth-blip inconclusives emit the structured metric',
+    );
+    assert.ok(
+      metricLines.some((l) => l.includes('REVOCATION_CHECK_INCONCLUSIVE kind=missing-bearer')),
+      'missing-bearer inconclusives emit the structured metric',
+    );
+  } finally {
+    authMod.getAuth = orig;
+    logger.warn = origWarn;
+    logger.error = origError;
+    resetMissingBearerTokenWarning();
   }
 });
 
