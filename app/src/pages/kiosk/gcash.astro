@@ -235,7 +235,10 @@ async function start(p: PendingPayment) {
       // minted at placement, preferred over the printed display number.
       ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
       amount: p.amount,
-      items: p.items,
+      // No client `items`: the server re-prices authoritatively from the
+      // persisted order (create_checkout.ts) and deliberately ignores any
+      // client items — sending them only bloats the call and invites a
+      // future maintainer to trust them.
       customerName: p.customerName,
       customerPhone: p.customerPhone,
     }, 60);

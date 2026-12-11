@@ -5,7 +5,9 @@ const {
   requireStaffAsync,
   isTokenRevokedError,
   extractBearerToken,
+  resetMissingBearerTokenWarning,
 } = require('../lib/util/security');
+const { logger } = require('firebase-functions');
 
 function fakeRequest({ auth, role = 'staff', authorization } = {}) {
   return {
@@ -89,6 +91,21 @@ test('requireStaffAsync proceeds on verified claims when Auth is inconclusive', 
 
 test('requireStaffAsync falls back to claims when no bearer token is present (test seam)', async () => {
   assert.equal(await requireStaffAsync(fakeRequest()), 'staff_anna');
+  // Audit L1: the no-token fallback must not be silent in production code —
+  // it warns (throttled) so a framework/proxy change that drops the
+  // Authorization header surfaces instead of quietly skipping revocation.
+  resetMissingBearerTokenWarning();
+  const origWarn = logger.warn;
+  const warnings = [];
+  logger.warn = (...args) => { warnings.push(args.join(' ')); };
+  try {
+    await requireStaffAsync(fakeRequest());
+    await requireStaffAsync(fakeRequest());
+  } finally {
+    logger.warn = origWarn;
+  }
+  assert.equal(warnings.filter((w) => w.includes('no bearer token')).length, 1, 'warns once per throttle window');
+  resetMissingBearerTokenWarning();
   await assert.rejects(
     () => requireStaffAsync(fakeRequest({ auth: { token: { role: 'staff' } }, authorization: 'Bearer t' })),
     (err) => err && err.code === 'unauthenticated',

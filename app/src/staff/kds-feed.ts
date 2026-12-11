@@ -393,10 +393,11 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
         { includeCompleted: showCompleted },
         {
           logoutOnAuth: false,
-          // 60s: the server scan behind this poll can read up to 2,000 docs
+          // 150s: the server scan behind this poll can read up to 2,000 docs
           // on a cold instance; the 15s default callable timeout would
-          // abandon it. Mirrors the reports screens' headroom.
-          timeoutSecs: 60,
+          // abandon it. Mirrors the reports screens' headroom and the
+          // 120s server timeout (client outlives server).
+          timeoutSecs: 150,
           prefix: 'Could not load live orders',
           offline: 'Connection error while loading live orders. Tap RETRY to sync.',
         },

@@ -167,11 +167,16 @@ function ttlCollectionsFromSources(sources) {
 
 function fakeOrdersDb(pageSize) {
   let gets = 0;
+  let selectedFields = null;
   // Rows carry the target day so the derived-day filter keeps them (P2-1).
   const rows = Array.from({ length: pageSize }, (_, i) => ({ id: `o${i}`, data: () => ({ dateLabel: '2026-11-23' }) }));
   const query = {
     where: () => query,
     orderBy: () => query,
+    // Audit H1 mitigation: the fallback scan projects only the fields the
+    // contribution path reads. The fake records them so the projection
+    // contract is asserted, not just tolerated.
+    select: (...fields) => { selectedFields = fields; return query; },
     limit: () => query,
     startAfter: () => query,
     get: async () => {
@@ -179,7 +184,7 @@ function fakeOrdersDb(pageSize) {
       return { size: rows.length, docs: rows, empty: rows.length === 0 };
     },
   };
-  return { db: { collection: () => query }, gets: () => gets };
+  return { db: { collection: () => query }, gets: () => gets, selectedFields: () => selectedFields };
 }
 
 test('triggerManualReport accepts an optional dateLabel for missed-day resend (P2-5)', async () => {
@@ -287,10 +292,15 @@ test('scanOrdersForDate stops at the page cap instead of reading a whole busy da
 });
 
 test('scanOrdersForDate returns one short page and stops', async () => {
-  const { db, gets } = fakeOrdersDb(3);
+  const { db, gets, selectedFields } = fakeOrdersDb(3);
   const docs = await scanOrdersForDate(db, '2026-11-23');
   assert.strictEqual(docs.length, 3);
   assert.strictEqual(gets(), 1);
+  // H1: the pre-backfill scan must project (not pull full order docs).
+  assert.deepStrictEqual(selectedFields(), [
+    'dateLabel', 'timestamp', 'status', 'paymentMethod', 'paymentStatus',
+    'type', 'entryType', 'totalAmount', 'items',
+  ]);
 });
 
 test('scanOrdersForDate includes orders whose day must be derived from timestamp', async () => {
@@ -303,6 +313,7 @@ test('scanOrdersForDate includes orders whose day must be derived from timestamp
   const query = {
     where: () => query,
     orderBy: () => query,
+    select: () => query,
     limit: () => query,
     startAfter: () => query,
     get: async () => ({ size: 2, docs: [legacy, otherDay], empty: false }),

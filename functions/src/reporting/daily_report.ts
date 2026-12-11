@@ -1,4 +1,5 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, Timestamp, Firestore } from 'firebase-admin/firestore';
 import { aggregateDailySales, salesReportMessage } from './aggregator';
 import { countOpenPaymentExceptions } from '../payments/payment_exceptions';
@@ -119,7 +120,25 @@ export async function runDailySalesReport(
   // retry reclaim the day and double-send. The claim timestamp is taken
   // after aggregating so claimedAt is fresh, not stale by the aggregation.
   logger.info(`Running daily report for ${dateLabel}`);
-  const report = await aggregate(dateLabel);
+  let report: Awaited<ReturnType<typeof aggregateDailySales>>;
+  try {
+    report = await aggregate(dateLabel);
+  } catch (err: any) {
+    // Pre-backfill, the fallback scan throws failed-precondition once order
+    // history passes the 20-page cap. Retrying re-scans up to 20k docs and
+    // throws again — up to 6× the read cost for zero report (retryCount: 5).
+    // This failure is deterministic until the derived-views backfill lands,
+    // so log loud and return without throwing: no scheduler retry can fix it.
+    if (err instanceof HttpsError && err.code === 'failed-precondition') {
+      logger.error(
+        `Daily report for ${dateLabel} cannot run: order history exceeds the fallback scan limit. ` +
+        'Run backfill-derived-views to enable dailyStats (docs/DEPLOYMENT_STATE.md §8). Not retrying.',
+        err,
+      );
+      return { sent: false, skipped: true };
+    }
+    throw err;
+  }
   // A zero-order day returns null from the aggregator, but an OPEN payment-
   // exception backlog must still surface (R2): verified money needs staff
   // reconciliation even on a quiet day. Best-effort read; failures log and

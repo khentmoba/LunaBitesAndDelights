@@ -851,6 +851,30 @@ test('runDailySalesReport aggregates before claiming, so an aggregate failure wr
   assert.equal(guardWrites, 0);
 });
 
+test('runDailySalesReport treats the fallback scan-cap failure as non-retryable (audit M3)', async () => {
+  const { runDailySalesReport } = require('../lib/reporting/daily_report');
+  const { HttpsError } = require('firebase-functions/v2/https');
+  let guardWrites = 0;
+  const fakeDb = {
+    collection() {
+      return { doc(id) { return { id, async set() { guardWrites += 1; } }; } };
+    },
+    async runTransaction() { throw new Error('must not claim on scan-cap failure'); },
+  };
+  // The pre-backfill fallback scan throws failed-precondition past its page
+  // cap. Retrying (retryCount: 5) re-scans up to 20k docs six times for zero
+  // report, so the runner must return skipped without throwing and without
+  // writing any lease.
+  const res = await runDailySalesReport('2026-11-23', {
+    db: fakeDb,
+    aggregate: async () => {
+      throw new HttpsError('failed-precondition', 'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.');
+    },
+  });
+  assert.deepEqual(res, { sent: false, skipped: true });
+  assert.equal(guardWrites, 0);
+});
+
 test('B-01: createCheckoutSession amount guard rejects a stale client amount before any session exists', () => {
   const requestFor = (amount) => ({ data: { amount, orderId: 'LU-1', orderDocId: 'ord_1' } });
   assert.doesNotThrow(() => assertClientAmountMatchesServer(requestFor(120), 120));

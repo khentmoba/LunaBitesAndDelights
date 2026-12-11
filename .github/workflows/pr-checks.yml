@@ -105,6 +105,15 @@ jobs:
           tar -xz -C "$RUNNER_TEMP/gitleaks-bin" -f "$RUNNER_TEMP/gitleaks.tar.gz" gitleaks
           "$RUNNER_TEMP/gitleaks-bin/gitleaks" detect --source . --config .gitleaks.toml --redact --no-git --log-opts="${BASE_SHA}..${HEAD_SHA}"
 
+      # Service-worker cache bump: unhashed assets under the kiosk/staff
+      # public dirs are served cache-first/SWR, so touching one without
+      # bumping a worker CACHE constant serves stale bytes indefinitely.
+      - name: Service-worker cache bump guard
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node tool/check-sw-cache-bump.mjs
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'

@@ -740,8 +740,10 @@ test('fetchMenuConfig negative-caches a missing slim doc briefly, then refetches
     const url = String(input);
     if (url.includes('menuPublic')) {
       slimCalls += 1;
-      // Unseeded slim doc: 404 on the first probes, then "seeded" with data.
-      if (slimCalls <= 2) return { status: 404, ok: false, json: async () => ({}) };
+      // Unseeded slim doc: 404 on the first probe, then "seeded" with data.
+      // (Audit M5: the bypass call below no longer consumes a probe, so the
+      // seed threshold is the first probe only.)
+      if (slimCalls <= 1) return { status: 404, ok: false, json: async () => ({}) };
       return { status: 200, ok: true, json: async () => docFor(11) };
     }
     return { status: 200, ok: true, json: async () => docFor(22) };
@@ -756,10 +758,14 @@ test('fetchMenuConfig negative-caches a missing slim doc briefly, then refetches
     const second = await fresh.fetchPublicMenuConfig(globalThis.fetch);
     assert.deepEqual(second.items, { e6: { price: 22 } });
     assert.equal(slimCalls, 1, 'the 404 is negative-cached within the window');
-    // A caller that explicitly bypasses the cache still re-probes.
+    // Audit M5: a bypassCache caller (checkout price-mismatch recovery) no
+    // longer re-probes a slim doc known-404 within the window — the full doc
+    // is still fetched fresh below, so freshness is preserved without the
+    // extra 404 + ~900 KB fallback download per recovery attempt.
+    assert.equal(fresh.isMenuPublicMissingCached(slimEndpoint), true);
     const bypassed = await fresh.fetchPublicMenuConfig(globalThis.fetch, { bypassCache: true });
-    assert.deepEqual(bypassed.items, { e6: { price: 22 } });
-    assert.equal(slimCalls, 2, 'bypassCache re-probes the slim endpoint');
+    assert.deepEqual(bypassed.items, { e6: { price: 22 } }, 'bypass still returns the fresh full doc');
+    assert.equal(slimCalls, 1, 'bypassCache honors the slim-doc negative cache within the window');
     // On a fresh module instance (empty caches) the now-seeded slim doc is
     // trusted directly, without touching the full doc.
     const fresh2 = await import(`../../app/src/kiosk/menu-overrides.ts?neg-cache2=${Date.now() + 1}`);

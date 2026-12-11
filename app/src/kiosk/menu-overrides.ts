@@ -218,6 +218,13 @@ export async function fetchMenuConfig(
  * a verified-empty doc. A verified-empty slim doc is trusted without the
  * fallback so a genuinely empty menu does not double-read every load.
  */
+/** True while a slim-doc 404 negative-cache entry is fresh (see
+ *  MENU_CONFIG_MISSING_CACHE_TTL_MS). Exported for tests. */
+export function isMenuPublicMissingCached(endpoint = menuPublicEndpoint()): boolean {
+  const until = menuConfigMissingCache.get(endpoint);
+  return until !== undefined && Date.now() < until;
+}
+
 export async function fetchPublicMenuConfig(
   fetchImpl: typeof fetch = fetch,
   opts: FetchMenuConfigOptions = {},
@@ -227,6 +234,17 @@ export async function fetchPublicMenuConfig(
   // throwOnError fetch that resolves with a __missingDoc sentinel instead of
   // throwing, so the rollout fallback never raises in the page.
   const slimEndpoint = menuPublicEndpoint();
+  // `bypassCache` callers (checkout price-mismatch recovery) still honor the
+  // slim-doc missing negative cache: skipping it re-probed slim→full and
+  // re-downloaded the ~900 KB photo doc on every recovery attempt while the
+  // slim doc was unwritten. The full doc below stays fresh (`opts` bypass
+  // applies there); only the known-404 slim probe is short-circuited, and
+  // only for the real fetch (injected fetchImpls in tests stay uncached).
+  if (opts.bypassCache && fetchImpl === fetch && isMenuPublicMissingCached(slimEndpoint)) {
+    const full = await fetchMenuConfig(fetchImpl, menuOverridesEndpoint(), opts);
+    const { __missingDoc: _drop, ...rest } = full as MenuConfigData & { __missingDoc?: boolean };
+    return rest;
+  }
   const probed = await fetchMenuConfig(fetchImpl, slimEndpoint, { ...opts, throwOnError: true }) as MenuConfigData & { __missingDoc?: boolean };
   if (probed.__missingDoc) {
     const full = await fetchMenuConfig(fetchImpl, menuOverridesEndpoint(), opts);

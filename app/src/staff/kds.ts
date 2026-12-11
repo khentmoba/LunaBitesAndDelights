@@ -216,7 +216,7 @@ ${staffNav('kds', getStaff())}
           status,
           ...(cancellationReason ? { cancellationReason } : {}),
         },
-        { timeoutSecs: 60, logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
+        { timeoutSecs: 150, logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
       );
       if (disposed) return;
       if (!res.ok) {
@@ -272,7 +272,7 @@ ${staffNav('kds', getStaff())}
           orderId,
           fees: fees.map((f) => ({ label: f.label, amount: f.amount })),
         },
-        { timeoutSecs: 60, logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
+        { timeoutSecs: 150, logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
       );
       if (disposed) return;
       if (!res.ok) {
@@ -680,6 +680,11 @@ ${staffNav('kds', getStaff())}
       const onPrintChange = (e: MediaQueryListEvent) => {
         if (!e.matches) cleanup();
       };
+      // Browsers that fire neither `afterprint` nor the print-media change
+      // on cancel would leave the board in print-only presentation until the
+      // fallback. Returning focus to the window after the synchronous
+      // `window.print()` return is a reliable "dialog is gone" signal.
+      const onWindowFocus = () => cleanup();
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
@@ -688,13 +693,19 @@ ${staffNav('kds', getStaff())}
         document.body.classList.remove('is-printing-slip');
         printHost?.remove();
         window.removeEventListener('afterprint', cleanup);
+        window.removeEventListener('focus', onWindowFocus);
         printMq.removeEventListener('change', onPrintChange);
       };
       activePrintCleanup = cleanup;
       window.addEventListener('afterprint', cleanup);
+      window.addEventListener('focus', onWindowFocus);
       printMq.addEventListener('change', onPrintChange);
       d.close();
       window.print();
+      // `window.print()` returns once the dialog closes in engines that
+      // block on it; on already-returned engines the browser is back in
+      // charge and `afterprint`/focus clean up. The 60s timer remains the
+      // last-resort guard for engines with neither signal.
       fallbackTimer = window.setTimeout(cleanup, 60_000);
       staffSnack('Print dialog opened', SUCCESS);
     });

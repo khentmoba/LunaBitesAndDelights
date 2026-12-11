@@ -98,7 +98,13 @@ export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (req
       // filter covers every stored shape; the dailyStats backfill (a
       // distinct, prod-gated deploy) retires this fallback entirely.
       const ordersRef = db.collection('orders');
-      const baseQuery = ordersRef.orderBy(FieldPath.documentId());
+      // Project only the fields contributionOf reads (see daily_stats.ts
+      // FALLBACK_ORDER_FIELDS): the pre-backfill scan must not pull full
+      // order docs (notes, addresses, ...) into memory.
+      const baseQuery = ordersRef.orderBy(FieldPath.documentId()).select(
+        'dateLabel', 'timestamp', 'status', 'paymentMethod', 'paymentStatus',
+        'type', 'entryType', 'totalAmount', 'items',
+      );
       const dayMap = new Map<string, DayStats>();
       let lastDoc: QueryDocumentSnapshot | null = null;
       let totalScanned = 0;
