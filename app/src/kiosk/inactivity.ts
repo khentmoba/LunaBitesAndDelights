@@ -1,10 +1,16 @@
-// Inactivity watcher: after two idle
-// minutes, warn for 15 seconds, then clear the order and go back to the splash.
+// Inactivity watcher: after two idle minutes (default), warn for 15 seconds,
+// then clear the order and go back to the splash. Personal-phone checkout
+// pages pass a longer window (B-1): most customers order on their own phone
+// (PRODUCT.md), where a 2-minute foreground-idle wipe destroys a live order.
 import { cart } from './cart.ts';
 import { DRAFT, PENDING, RECEIPT, save } from './handoff.ts';
 import { kioskSession } from './session.ts';
 
-const TIMEOUT_MS = 2 * 60 * 1000;
+// Default idle window (2 min). Pages pass an explicit longer window where the
+// customer is on their own device (checkout 15 min, GCash 5 min, receipts
+// 30 min); the short default still guards shared-device/menu browsing.
+export const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+const TIMEOUT_MS = DEFAULT_IDLE_TIMEOUT_MS;
 const COUNTDOWN_S = 15;
 let kioskSwRegistered = false;
 

@@ -1081,4 +1081,13 @@ describe('staff auth: ensureStaffSeeded negative cache (reliability)', () => {
     await ensureStaffSeeded(db);
     assert.equal(reads(), 1, 'positive verdict cached after first read');
   });
+
+  test('P-5: concurrent cold callers share one in-flight seed check', async () => {
+    const { db, reads } = fakeSeedDb({ empty: false });
+    // Fire ten "cold" calls without awaiting in between: only the first may
+    // read; the rest must join the in-flight promise (single-flight) and the
+    // settled TTL cache covers anything that arrives after.
+    await Promise.all(Array.from({ length: 10 }, () => ensureStaffSeeded(db)));
+    assert.equal(reads(), 1, 'ten concurrent cold callers paid exactly one read');
+  });
 });

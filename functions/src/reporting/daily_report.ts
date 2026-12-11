@@ -135,6 +135,18 @@ export async function runDailySalesReport(
         'Run backfill-derived-views to enable dailyStats (docs/DEPLOYMENT_STATE.md §8). Not retrying.',
         err,
       );
+      // R-2: staff must see this without reading logs — a silent no-report
+      // day looks like a quiet day. Best-effort single ops warning; a send
+      // failure here must never mask the deterministic skip above.
+      try {
+        await sendToAll(
+          `📊 *Daily Sales Report — ${escapeMd(dateLabel)}*\n\n` +
+          '_Could not run: order history exceeds the fallback scan limit. ' +
+          'Run the derived-views backfill (docs/DEPLOYMENT_STATE.md §8)._',
+        );
+      } catch (sendErr) {
+        logger.warn('Daily-report ops warning failed to send', sendErr);
+      }
       return { sent: false, skipped: true };
     }
     throw err;

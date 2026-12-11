@@ -470,7 +470,9 @@ window.addEventListener('pagehide', () => {
 });
 
 render();
-watchInactivity(undefined, { pauseWhenHidden: true });
+// B-1: the map pin step is part of the personal-phone checkout flow — 15 idle
+// minutes like checkout, not the 2-minute shared-kiosk default.
+watchInactivity(15 * 60 * 1000, { pauseWhenHidden: true });
 void (async () => {
   // Preserve a shopper-entered address when opening the map. They can still
   // explicitly move the pin, search, or locate themselves to resolve it.

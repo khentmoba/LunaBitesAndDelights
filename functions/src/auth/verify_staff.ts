@@ -84,6 +84,11 @@ const staffSeededAtByDb = new WeakMap<object, number>();
 // spams logs. Keyed per-db like the positive cache so tests/multi-project
 // tooling cannot leak the verdict across databases.
 const staffMisconfiguredAtByDb = new WeakMap<object, number>();
+// P-5: single-flight for the seed check (mirrors loadMenuConfig in
+// menu/overrides.ts). Concurrent cold callers on one warm instance share one
+// in-flight check instead of each paying a limit(1) read before any limiter
+// engages; the TTL caches above still collapse repeats after it settles.
+const staffSeedInFlightByDb = new WeakMap<object, Promise<void>>();
 // Short-TTL cache for the index-miss fallback scan: a wrong PIN matches no
 // fingerprint but still pays a full staff_accounts read (up to
 // STAFF_SCAN_MAX_ACCOUNTS docs) before the dummy scrypt, and the global
@@ -248,50 +253,65 @@ export async function ensureStaffSeeded(db: Firestore): Promise<void> {
   }
   const seededAt = staffSeededAtByDb.get(db) ?? 0;
   if (seededAt && Date.now() - seededAt < SEED_CHECK_TTL_MS) return;
-  if (!(await db.collection('staff_accounts').limit(1).get()).empty) {
+  // P-5 single-flight: concurrent cold callers share one in-flight check
+  // (mirrors loadMenuConfig). The throw-on-misconfigured path propagates to
+  // every waiter, which is correct: they all face the same verdict.
+  const pending = staffSeedInFlightByDb.get(db);
+  if (pending) return pending;
+  const check = (async (): Promise<void> => {
+    if (!(await db.collection('staff_accounts').limit(1).get()).empty) {
+      staffSeededAtByDb.set(db, Date.now());
+      staffMisconfiguredAtByDb.delete(db);
+      return;
+    }
+    if ((process.env.LUNA_SEED_STAFF_ACCOUNTS || '').trim() !== '1') {
+      // Negative-cache for the same TTL as the positive verdict: a warm
+      // instance in this degraded state then rejects with zero reads and no
+      // repeated error logs. An operator who provisions accounts (or sets the
+      // seed flag) recovers within SEED_CHECK_TTL_MS, exactly like a cleared
+      // collection.
+      staffMisconfiguredAtByDb.set(db, Date.now());
+      logger.error('staff_accounts is empty and LUNA_SEED_STAFF_ACCOUNTS is not set; refusing to auto-seed random credentials. Provision accounts with functions/scripts/reset-staff-credentials.js.');
+      throw new HttpsError('internal', 'Server misconfigured');
+    }
+    const mk = () => crypto.randomBytes(9).toString('base64url');
+    const mkPin = () => String(crypto.randomInt(100000, 1000000));
+    const seeds = [
+      { username: 'admin', role: 'admin', pin: mkPin() },
+      { username: 'staff1', role: 'staff', pin: mkPin() },
+    ];
+    const batch = db.batch();
+    for (const s of seeds) {
+      const pw = mk();
+      const [passwordHash, pinHash] = await Promise.all([
+        hashPasswordAsync(pw),
+        hashPasswordAsync(s.pin),
+      ]);
+      batch.create(db.collection('staff_accounts').doc(s.username), {
+        username: s.username,
+        role: s.role,
+        passwordHash,
+        pinHash,
+        createdAt: new Date(),
+      });
+      logger.error(`SEEDED staff account ${s.username} (role: ${s.role}) with random unknown credentials; logins stay dead until functions/scripts/reset-staff-credentials.js sets real ones`);
+    }
+    try {
+      await batch.commit();
+    } catch (err: any) {
+      if (err?.code !== 6 && err?.code !== 'already-exists') throw err;
+    }
     staffSeededAtByDb.set(db, Date.now());
     staffMisconfiguredAtByDb.delete(db);
-    return;
-  }
-  if ((process.env.LUNA_SEED_STAFF_ACCOUNTS || '').trim() !== '1') {
-    // Negative-cache for the same TTL as the positive verdict: a warm
-    // instance in this degraded state then rejects with zero reads and no
-    // repeated error logs. An operator who provisions accounts (or sets the
-    // seed flag) recovers within SEED_CHECK_TTL_MS, exactly like a cleared
-    // collection.
-    staffMisconfiguredAtByDb.set(db, Date.now());
-    logger.error('staff_accounts is empty and LUNA_SEED_STAFF_ACCOUNTS is not set; refusing to auto-seed random credentials. Provision accounts with functions/scripts/reset-staff-credentials.js.');
-    throw new HttpsError('internal', 'Server misconfigured');
-  }
-  const mk = () => crypto.randomBytes(9).toString('base64url');
-  const mkPin = () => String(crypto.randomInt(100000, 1000000));
-  const seeds = [
-    { username: 'admin', role: 'admin', pin: mkPin() },
-    { username: 'staff1', role: 'staff', pin: mkPin() },
-  ];
-  const batch = db.batch();
-  for (const s of seeds) {
-    const pw = mk();
-    const [passwordHash, pinHash] = await Promise.all([
-      hashPasswordAsync(pw),
-      hashPasswordAsync(s.pin),
-    ]);
-    batch.create(db.collection('staff_accounts').doc(s.username), {
-      username: s.username,
-      role: s.role,
-      passwordHash,
-      pinHash,
-      createdAt: new Date(),
-    });
-    logger.error(`SEEDED staff account ${s.username} (role: ${s.role}) with random unknown credentials; logins stay dead until functions/scripts/reset-staff-credentials.js sets real ones`);
-  }
+  })();
+  staffSeedInFlightByDb.set(db, check);
   try {
-    await batch.commit();
-  } catch (err: any) {
-    if (err?.code !== 6 && err?.code !== 'already-exists') throw err;
+    await check;
+  } finally {
+    if (staffSeedInFlightByDb.get(db) === check) {
+      staffSeedInFlightByDb.delete(db);
+    }
   }
-  staffSeededAtByDb.set(db, Date.now());
-  staffMisconfiguredAtByDb.delete(db);
 }
 
 /** Mints the Firebase Auth UID for a staff_accounts document ID so updateStaffPin resolves the same doc. */

@@ -309,7 +309,9 @@ $('[data-cancel]').addEventListener('click', resetKiosk);
 
 cart.subscribe(render);
 void fetchPublicMenuConfig(fetch, { throwOnError: true }).then((config) => {
-  if ((!Object.keys(config.items).length && !Object.keys(config.customItems).length) || !cart.items().length) return;
+  // B-3: an empty live config still needs the sync — a deleted custom line in
+  // the cart must drop here, not survive stale until checkout recovery.
+  if (!cart.items().length) return;
   const allMenuItems = menuSections.flatMap((s) => s.items);
   const { updated, removedNames, priceChangedCount, renamedCount } = syncCartWithOverrides(
     cart.items(),

@@ -864,14 +864,33 @@ test('runDailySalesReport treats the fallback scan-cap failure as non-retryable 
   // The pre-backfill fallback scan throws failed-precondition past its page
   // cap. Retrying (retryCount: 5) re-scans up to 20k docs six times for zero
   // report, so the runner must return skipped without throwing and without
-  // writing any lease.
-  const res = await runDailySalesReport('2026-11-23', {
-    db: fakeDb,
-    aggregate: async () => {
-      throw new HttpsError('failed-precondition', 'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.');
+  // writing any lease. R-2: it must also send staff a visible ops warning —
+  // a silent no-report day reads as a quiet day.
+  const { setBot } = require('../lib/telegram_api');
+  const { telegramChatIds } = require('../lib/secrets');
+  const origChatIds = telegramChatIds.value;
+  telegramChatIds.value = () => 'chatA';
+  const sentTexts = [];
+  setBot({
+    sendMessage: async (chatId, text) => {
+      sentTexts.push({ chatId, text });
+      return { message_id: 1, chat: { id: chatId } };
     },
   });
-  assert.deepEqual(res, { sent: false, skipped: true });
+  try {
+    const res = await runDailySalesReport('2026-11-23', {
+      db: fakeDb,
+      aggregate: async () => {
+        throw new HttpsError('failed-precondition', 'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.');
+      },
+    });
+    assert.deepEqual(res, { sent: false, skipped: true });
+    assert.ok(sentTexts.length >= 1, 'ops warning must reach staff Telegram chats');
+    assert.match(sentTexts[0].text, /Could not run: order history exceeds the fallback scan limit/);
+  } finally {
+    setBot(null);
+    telegramChatIds.value = origChatIds;
+  }
   assert.equal(guardWrites, 0);
 });
 

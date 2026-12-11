@@ -551,23 +551,10 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     throw new HttpsError('invalid-argument', 'Valid PH mobile number is required');
   }
 
-  // Per-person budget, charged only now that the phone is validated: distinct
-  // customers behind one carrier-NAT IP no longer lock each other out — each
-  // IP+phone pair gets its own budget, while one phone looping orders from
-  // one connection still throttles. Keyed by IP+phone (not phone alone) so a
-  // stranger who knows a customer's number cannot burn that customer's budget
-  // from a different network.
-  if (!isStaff) {
-    const phoneRateLimitKey = phonePlaceRateKey(clientIp, customerPhone);
-    await enforceFixedWindowRateLimit(
-      phoneRateLimitKey,
-      PLACE_ORDER_PHONE_RATE_MAX,
-      PLACE_ORDER_RATE_WINDOW_MS,
-      'Too many orders submitted from this number. Please wait a few minutes.',
-    );
-    chargedKeys.push(phoneRateLimitKey);
-  }
-
+  // B-2: local validation runs BEFORE the per-phone charge. Address/pin/key
+  // failures are cheap and deterministic — charging for them let a buggy
+  // client burn its own phone budget and lock itself out (the IP flood brake
+  // above stays pre-validation by design: it must throttle garbage fast).
   if (!isStaff && type === 'Delivery' && customerAddress.length === 0) {
     throw new HttpsError('invalid-argument', 'Delivery address is required');
   }
@@ -587,6 +574,28 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   // client-supplied `totalDistance` is ignored (server-authoritative rule).
   const totalDistance = serverTotalDistanceKm(lat, lng);
 
+  // B-2 (idempotency half): a malformed key is a client bug, not an order
+  // attempt — parse it before the phone charge so it cannot burn the budget
+  // (the IP flood brake above already throttled the garbage).
+  const rawIdempotencyKey = parseIdempotencyKey(d.idempotencyKey);
+
+  // Per-person budget, charged only now that the phone is validated: distinct
+  // customers behind one carrier-NAT IP no longer lock each other out — each
+  // IP+phone pair gets its own budget, while one phone looping orders from
+  // one connection still throttles. Keyed by IP+phone (not phone alone) so a
+  // stranger who knows a customer's number cannot burn that customer's budget
+  // from a different network.
+  if (!isStaff) {
+    const phoneRateLimitKey = phonePlaceRateKey(clientIp, customerPhone);
+    await enforceFixedWindowRateLimit(
+      phoneRateLimitKey,
+      PLACE_ORDER_PHONE_RATE_MAX,
+      PLACE_ORDER_RATE_WINDOW_MS,
+      'Too many orders submitted from this number. Please wait a few minutes.',
+    );
+    chargedKeys.push(phoneRateLimitKey);
+  }
+
   // The server always mints the display number: a client-supplied one (the
   // kiosk's 3-char suffix, ~33k values per second) can collide across two POS
   // terminals submitting in the same second, minting two orders with one
@@ -605,8 +614,6 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     : paymentMethod === 'GCash'
       ? 'AWAITING_PAYMENT'
       : 'NOT PAID';
-
-  const rawIdempotencyKey = parseIdempotencyKey(d.idempotencyKey);
 
   // Only staff ring up manual charges; a kiosk shopper's fees are always empty.
   const fees = isStaff ? normalizeFees(d.fees) : [];
