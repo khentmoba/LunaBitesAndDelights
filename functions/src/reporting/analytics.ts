@@ -5,7 +5,7 @@ import { phtDateLabel, emptyChannel, addToChannel, isCountableOrder, itemKey, fi
 import { requireStaffAsync } from '../util/security';
 import { dayFromDoc, emptyDay, isDailyStatsBackfilled, salesAnalyticsFromDay, scanOrdersForDate } from './daily_stats';
 
-// 120s: outlives the 60s client deadline so a slow-but-finite scan completes.
+// 120s: the client deadline is 150s, so a slow-but-finite scan completes client-side too.
 export const getSalesAnalytics = onCall({ timeoutSeconds: 120 }, async (request) => {
   await requireStaffAsync(request);
   const db = getFirestore();

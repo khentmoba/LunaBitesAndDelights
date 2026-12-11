@@ -206,9 +206,9 @@ ${staffNav('kds', getStaff())}
     updating.add(orderId);
     renderBoard();
     try {
-      // 60s like the sibling KDS fetch/poll: the callable itself defaults to
-      // 60s server-side and cold instances routinely exceed callFn's 15s
-      // default, which would report failure for a status write that landed.
+      // 150s, outliving the 120s server timeout like the sibling KDS
+      // fetch/poll: a cold instance can exceed callFn's 15s default, which
+      // would report failure for a status write that landed.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean }>(
         'updateOrderStatus',
         {
@@ -317,11 +317,12 @@ ${staffNav('kds', getStaff())}
       const res = await staffCall<{ success?: boolean; alreadySent?: boolean; inFlight?: boolean }>(
         'sendOrderNotification',
         { orderDocId: orderId, orderNumber: String(o.orderNumber ?? orderId) },
-        // Match the server callable's 120s timeout: a split Telegram delivery
-        // can legitimately take ~86s worst-case, far beyond the 15s default,
-        // and a client-side deadline would report failure for a send that
-        // still lands (the card stays disabled via `updating` meanwhile).
-        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.', timeoutSecs: 120 },
+        // Outlive the server callable's 120s timeout: a split Telegram
+        // delivery can legitimately take ~86s worst-case, far beyond the
+        // 15s default, and a client-side deadline would report failure
+        // for a send that still lands (the card stays disabled via
+        // `updating` meanwhile).
+        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.', timeoutSecs: 150 },
       );
       if (disposed) return;
       if (!res.ok) {

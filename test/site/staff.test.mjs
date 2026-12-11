@@ -4625,8 +4625,8 @@ test('the KDS ALERT action retries the Telegram alert through the staff-only cal
     assert.deepEqual(retry.params, { orderDocId: 'ord_feed1', orderNumber: 'LU-FEED1' });
     assert.equal(
       retry.timeoutSecs,
-      120,
-      'ALERT retry allows the server-side 120s Telegram budget instead of the 15s client default',
+      150,
+      'ALERT retry outlives the server-side 120s Telegram budget instead of racing it at exactly 120s',
     );
   } finally {
     cleanup();

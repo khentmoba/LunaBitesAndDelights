@@ -827,8 +827,8 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         }>(
           'updateMenuOverride',
           { itemId, ...payload },
-          // 60s: the server rewrites the full menu docs (photos included) inside
-          // a transaction; the 15s default can abort after the commit lands.
+          // 150s: outlives the 120s server timeout; the server rewrites the
+          // full menu docs (photos included) inside a transaction.
           { timeoutSecs: 150, prefix: 'Could not save menu change', offline: 'Could not save menu change. Please try again.' },
         );
         if (disposed) return;

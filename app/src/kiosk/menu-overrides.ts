@@ -77,7 +77,9 @@ const MENU_CONFIG_CACHE_TTL_MS = 60_000;
  * its first seed) is uncached by design so the rollout fallback stays
  * visible, but re-probing it on every page load re-downloads + re-parses the
  * full ~900 KB photo doc each time. Negative-cache the miss for this short
- * window instead; `bypassCache` callers still re-probe immediately. */
+ * window instead; `bypassCache` callers short-circuit the slim probe while
+ * the entry is fresh but still fetch the full doc fresh (see
+ * {@link fetchPublicMenuConfig}). */
 const MENU_CONFIG_MISSING_CACHE_TTL_MS = 60_000;
 const menuConfigMissingCache = new Map<string, number>();
 /** Per-endpoint slots: the slim (`menuPublic`) and full (`menuOverrides`)

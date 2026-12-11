@@ -604,9 +604,9 @@ export function applyCustomMenuOverrideMutation(
 }
 
 /** Staff/admin callable to toggle out-of-stock or update live item/variant prices. */
-// 120s: pairs with the 60s client deadline (menu-manager.ts). Each mutation
+// 120s: the client deadline is 150s (menu-manager.ts). Each mutation
 // rewrites both config docs in one transaction, so a cold instance can
-// commit right at the 60s platform default while the client aborts.
+// commit near the client deadline without the client reading it as failed.
 export const updateMenuOverride = onCall({ timeoutSeconds: 120 }, async (request) => {
   const updatedBy = await requireStaffAsync(request);
   await enforceFixedWindowRateLimit(

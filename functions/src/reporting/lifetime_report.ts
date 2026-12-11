@@ -63,7 +63,7 @@ export function ensureLifetimeReportNotTruncated(docCount: number): void {
   }
 }
 
-// 120s: outlives the 60s client deadline so a slow-but-finite scan completes.
+// 120s: the client deadline is 150s, so a slow-but-finite scan completes client-side too.
 export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (request) => {
   await requireStaffAsync(request);
   const db = getFirestore();
