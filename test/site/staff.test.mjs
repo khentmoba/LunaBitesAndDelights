@@ -597,6 +597,38 @@ test('createStaffCaller classifies auth, rejected, and offline failures through 
   assert.equal(offRes.message, 'Offline retry');
 });
 
+test('updateStaffPin wrong current password stays inline; real expiry stays auth', async () => {
+  let logouts = 0;
+  const pinCaller = createStaffCaller({
+    invoke: async () => { throw { code: 'functions/permission-denied', message: 'Invalid current password' }; },
+    onAuthExpired: () => { logouts++; },
+  });
+  const opts = { logoutOnAuth: false, signedInMessages: ['Invalid current password'] };
+  const wrongRes = await pinCaller('updateStaffPin', {}, opts);
+  assert.equal(wrongRes.ok, false);
+  assert.equal(wrongRes.kind, 'rejected');
+  assert.equal(wrongRes.message, 'Invalid current password');
+  assert.equal(logouts, 0);
+
+  // Same permission-denied code with a session reason keeps kind 'auth' and
+  // carries the server message for the caller to branch on.
+  const revokedCaller = createStaffCaller({
+    invoke: async () => { throw { code: 'functions/permission-denied', message: 'Session revoked. Sign in again.' }; },
+    onAuthExpired: () => { logouts++; },
+  });
+  const revokedRes = await revokedCaller('updateStaffPin', {}, opts);
+  assert.equal(revokedRes.ok, false);
+  assert.equal(revokedRes.kind, 'auth');
+  assert.equal(revokedRes.serverMessage, 'Session revoked. Sign in again.');
+  assert.equal(logouts, 0); // logoutOnAuth: false suppresses automatic sign-out here
+
+  // The dialog passes the allowlist so a wrong current password does not
+  // read as an expired session.
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const dashboardSrc = readFileSync(join(repoRoot, 'app/src/staff/dashboard.ts'), 'utf8');
+  assert.match(dashboardSrc, /signedInMessages:\s*\['Invalid current password'\]/);
+});
+
 test('createKdsFeed skips unchanged metadata snapshots, falls back to polling, and halts on auth error', async () => {
   const clock = createFakeClock();
   let onEvent = null;
