@@ -5,7 +5,7 @@ import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import {
   cleanStr, checkRateLimit, recordLoginFailure, clearLoginAttempts,
-  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlotIfCurrent, releaseWindowSlot,
+  checkAndRecordWindowFailure, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlot,
   hashPasswordAsync, verifyPasswordAsync, requireStaffAsync,
 } from '../util/security';
 
@@ -368,30 +368,25 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   // idempotent — the success path refunds inside its Promise.all, and a
   // throw from a sibling (e.g. token mint) must not refund twice.
   let slotRefunded = false;
-  // Release the reservation exactly once. The variants differ on purpose:
-  // the success path refunds with the live-window-only release (a success
-  // landing after the window rolled over must not erode the fresh window),
-  // while an unexpected throw refunds uncapped so an infrastructure flake
-  // cannot burn the shared budget even in a contested window (global budget 20).
-  const releaseReservedSlot = async (uncapped: boolean): Promise<void> => {
+  // Release the reservation exactly once (single-shot flag above). Both the
+  // success path and the throw path refund the same live-window slot — there
+  // is no separate "uncapped" variant (releaseWindowSlotIfCurrent is an alias
+  // of releaseWindowSlot; see util/security.ts). The throw path refunds for the
+  // same reason: an infrastructure flake must not burn the shared budget
+  // (global budget 20) even in a contested window.
+  const releaseReservedSlot = async (): Promise<void> => {
     if (slotRefunded) return;
     slotRefunded = true;
-    if (uncapped) {
-      await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch((err) => {
-        // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
-        logger.warn('Failed to refund reserved PIN login slot (uncapped)', err);
-      });
-    } else {
-      await releaseWindowSlotIfCurrent(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch((err) => {
-        logger.warn('Failed to refund reserved PIN login slot', err);
-      });
-    }
+    await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch((err) => {
+      // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
+      logger.warn('Failed to refund reserved PIN login slot', err);
+    });
   };
-  const refundReservedSlot = (): Promise<void> => releaseReservedSlot(false);
+  const refundReservedSlot = (): Promise<void> => releaseReservedSlot();
   try {
     return await verifyPinLoginReserved(db, request, pin, pinRateKey, refundReservedSlot);
   } catch (err) {
-    await releaseReservedSlot(true);
+    await releaseReservedSlot();
     throw err;
   }
 }
@@ -636,24 +631,19 @@ async function verifyPasswordLogin(
   };
 
   // From here the failure slot is reserved. Any unexpected throw before a
-  // verdict (transient Firestore error, token-mint failure) must refund it
-  // uncapped: an infrastructure flake is not a bad password and must not lock
-  // the account out for the window (mirrors verifyPinLogin). The flag keeps
-  // the refund single-shot against the capped success refund below.
+  // verdict (transient Firestore error, token-mint failure) must refund it:
+  // an infrastructure flake is not a bad password and must not lock the
+  // account out for the window (mirrors verifyPinLogin). Both paths refund the
+  // same live-window slot (releaseWindowSlotIfCurrent is an alias of
+  // releaseWindowSlot); the flag keeps the refund single-shot.
   let slotRefunded = false;
-  const refundSlot = async (uncapped: boolean): Promise<void> => {
+  const refundSlot = async (): Promise<void> => {
     if (slotRefunded) return;
     slotRefunded = true;
-    if (uncapped) {
-      await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch((err) => {
-        // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
-        logger.warn('Failed to refund reserved password login slot (uncapped)', err);
-      });
-    } else {
-      await releaseWindowSlotIfCurrent(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch((err) => {
-        logger.warn('Failed to refund reserved password login slot', err);
-      });
-    }
+    await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch((err) => {
+      // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
+      logger.warn('Failed to refund reserved password login slot', err);
+    });
   };
   try {
     const staffRef = db.collection('staff_accounts').doc(username);
@@ -670,7 +660,7 @@ async function verifyPasswordLogin(
       logger.error('Staff account missing passwordHash');
       // The account cannot authenticate, so refund only this attempt's slot
       // rather than erasing failures recorded for earlier guesses.
-      await refundSlot(false);
+      await refundSlot();
       throw new HttpsError('internal', 'Server misconfigured');
     }
 
@@ -696,7 +686,7 @@ async function verifyPasswordLogin(
 
     const [, , , { role, customToken }] = await Promise.all([
       clearLoginAttempts(rateKey),
-      refundSlot(false),
+      refundSlot(),
       staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch((err) => {
         // Best-effort audit write: keep it non-fatal, but log it (R1).
         logger.warn(`Failed to record lastLoginAt for staff password login ${username}`, err);
@@ -706,7 +696,7 @@ async function verifyPasswordLogin(
     logger.info('Staff login successful');
     return { success: true, username: data.username || username, role, customToken };
   } catch (err) {
-    await refundSlot(true);
+    await refundSlot();
     throw err;
   }
 }

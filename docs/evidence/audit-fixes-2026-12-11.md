@@ -1,66 +1,47 @@
-# Audit fixes — 2026-12-11 (end-to-end validation evidence)
+# Audit-fix validation evidence — 2026-12-11 (same-model audit sweep)
 
-Closes the code-level findings of the 2026-12-11 audit subagent run (no
-Critical, no new High). Production-gated items (indexes/TTL deploy, backfills,
-`STAFF_PIN_PEPPER` binding, App Check enforcement, GCash enablement) were
-deliberately **not** touched — they need explicit owner instruction plus a
-coordinated `firebase deploy`, tracked in `docs/DEPLOYMENT_STATE.md` §8.
+**Source:** delegated same-model (Muse Ember 1.1, variant max) read-only audit of
+`app/`, `functions/`, `tool/`, and tests against `PRODUCT.md` / `CODING_STANDARDS.md`
+for bugs, performance, and reliability defects. Fixes below are code-only; the
+production-gated items (B1/B2/P1/P2/R2) stay blocked per `docs/DEPLOYMENT_STATE.md` §8.
 
-## Fixes
+## Fixed in this PR
 
-1. **Bug (Medium)** — `submitFeedback` (`functions/src/feedback/notes.ts`):
-   the staff rate-limit exemption now re-verifies the live session via
-   `verifySessionNotRevoked`, mirroring `place_order.ts`/`create_checkout.ts`.
-   A demoted staffer's revoked token is now rejected instead of enjoying a
-   rate-limit-free hour until ID-token expiry.
-2. **Reliability (Medium)** — runtime-error trail
-   (`app/src/kiosk/runtime-errors.ts`, `app/src/staff/login.ts`,
-   `app/src/staff/staff.css`): the last-visit error trail is now surfaced
-   read-only on the staff sign-in gate with a Dismiss button that clears it.
-   It anchors to the card (not `[data-body]`, whose `innerHTML` `render()`
-   rewrites) and never throws.
-3. **Bug (Low)** — storefront caches
-   (`app/src/storefront/menu-overrides.js`, `home-overrides.js`): both
-   `readSlimCache` implementations and the photos mirror now reject
-   future-dated entries (`age < -5min`) and drop them, mirroring
-   `menu.astro`'s `readPhotosMirror`.
-4. **Reliability (Low)** — SW cache-bump guard
-   (`tool/check-sw-cache-bump.mjs`): asset dirs now map to the specific
-   worker(s) serving them (`ASSET_DIR_WORKERS`), so a kiosk photo swap with
-   only a staff-worker bump fails the guard instead of serving stale bytes.
-   Logos/fonts (which both workers cache-first/SWR) require both bumps.
-5. **Perf/flake (Low)** — emulator E2E suites
-   (`tool/parity/fees_e2e.mjs`, `staff_e2e.mjs`, `tool/staff_nav_check.mjs`,
-   `tool/staff_nav_probe.mjs`): unconditional post-action `sleep()` calls
-   replaced with `waitFor(<asserted condition>)` (fee totals, fee rows,
-   card containment, viewport widths, nav state, dialog-anchored photo
-   checks, settle frames). PIN-typing pacing and process-exit sleeps kept.
+| ID | Finding | Fix |
+| --- | --- | --- |
+| B3 | `statsItemKey` sanitisation merged distinct custom-item names in daily stats | Pure function: lossy keys suffixed with an FNV-1a hash of the original (name, variant); built-ins lossless and unchanged, so historical docs read as before |
+| P3 | `fitCache` unbounded module-level cache in the staff dashboard | LRU cap of 256 entries (`fitCacheSet`/`fitCacheGet`), satisfying the `CODING_STANDARDS.md` bounded-cache rule alongside `clearFitCache` |
+| R1 | `verifySessionNotRevoked` fails open on Auth blips with no sustained-rate visibility | ≥20 inconclusives in 5 min emit one error-level log line (both branches), then reset |
+| R3 | Duplicate window-release helpers; "uncapped" comment contradicted code | `releaseWindowSlotIfCurrent` collapsed to an alias of `releaseWindowSlot`; dead `uncapped` branches at both `verify_staff.ts` call sites collapsed to one call, comments corrected |
+| R5 | PayMongo webhook trusts `(req as any).rawBody` with no HTTP-level coverage | Missing `rawBody` with a present signature header now logs at error level (distinguishable from a forged signature) |
 
-## Validation
+## Validation (observed in session)
 
-- `npm run ci -- --verbose`: **14/14 executed steps passed** (11 skipped are
-  the designed linux-binary / PR-context steps). Functions typecheck, lint,
-  unit tests; Firestore rules tests; derived-views tests; site typecheck,
-  lint, build, storefront tests; all four emulator E2E suites
-  (order 4.5s, staff 12.3s, fees 7.2s, nav 6.5s; total E2E wall-clock 46s vs
-  82s before the sleep conversions).
-- `node --test test/site/service-worker-cache.test.mjs`: 5/5 pass, including
-  the new wrong-worker cases.
-- The fees suite timed out twice during development on two of the new wait
-  conditions (my arithmetic: `₱119`/`30`-regex instead of the actual fee-inclusive
-  totals `₱283`/`₱168`); corrected and now passing — the waits assert the same
-  values the steps themselves assert.
-- Gate banner screenshot-verified in real Chrome at 390px / 768px / 1440px
-  (seeded trail, correct card containment after a `width: auto` fix):
-  `docs/evidence/runtime-error-banner/gate-diag-{390,768,1440}.png`.
-- Impeccable detector over the changed UI files: one pre-existing
-  `side-tab` warning on the untouched boot-progress stripe (line 16); the new
-  banner uses a full border and produced no finding.
+- `npm run ci -- --job=site` — 5 executed steps pass (Astro typecheck, lint, build,
+  audit, storefront tests); secret-scan/service-worker/pr-proof skipped locally (CI-only).
+- `npm --prefix functions test` — 379/379 pass, including 3 new regression tests:
+  pure-key collision disambiguation (both call orders), R1 threshold/reset on both
+  branches, R5 error-vs-warn branch. Two stale `daily_stats` expectations updated to
+  the suffixed keys.
+- Live B3 check on the compiled lib: `Milo.Oreo` → `Milo∕Oreo∕1fxehcn`,
+  `Milo/Oreo` → `Milo∕Oreo∕1fks28y` (distinct, stable), `Shawarma Wrap (Large)`
+  unchanged.
+- The `daily_stats.ts` file is text again (six-character `\u0000` escape replaces the
+  literal NUL); byte count with/without NUL-stripping matches.
 
-## Not done (owner-gated, tracked in DEPLOYMENT_STATE.md §8)
+## Review loop
 
-- `firebase deploy --only firestore:indexes` and removing `continue-on-error`
-  from the prod-config gate in the merge workflow (must land in that order).
-- Derived-views and payment-exception backfills.
-- `STAFF_PIN_PEPPER` provisioning + secret binding.
-- App Check enforcement; GCash enable/retire decision.
+Two rounds (same model, max). Round 1 caught a process-order-dependent registry in the
+first B3 implementation (blocker) plus the NUL-byte and missing-bearer-counter issues;
+round 2 found the NUL had survived the splice and drove the collapse fixes above.
+D4/D5 ignored (subsumed by the pure redesign), D6 partially (P3 eviction test declined —
+no app unit-test harness; the 9-line LRU is reviewed clean), D7 ignored
+(observability-only, noted in code), D8 ignored-as-finding but fixed in passing.
+
+## Blocked — production-gated (owner commands in DEPLOYMENT_STATE.md §8)
+
+- B1 revoked-staff KDS read until token expiry → coordinated `firestore.rules` deploy.
+- B2 unsalted PIN index → provision `STAFF_PIN_PEPPER`, bind secrets, deploy.
+- P1/P2 pre-backfill scans + undeclared composites/TTLs → `firebase deploy --only firestore:indexes`, derived-views backfill.
+- R2 App Check OFF → enable `enforceAppCheck` after Console metrics confirm zero drops.
+- R4 `loadMenuConfig` self-seed → delete once `config/menuPublic` confirmed live.

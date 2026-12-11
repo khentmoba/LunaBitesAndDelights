@@ -186,7 +186,20 @@ export const paymongoWebhook = onRequest(
             }
           }
         } else {
-          logger.warn('PayMongo webhook signature invalid or missing');
+          // R5: a missing rawBody with a present signature header means the
+          // framework did not populate the signed bytes — every delivery
+          // would 401 silently (verified money dropped, only a warn). Log at
+          // error so this ops-visible failure mode is distinguishable from a
+          // genuinely bad/forged signature.
+          const rawPresent = (req as any).rawBody !== undefined && (req as any).rawBody !== null;
+          const sigPresent = Boolean(req.headers['paymongo-signature']);
+          if (!rawPresent && sigPresent) {
+            logger.error(
+              'PayMongo webhook: signature header present but rawBody missing — signed bytes unavailable; cannot verify. Check the Functions framework raw-body population.',
+            );
+          } else {
+            logger.warn('PayMongo webhook signature invalid or missing');
+          }
         }
         res.status(401).send('Invalid signature');
         return;

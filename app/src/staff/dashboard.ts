@@ -623,7 +623,36 @@ ${
  * re-measures. `clearFitCache` (resize) drops every width entry for the
  * scope's texts so the next fit re-measures.
  */
+/**
+ * Hard cap on the fit-scale cache (P3): one entry per distinct
+ * `width|text` pair ever measured. Revenue strings change daily and orphan
+ * entries otherwise accumulate for the whole tablet session. Beyond the cap
+ * the oldest-inserted entry is evicted; `get` re-inserts so hot entries stay
+ * (simple LRU). `CODING_STANDARDS.md`: every module-level cache needs a
+ * bounded TTL or invalidation condition — this cap plus `clearFitCache`
+ * (resize) satisfy it.
+ */
+const FIT_CACHE_MAX = 256;
 const fitCache = new Map<string, number>();
+
+function fitCacheSet(key: string, value: number): void {
+  if (fitCache.has(key)) fitCache.delete(key);
+  fitCache.set(key, value);
+  while (fitCache.size > FIT_CACHE_MAX) {
+    const oldest = fitCache.keys().next().value;
+    if (oldest === undefined) break;
+    fitCache.delete(oldest);
+  }
+}
+
+function fitCacheGet(key: string): number | undefined {
+  const value = fitCache.get(key);
+  if (value !== undefined) {
+    fitCache.delete(key);
+    fitCache.set(key, value);
+  }
+  return value;
+}
 
 function fitScaleKey(el: HTMLElement): string {
   const parentWidth = el.parentElement?.clientWidth ?? 0;
@@ -634,14 +663,14 @@ export function fitValues(scope: HTMLElement): void {
   const nodes = Array.from(scope.querySelectorAll<HTMLElement>('[data-fit]'));
   if (!nodes.length) return;
   const keys = new Map<HTMLElement, string>(nodes.map((v) => [v, fitScaleKey(v)]));
-  const fresh = nodes.filter((v) => fitCache.get(keys.get(v)!) === undefined);
+  const fresh = nodes.filter((v) => fitCacheGet(keys.get(v)!) === undefined);
   const freshSet = new Set(fresh);
   // Cached nodes (rebuilt by innerHTML): re-apply their scale to the new DOM
   // nodes without layout reads — in a mixed render they must not lose the
   // shrink just because a sibling stat changed.
   for (const v of nodes) {
     if (freshSet.has(v)) continue;
-    const s = fitCache.get(keys.get(v)!);
+    const s = fitCacheGet(keys.get(v)!);
     if (s !== undefined) v.style.transform = s < 1 ? `scale(${s})` : '';
   }
   if (!fresh.length) return;
@@ -655,7 +684,7 @@ export function fitValues(scope: HTMLElement): void {
   });
   fresh.forEach((v, i) => {
     const s = scales[i] ?? 1;
-    fitCache.set(keys.get(v)!, s);
+    fitCacheSet(keys.get(v)!, s);
     if (s < 1) v.style.transform = `scale(${s})`;
   });
 }

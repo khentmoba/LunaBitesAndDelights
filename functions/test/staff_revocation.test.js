@@ -18,7 +18,40 @@ function fakeRequest({ auth, role = 'staff', authorization } = {}) {
   };
 }
 
-test('requireStaffAsync rejects a revoked token even with a valid staff claim', async () => {
+test('R1: sustained inconclusive revocation checks emit one error line, then reset (both branches)', async () => {
+  const orig = authMod.getAuth;
+  const origError = logger.error;
+  let errorLines = 0;
+  logger.error = () => { errorLines++; };
+  try {
+    authMod.getAuth = () => ({
+      verifyIdToken: async () => {
+        const err = new Error('blip');
+        err.code = 'auth/internal-error';
+        throw err;
+      },
+    });
+    resetMissingBearerTokenWarning();
+    // Auth-blip branch: 19 inconclusives stay silent, the 20th fires once.
+    for (let i = 0; i < 19; i++) await verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer t' }));
+    assert.equal(errorLines, 0, 'below threshold: no error line');
+    await verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer t' }));
+    assert.equal(errorLines, 1, 'threshold reached: one error line');
+    // Counter reset after firing: 19 more stay silent.
+    for (let i = 0; i < 19; i++) await verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer t' }));
+    assert.equal(errorLines, 1, 'counter reset after firing');
+    // Missing-bearer branch counts toward the same threshold (D3).
+    resetMissingBearerTokenWarning();
+    for (let i = 0; i < 20; i++) await verifySessionNotRevoked(fakeRequest());
+    assert.equal(errorLines, 2, 'missing-bearer branch also trips the threshold');
+  } finally {
+    authMod.getAuth = orig;
+    logger.error = origError;
+    resetMissingBearerTokenWarning();
+  }
+});
+
+test("requireStaffAsync rejects a revoked token even with a valid staff claim", async () => {
   const orig = authMod.getAuth;
   authMod.getAuth = () => ({
     verifyIdToken: async () => {

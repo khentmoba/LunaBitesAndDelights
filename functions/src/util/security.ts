@@ -132,9 +132,44 @@ export function extractBearerToken(
 let missingBearerTokenWarnedAt = 0;
 const MISSING_BEARER_TOKEN_WARN_MS = 10 * 60 * 1000;
 
+/**
+ * R1 observability: timestamps of inconclusive revocation checks (Auth blip,
+ * missing bearer). The warn-only posture is deliberate, but a sustained rate
+ * (Outage / header-dropping proxy) must be visible, not silent privilege
+ * retention. Bounded: pruned to the trailing window on every insert and
+ * cleared when the threshold alert fires. Threshold semantics: ≥20
+ * inconclusives within 5 minutes emit ONE error-level log line, then reset.
+ */
+const REVOKED_CHECK_INCONCLUSIVE_WINDOW_MS = 5 * 60 * 1000;
+const REVOKED_CHECK_INCONCLUSIVE_THRESHOLD = 20;
+const revokedCheckInconclusiveAt: number[] = [];
+
 /** Clears the missing-bearer-token warning throttle (tests only). */
 export function resetMissingBearerTokenWarning(): void {
   missingBearerTokenWarnedAt = 0;
+  revokedCheckInconclusiveAt.length = 0;
+}
+
+/**
+ * Records one inconclusive revocation check (Auth blip OR missing bearer)
+ * and, at the sustained-rate threshold, emits ONE error-level line so a
+ * prolonged outage / header-dropping proxy is ops-visible instead of silent
+ * warn-only privilege retention (R1). Called from both inconclusive branches
+ * of `verifySessionNotRevoked`; the missing-bearer branch keeps its own
+ * throttled warn alongside. Per-instance by design (observability only).
+ */
+function recordInconclusiveCheck(): void {
+  const now = Date.now();
+  revokedCheckInconclusiveAt.push(now);
+  while (revokedCheckInconclusiveAt.length && revokedCheckInconclusiveAt[0] < now - REVOKED_CHECK_INCONCLUSIVE_WINDOW_MS) {
+    revokedCheckInconclusiveAt.shift();
+  }
+  if (revokedCheckInconclusiveAt.length >= REVOKED_CHECK_INCONCLUSIVE_THRESHOLD) {
+    logger.error(
+      `verifySessionNotRevoked: ${revokedCheckInconclusiveAt.length} inconclusive revocation checks in the last ${REVOKED_CHECK_INCONCLUSIVE_WINDOW_MS}ms; staff privileges are being granted on verified claims only (warn-only posture). Investigate Auth availability.`,
+    );
+    revokedCheckInconclusiveAt.length = 0;
+  }
 }
 
 export async function requireStaffAsync(request: CallableRequest): Promise<string> {
@@ -174,6 +209,7 @@ export async function verifySessionNotRevoked(request: CallableRequest): Promise
         'Expected only from unit-test .run() seams — if this fires in production, the callable framework is not forwarding the Authorization header.',
       );
     }
+    recordInconclusiveCheck();
     return;
   }
   try {
@@ -188,6 +224,10 @@ export async function verifySessionNotRevoked(request: CallableRequest): Promise
       // Auth blip still falls through to warn-and-proceed below.
       throw new HttpsError('unauthenticated', 'Session expired. Sign in again.');
     }
+    // R1: fail-open on Auth blips is deliberate (never lock the shop out), but
+    // count sustained inconclusives so an Auth outage is visible as a rate,
+    // not silent privilege retention (missing-bearer counts the same way).
+    recordInconclusiveCheck();
     logger.warn('Staff token revocation check inconclusive; proceeding on verified claims', err);
   }
 }
@@ -398,23 +438,15 @@ export async function releaseWindowSlot(key: string, windowMs?: number): Promise
  * fixed count made every success after 5 earlier failures net +1 (its slot
  * stayed charged), ratcheting the remaining budget away until the window
  * reset; the live-window check above is the guard R-06 actually needs.
+ *
+ * Implementation note (R3): this is exactly `releaseWindowSlot` with a
+ * required `windowMs` — there is no separate "uncapped" variant, and the
+ * window guard here is the same live-window check in both helpers. Kept as a
+ * named alias so call sites read by intent (success-path refund = live-window
+ * only). The callback lives in ONE place so the two can never drift.
  */
 export async function releaseWindowSlotIfCurrent(key: string, windowMs: number): Promise<void> {
-  const db = getFirestore();
-  const ref = db.collection('rate_limits').doc(hashToken(key));
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists) return;
-    const d = snap.data()!;
-    const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
-    if (Date.now() - windowStart >= windowMs) return;
-    const count = typeof d.count === 'number' ? d.count : 0;
-    if (count <= 1) {
-      tx.delete(ref);
-      return;
-    }
-    tx.set(ref, { count: count - 1 }, { merge: true });
-  });
+  return releaseWindowSlot(key, windowMs);
 }
 
 /** Extracts a best-effort client IP string from an Express/Cloud Functions request. */
