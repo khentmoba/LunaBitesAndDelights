@@ -143,6 +143,9 @@ test('F3: GCash classifies every server stale-order refusal as a bounce, never R
     'Order is already completed',
     'GCash payment is not available yet. Please pay with cash.',
     'Checkout session is only available for GCash orders',
+    'Invalid items',
+    'Invalid quantity',
+    'Order not found',
   ]) {
     assert.equal(isStaleCheckoutOrderError(msg), true, `stale refusal bounces: ${msg}`);
   }

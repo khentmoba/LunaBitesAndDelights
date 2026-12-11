@@ -111,6 +111,42 @@ test('F6: menu/fee mutations reject unavailable on an Auth blip while reads proc
   }
 });
 
+test('D3: getActiveOrders heartbeat shape short-circuits after the revocation check (zero reads)', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const { getActiveOrders } = require('../lib/orders/kds');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const orig = authMod.getAuth;
+  // A db that explodes on any collection access: the heartbeat shape must
+  // return before touching it, while the dashboard shape (limit 10) must
+  // still reach the scan (and fail on this db) after passing auth.
+  firestoreMod.getFirestore = () => ({
+    collection() { throw new Error('must not scan'); },
+  });
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
+  const asStaff = (data) => ({
+    auth: { uid: 'staff_admin', token: { role: 'admin' } },
+    rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+    data,
+  });
+  try {
+    const heartbeat = await getActiveOrders.run(asStaff({ limit: 1, summaryOnly: true }));
+    assert.deepEqual(heartbeat, { success: true, orders: [], scanned: 0, truncated: false });
+    await assert.rejects(
+      () => getActiveOrders.run(asStaff({ limit: 10, summaryOnly: true })),
+      (err) => err && err.code === 'internal',
+      'non-heartbeat shapes still scan (and surface the failure)',
+    );
+    await assert.rejects(
+      () => getActiveOrders.run(asStaff({ limit: 1 })),
+      (err) => err && err.code === 'internal',
+      'limit:1 without summaryOnly is not the heartbeat shape',
+    );
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = orig;
+  }
+});
+
 test("requireStaffAsync rejects a revoked token even with a valid staff claim", async () => {
   const orig = authMod.getAuth;
   authMod.getAuth = () => ({

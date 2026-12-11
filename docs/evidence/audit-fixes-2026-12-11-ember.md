@@ -17,15 +17,19 @@ the F2 interim bound (~1h → ~60s) and no rules/secret changes.
   kept the `kds_orders` listener (rules-authorized) alive until ID-token
   expiry. `kds-feed.ts` now calls `getActiveOrders {limit:1, summaryOnly}`
   every 60s while complete-live; an `auth` rejection halts the feed and tears
-  down the listener. Cost ≤2 summary reads/min/tablet. The durable fix
+  down the listener. The server short-circuits that exact shape to an empty
+  success after the revocation check (zero Firestore reads — a limit:1 scan
+  could otherwise read up to the scan budget off the fast path), and the
+  heartbeat deadline survives intervening live snapshots. The durable fix
   (revocation doc readable by `firestore.rules` + coordinated rules deploy)
   stays owner-gated — see `docs/DEPLOYMENT_STATE.md` §8 A5.
 - **F3 (medium, GCash RETRY loop)** — stale-order classifier extracted to
   `isStaleCheckoutOrderError` (`payment-host.ts`), now case-insensitive and
-  covering `Invalid variant …`, `Order is cancelled`, `Order is already
-  completed`, and the GCash-only refusal. `Order is already paid` is
-  deliberately excluded (alreadyPaid succeeds to the receipt; clearing a paid
-  order's pending state would risk a duplicate).
+  covering `Invalid variant …`, `Invalid items`, `Invalid quantity`,
+  `Order not found`, `Order is cancelled`, `Order is already completed`, and
+  the GCash-only refusal. `Order is already paid` is deliberately excluded
+  (alreadyPaid succeeds to the receipt; clearing a paid order's pending
+  state would risk a duplicate).
 - **F5 (medium, performance)** — `getOrderStatus` charges the per-IP probe
   limiter only on the token-invalid path. Legitimate receipt polls drop from
   2 writes + 1 read to 1 write + 1 read per poll (no more probe transaction

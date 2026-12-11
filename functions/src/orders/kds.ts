@@ -569,10 +569,19 @@ export async function fetchActiveOrders(
 // platform kill at the same moment.
 export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) => {
   await requireStaffAsync(request); // #6 + #7 (+ live-session revocation, P1-3)
-  const db = getFirestore();
   const includeCompleted = request.data?.includeCompleted === true;
   const summaryOnly = request.data?.summaryOnly === true;
   const maxDocs = clampOrdersLimit(request.data?.limit);
+  // KDS revocation heartbeat (kds-feed.ts): the client discards the body
+  // and only needs the revocation check above to have run. Short-circuit
+  // before any Firestore scan — off the ordered fast path a `limit:1` call
+  // could still read up to MAX_SCAN_DOCS+1 docs (unordered fallback) or
+  // page the fallthrough scan, so the scan must not run at all here. Only
+  // the heartbeat sends this exact shape (dashboard uses limit 10).
+  if (summaryOnly && maxDocs === 1) {
+    return { success: true, orders: [], scanned: 0, truncated: false };
+  }
+  const db = getFirestore();
   try {
     const { orders, scanned, truncated } = await fetchActiveOrders(db, {
       includeCompleted,

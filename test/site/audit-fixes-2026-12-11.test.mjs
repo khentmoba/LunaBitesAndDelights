@@ -235,6 +235,45 @@ test('KDS revocation heartbeat fires in complete-live mode and halts on auth rej
   feed.dispose();
 });
 
+test('KDS heartbeat deadline survives intervening live snapshots (D1 starvation)', async () => {
+  // Every complete-live snapshot runs clearPollAndReconnect-then-arm; if
+  // the clear also cancelled the heartbeat timer, snapshots arriving <60s
+  // apart (routine in a rush, plus metadata-only snapshots) would defer
+  // the heartbeat forever. The deadline must be preserved across them.
+  const clock = createFakeClock();
+  let onEvent = null;
+  const calls = [];
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async (name, params) => {
+        calls.push(params);
+        return { success: true, orders: [], truncated: false, scanned: 0 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+  await feed.open();
+  onEvent({ orders: [newTicket], fromCache: false, docCount: 1, hasDocChanges: true });
+  // t+30s: another complete-live snapshot (changed doc). Pre-fix this
+  // cancelled and restarted the heartbeat timer, pushing it to t+90s.
+  clock.advance(30_000);
+  onEvent({ orders: [newTicket], fromCache: false, docCount: 1, hasDocChanges: true });
+  await tick();
+  assert.equal(calls.length, 0, 'no heartbeat before the original 60s deadline');
+  // t+60s from the FIRST arm: the heartbeat fires despite the snapshot.
+  clock.advance(30_000);
+  await tick();
+  assert.equal(calls.length, 1, 'heartbeat fires at the original deadline, not deferred by the snapshot');
+  feed.dispose();
+});
+
 test('KDS heartbeat stays paused while hidden and re-arms on return (F2 interim)', async () => {
   const clock = createFakeClock();
   let onEvent = null;
@@ -345,6 +384,7 @@ test('kiosk touch targets meet the 44px floor (F10)', () => {
   assert.match(gcash, /\.gc-outlined \{[^}]*min-height: 44px;/, 'GCash cancel meets the 44px floor');
   const receipt = readFileSync(new URL('../../app/src/pages/kiosk/receipt.astro', import.meta.url), 'utf8');
   assert.match(receipt, /\.rc-stub__close \{[^}]*width: 44px; height: 44px;/, 'receipt feedback close meets the 44px floor');
+  assert.match(receipt, /\.rc-stub__btn \{[^}]*min-height: 44px;/, 'receipt note button meets the 44px floor (D5)');
 });
 
 test('staff showDialog guards showModal against an already-open modal (audit F1 low-confidence)', () => {

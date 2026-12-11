@@ -30,9 +30,12 @@ export const KDS_LOOKBACK_REFRESH_MS = 6 * 60 * 60 * 1000;
  * listener authorized by `firestore.rules` until the ID token expires
  * (~1h). The heartbeat calls `getActiveOrders` with `limit: 1,
  * summaryOnly: true` every minute while in complete-live mode, bounding
- * that exposure to ~60s at a cost of ≤2 summary reads/min/tablet. The
- * durable fix (a revocation doc the rules can read) is owner-gated behind
- * a coordinated rules deploy — see docs/DEPLOYMENT_STATE.md §8 A5.
+ * that exposure to ~60s. The server short-circuits that exact shape to an
+ * empty success after the revocation check (zero Firestore reads — a
+ * limit:1 scan could otherwise read up to the scan budget off the fast
+ * path). The durable fix (a revocation doc the rules can read) is
+ * owner-gated behind a coordinated rules deploy — see
+ * docs/DEPLOYMENT_STATE.md §8 A5.
  */
 export const KDS_REVOCATION_HEARTBEAT_MS = 60_000;
 const CACHE_WRITE_THROTTLE_MS = 2_000;
@@ -243,7 +246,12 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       clock.clearInterval(reconnectTimer);
       reconnectTimer = null;
     }
-    clearHeartbeatTimer();
+    // Deliberately NOT clearHeartbeatTimer here (D1): every complete-live
+    // snapshot runs this clear-then-arm pair, so clearing the heartbeat
+    // would reset its 60s deadline on every busytask snapshot and starve
+    // it on a busy board (the listener also surfaces metadata-only
+    // snapshots). armHeartbeat no-ops while a timer is pending, preserving
+    // the original deadline; halt/dispose cancel via stopTimersAndListener.
   }
 
   function clearPollTimer() {
@@ -365,6 +373,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     clearInitialFallback();
     clearCacheFallback();
     clearPollAndReconnect();
+    clearHeartbeatTimer();
     if (lookbackTimer !== null) {
       clock.clearInterval(lookbackTimer);
       lookbackTimer = null;

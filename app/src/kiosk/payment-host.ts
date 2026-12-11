@@ -27,7 +27,7 @@ export function isPaymentUrl(url: string): boolean {
  * error path would risk a duplicate next to the settled one).
  */
 const STALE_ORDER_RE =
-  /menu prices changed|persisted order total mismatch|payment session has expired|unknown item|price mismatch|invalid variant|order is (?:already completed|cancelled)|gcash payment is not available yet|please pay with cash|checkout session is only available for gcash orders/i;
+  /menu prices changed|persisted order total mismatch|payment session has expired|unknown item|price mismatch|invalid variant|invalid items|invalid quantity|order not found|order is (?:already completed|cancelled)|gcash payment is not available yet|please pay with cash|checkout session is only available for gcash orders/i;
 
 export function isStaleCheckoutOrderError(message: string): boolean {
   return STALE_ORDER_RE.test(message);
