@@ -81,10 +81,17 @@ export function isLinuxOnlyStep(step) {
   return /(curl[^|]*github\.com\/gitleaks|gitleaks-bin\/gitleaks)/.test(step.run ?? '');
 }
 
-function ensureRootDeps() {
+async function ensureRootDeps() {
   if (isDepsCurrent('.')) return;
   console.log('▶ Bootstrapping root node_modules (npm ci)...');
-  execFileSync(bash, ['-c', 'npm ci --prefer-offline --no-audit --no-fund'], { cwd: root, stdio: 'inherit' });
+  // Through runStep (per-step timeout + tree kill) instead of an unbounded
+  // execFileSync: a stalled registry/network would otherwise hang the whole
+  // local CI run with no failure message.
+  const { code, tail } = await runStep('npm ci --prefer-offline --no-audit --no-fund', '.', {}, {});
+  if (code !== 0) {
+    if (tail.length) console.error(tail.join('\n'));
+    process.exit(code);
+  }
 }
 
 const KNOWN_FLAGS = new Set([
@@ -125,7 +132,7 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   parseCliArgs(process.argv.slice(2));
-  ensureRootDeps();
+  await ensureRootDeps();
 }
 const { parse } = await import('yaml');
 
