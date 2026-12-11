@@ -430,8 +430,8 @@ test('the GCash handoff rejects a stale or hand-edited pending order', () => {
   assert.match(page, /if \(!validPending\(pending\)\) \{[\s\S]*?save\(PENDING, null\);[\s\S]*?location\.replace\('\/kiosk\/checkout\/'\);/);
   assert.match(
     page,
-    /verifyCheckoutPayment',\s*\{[\s\S]*?orderDocId:\s*p\.orderDocId,\s*orderId:\s*p\.orderId,\s*\.\.\.\(proofToken\(p\) \? \{ statusToken: proofToken\(p\) \} : \{\}\),\s*checkoutSessionId:\s*sessionId,\s*\},\s*45\)/,
-    'anonymous payment verification must send the order proof returned by placeOrder (status token when present, P2-3) within 45s',
+    /verifyCheckoutPayment',\s*\{[\s\S]*?orderDocId:\s*p\.orderDocId,\s*orderId:\s*p\.orderId,\s*\.\.\.\(proofToken\(p\) \? \{ statusToken: proofToken\(p\) \} : \{\}\),\s*checkoutSessionId:\s*sessionId,\s*\},\s*150\)/,
+    'anonymous payment verification must send the order proof returned by placeOrder (status token when present, P2-3) with a 150s deadline above the 120s server timeout',
   );
   // Pre-upgrade handoffs carry the token only in the receipt (top-level
   // field is new) — the page must fall back to it (review D1).
@@ -442,8 +442,8 @@ test('the GCash handoff rejects a stale or hand-edited pending order', () => {
   );
   assert.match(
     page,
-    /createCheckoutSession',\s*\{[\s\S]*?customerPhone:\s*p\.customerPhone,?\s*\},\s*60\)/,
-    'checkout creation must allow 60s for the sequential stored-session re-check + POST',
+    /createCheckoutSession',\s*\{[\s\S]*?customerPhone:\s*p\.customerPhone,?\s*\},\s*150\)/,
+    'checkout creation must outlive the 120s server timeout for the sequential stored-session re-check + POST',
   );
 });
 
@@ -813,9 +813,9 @@ test('placeOrder only writes through the server callable and fails closed when i
   }
 });
 
-test('placeOrder gives the callable a 45s deadline above the 15s default', () => {
+test('placeOrder gives the callable a 150s deadline above the 120s server timeout', () => {
   const src = readFileSync(new URL('../../app/src/kiosk/order.ts', import.meta.url), 'utf8');
-  assert.match(src, /\},\s*45\);/, 'placeOrder callFn passes a 45s timeout');
+  assert.match(src, /\},\s*150\);/, 'placeOrder callFn passes a 150s timeout');
 });
 
 test('the kiosk order module has no direct Firestore write path', () => {
@@ -903,6 +903,19 @@ test('hasStoredStaffUser settles cleanly on blocked or aborted IndexedDB and det
       },
     };
     assert.equal(await hasStoredStaffUser(), true);
+
+    // A request that never fires any callback (wedged IndexedDB) must still
+    // settle within the bounded deadline instead of hanging callers forever.
+    globalThis.indexedDB = {
+      open() {
+        return {};
+      },
+    };
+    const raced = await Promise.race([
+      hasStoredStaffUser().then((v) => ({ settled: true, v })),
+      new Promise((resolve) => setTimeout(() => resolve({ settled: false }), 3000)),
+    ]);
+    assert.deepEqual(raced, { settled: true, v: false });
   } finally {
     globalThis.indexedDB = prevIdb;
   }

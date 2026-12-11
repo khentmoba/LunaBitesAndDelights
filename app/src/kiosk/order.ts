@@ -303,10 +303,11 @@ export async function placeOrder(
       customerAddress?: string;
       timestampMs?: number;
     }>('placeOrder', {
-      // 45s: a cold instance reads the menu config and may run two
-      // transactions; the 15s default timed out client-side while the order
-      // could still commit (idempotent retry recovered it, at the cost of a
-      // spurious first-tap failure). Mirrors submitFeedback's 45s.
+      // 150s: the server timeout is 120s, so the client outlives it (the
+      // staff-caller convention), and a cold instance reads the menu config
+      // and may run two transactions; any shorter client deadline reports
+      // failure while the order can still commit (idempotent retry recovers
+      // it, at the cost of a spurious first-tap failure).
       orderId: order.orderId,
       items: order.items,
       type: order.type,
@@ -319,7 +320,7 @@ export async function placeOrder(
       paymentMethod: order.paymentMethod,
       ...(order.fees?.length ? { fees: order.fees } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-    }, 45);
+    }, 150);
     if (res.success === true && typeof res.docId === 'string' && res.docId) {
       // No Telegram delivery state is returned: `onOrderWritten` + the reconciler
       // own async delivery, so the receipt must not claim (or warn about) a signal

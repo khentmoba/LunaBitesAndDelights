@@ -58,6 +58,37 @@ export function ciSummary({ failed, skipped, total }) {
 }
 
 const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** One retry after a short pause for the next `npm ci` attempt. On Windows,
+ * AV/indexer file locks make a single `npm ci` step fail intermittently with
+ * ENOTEMPTY (`rmdir ... node_modules\<pkg>`); retrying once after the lock
+ * window passes is enough to separate a transient lock from a real failure.
+ * Applies to every `npm ci` step, including the parallel `--setup-only` and
+ * root-bootstrap installs; Linux CI is unaffected (unaffected by the locks). */
+export const NPM_CI_RETRY_ATTEMPTS = 2;
+export const NPM_CI_RETRY_DELAY_MS = 3000;
+
+/** True for `npm ci` steps (the workflow's install steps, including any
+ * `--prefix` / extra-flag variants). */
+function isNpmCiStep(step) {
+  return /^npm ci\b/.test((step.run ?? '').trim());
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Runs an `npm ci` command, retrying once after a pause on failure. The
+ * retry only fires for `npm ci` steps; any other step runs exactly once.
+ * A second failure surfaces the second attempt's exit code and tail. */
+async function runNpmCiWithRetry(stepLike, cwd, env, opts) {
+  const cmd = typeof stepLike === 'string' ? stepLike : stepLike.run;
+  let result = await runStep(cmd, cwd, env, opts);
+  for (let attempt = 1; attempt < NPM_CI_RETRY_ATTEMPTS && result.code !== 0; attempt++) {
+    await wait(NPM_CI_RETRY_DELAY_MS);
+    result = await runStep(cmd, cwd, env, opts);
+  }
+  return result;
+}
+
 /** The emulator-backed e2e step legitimately runs longer on a slow local
  * machine (CI gives that job 45 minutes); killing it at 10 minutes made
  * local evidence contradict CI. Only the e2e step gets the longer budget. */
@@ -87,7 +118,7 @@ async function ensureRootDeps() {
   // Through runStep (per-step timeout + tree kill) instead of an unbounded
   // execFileSync: a stalled registry/network would otherwise hang the whole
   // local CI run with no failure message.
-  const { code, tail } = await runStep('npm ci --prefer-offline --no-audit --no-fund', '.', {}, {});
+  const { code, tail } = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', '.', {}, {});
   if (code !== 0) {
     if (tail.length) console.error(tail.join('\n'));
     process.exit(code);
@@ -232,7 +263,7 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
   let skippedNonInstall = 0;
 
   for (const s of j.steps) {
-    const isNpmCi = /^npm ci\b/.test(s.run.trim());
+    const isNpmCi = isNpmCiStep(s);
     if (isNpmCi) {
       if (noInstall || (!forceInstall && isDepsCurrent(s.cwd))) {
         const reason = noInstall ? '--no-install' : 'up-to-date';
@@ -277,7 +308,8 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
     }
     if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
     const t0 = Date.now();
-    const stepPromise = runStep(s.run, s.cwd, s.env, { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) });
+    const runner = isNpmCi ? runNpmCiWithRetry : runStep;
+    const stepPromise = runner(s.run, s.cwd, s.env, { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) });
     if (isNpmCi) installLocks.set(s.cwd, stepPromise);
     const { code, tail } = await stepPromise;
     const secs = ((Date.now() - t0) / 1000).toFixed(0);
@@ -313,7 +345,7 @@ async function main() {
           return { dir, code: 0, tail: [] };
         }
         console.log(`▶ npm ci (${dir})`);
-        const res = await runStep('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
+        const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
         return { dir, ...res };
       }),
     );

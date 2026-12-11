@@ -197,7 +197,8 @@ test('tooling waits for readiness instead of fixed settle sleeps (audit F2)', ()
   assert.doesNotMatch(order, /await sleep\(500\);\n\n    \/\/ Type like a shopper/, 'order e2e no longer sleeps a fixed 500ms after load');
   assert.doesNotMatch(order, /await sleep\(1500\);/, 'order e2e no longer sleeps a fixed 1.5s after receipt');
   assert.match(order, /checkout form never rendered/, 'order e2e fails loudly when the form never renders');
-  assert.match(order, /input\[name=name\]'\)\.value === 'Ana Reyes'/, 'order e2e waits for typed values before clicking CONFIRM');
+  assert.match(order, /input\[name=name\]'\)\?\.value === 'Ana Reyes'/, 'order e2e waits for typed values before clicking CONFIRM');
+  assert.match(order, /typeShopper/, 'order e2e re-types inside the wait loop so a late pageshow restore cannot clobber the inputs');
   assert.match(order, /checkout restore never painted/, 'order e2e waits for restore() to paint before typing');
   assert.match(order, /!document\.querySelector\('\[data-filled\]'\)\?\.hidden/, 'order e2e waits for the form to unhide, not mere element existence');
   assert.match(order, /!document\.querySelector\('\[data-receipt\]'\)\?\.hidden/, 'order e2e waits for the receipt to unhide before reading it');

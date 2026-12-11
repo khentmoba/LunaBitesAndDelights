@@ -177,8 +177,10 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
           idempotencyKey = ''; // minted below; may throw on a CSPRNG-less WebView
         }
         if (!idempotencyKey) idempotencyKey = newIdempotencyKey();
-        // 45s: the server awaits Telegram delivery (retries up to ~31.5s worst
-        // case) after saving, so the default 15s could time out a saved note.
+        // 150s: the server timeout is 120s, so the client outlives it (the
+        // staff-caller convention); it also awaits Telegram delivery
+        // (retries up to ~31.5s worst case) after saving, so any shorter
+        // client deadline could report failure for a note that was stored.
         await callFn('submitFeedback', {
           category: selected,
           message,
@@ -188,7 +190,7 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
           viewport: `${window.innerWidth}x${window.innerHeight}`,
           website: hpEl.value,
           idempotencyKey,
-        }, 45);
+        }, 150);
         formEl.hidden = true;
         doneEl.hidden = false;
         // Clear the key so a later, identical note is a new submission, not a
