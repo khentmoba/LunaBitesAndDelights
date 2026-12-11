@@ -205,8 +205,6 @@ try {
     ).catch(() => null);
     throw new Error(`sign-in failed: ${JSON.stringify(state)} ${JSON.stringify(errors.slice(0, 3))}`);
   }
-  await sleep(1200);
-
   // ---- measure ----
   let bytes = 0;
   let docs = 0;

@@ -14,9 +14,43 @@ test('asset change without a worker bump fails with the remedy', () => {
   assert.match(verdict.reason, /CACHE bump/);
 });
 
-test('asset change with either worker bump passes', () => {
+test('asset change with the serving worker bump passes', () => {
   assert.equal(evaluateSwCacheBump(['app/public/img/pink-wash.webp', 'app/public/kiosk/kiosk-sw.js']).ok, true);
-  assert.equal(evaluateSwCacheBump(['app/public/kiosk/fonts/Caveat-600.woff2', 'app/public/staff/sw.js']).ok, true);
+  assert.equal(
+    evaluateSwCacheBump([
+      'app/public/kiosk/fonts/Caveat-600.woff2',
+      'app/public/kiosk/kiosk-sw.js',
+      'app/public/staff/sw.js',
+    ]).ok,
+    true,
+  );
+  // Logos are the one dual-served asset: both workers cache-first/SWR them.
+  assert.equal(
+    evaluateSwCacheBump([
+      'app/public/kiosk/images/luna_logo.webp',
+      'app/public/kiosk/kiosk-sw.js',
+      'app/public/staff/sw.js',
+    ]).ok,
+    true,
+  );
+  assert.equal(
+    evaluateSwCacheBump(['app/public/img/luna-logo-240.avif', 'app/public/kiosk/kiosk-sw.js', 'app/public/staff/sw.js']).ok,
+    true,
+  );
+});
+
+test('bumping the wrong worker does not satisfy the guard', () => {
+  // A kiosk photo swap with only a staff bump leaves kiosk devices serving
+  // the stale cache-first bytes — the failure this guard exists to prevent.
+  const photoSwap = evaluateSwCacheBump(['app/public/kiosk/images/burger_with_egg.webp', 'app/public/staff/sw.js']);
+  assert.equal(photoSwap.ok, false);
+  assert.match(photoSwap.reason, /kiosk-sw\.js/);
+  // A font lives in both workers: either alone is not enough.
+  const fontSwap = evaluateSwCacheBump(['app/public/kiosk/fonts/Caveat-600.woff2', 'app/public/staff/sw.js']);
+  assert.equal(fontSwap.ok, false);
+  const logoSwap = evaluateSwCacheBump(['app/public/kiosk/images/luna_logo.webp', 'app/public/kiosk/kiosk-sw.js']);
+  assert.equal(logoSwap.ok, false);
+  assert.match(logoSwap.reason, /staff\/sw\.js/);
 });
 
 test('code-only diffs are not guarded', () => {

@@ -47,6 +47,15 @@ html[data-staff-busy]::after { content: ''; position: fixed; top: 0; left: 0; ri
 .login__error .icon { font-size: 18px; color: var(--error); flex: none; }
 .login__section { display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: 18px; }
 .login__error + .login__section { margin-top: 16px; }
+/* Runtime-error trail (runtime-errors.ts): same alert vocabulary as the
+   sign-in error above, plus a text dismiss so staff can clear the note
+   once they have read it. The message wraps within the card. Anchored to
+   the card (after .login__body), so it carries the body's bottom padding
+   as its own spacing instead of the body's top margin. */
+.login__diag { width: auto; margin: 0 22px 20px; }
+.login__diag-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.login__diag-dismiss { flex: none; padding: 4px 8px; background: transparent; border: 1px solid var(--error); border-radius: var(--radius-sm); color: var(--error); font: inherit; font-size: 11px; font-weight: 800; letter-spacing: 1px; line-height: 1.4; cursor: pointer; }
+.login__diag-dismiss:hover { background: rgb(179 14 82 / .08); }
 .staff-screen-error { padding: 16px; }
 .staff-screen-error h1 { margin: 0 0 4px; font-size: 22px; font-weight: 800; letter-spacing: 1px; }
 .login__pinlabel { margin: 0; font-size: 12px; font-weight: 800; letter-spacing: 2px; line-height: 1.4; color: var(--pink-ink); text-align: center; }

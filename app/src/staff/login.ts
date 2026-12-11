@@ -2,6 +2,7 @@
 // a username and password, checked by the verifyStaff callable, which returns
 // a custom token for the Firebase staff session.
 import { callFn } from '../kiosk/firebase.ts';
+import { runtimeErrorBanner } from '../kiosk/runtime-errors.ts';
 import { glyph } from '../kiosk/icons.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { readPasswordCredentials } from './login-credentials.ts';
@@ -35,6 +36,14 @@ export function mountLogin(root: HTMLElement): () => void {
   <div class="login__body" data-body></div>
 </section></div></div>`;
   const body = root.querySelector<HTMLElement>('[data-body]')!;
+
+  // The last-visit runtime-error trail, surfaced read-only. It anchors to
+  // the card itself, NOT to [data-body]: render() rewrites data-body's
+  // innerHTML on every state change, which would wipe a child node there.
+  // The section is never rewritten, so the banner survives PIN entry,
+  // mode switches and error redraws; dismissing it clears the trail.
+  const diag = runtimeErrorBanner();
+  if (diag) root.querySelector('.login')?.append(diag);
 
   const cancel = () => location.assign('/kiosk/menu/');
 

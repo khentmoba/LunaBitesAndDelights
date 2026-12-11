@@ -113,7 +113,9 @@ try {
     const t0 = Date.now();
     while (Date.now() - t0 < 20000) { saved = (await db.doc(`orders/${ORDER_ID}`).get()).data().status; if (saved === to) break; await sleep(150); }
     await waitFor(`!!document.querySelector('.kact[data-id="${ORDER_ID}"]') && !document.querySelector('.kact[data-id="${ORDER_ID}"]').disabled && document.querySelector('.kact[data-id="${ORDER_ID}"]').textContent.trim() !== ${JSON.stringify(btn)}`);
-    await sleep(400);
+    // The step below reads the board's snack line; wait for it to land
+    // instead of a fixed settle after the button update.
+    await waitFor(`!!document.querySelector('.snack')`);
     step(`tap ${label}`, {
       button: btn, expected: label, savedStatus: saved, mirrorStatus: (await db.doc(`kds_orders/${ORDER_ID}`).get()).data()?.status,
       nextButton: await evaluate(`document.querySelector('.kact[data-id="${ORDER_ID}"]').textContent.trim()`),
@@ -124,20 +126,22 @@ try {
 
   // The same board on the tablet-sized viewport the kitchen actually uses.
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await sleep(600);
+  await waitFor(`innerWidth === 390`);
   await evaluate(`(() => { const t = document.querySelector('[data-tab="2"]'); if (t) t.click(); return true; })()`);
-  await sleep(400);
+  await waitFor(`!!document.querySelector('.ktabs') && !document.querySelector('.kcol')`);
   step('board narrow', {
     screenshot: await shoot('ts-staff-e2e-kds-ready-390.png'),
     tabbed: await evaluate(`!!document.querySelector('.ktabs') && !document.querySelector('.kcol')`),
     cards: await evaluate(`[...document.querySelectorAll('.kact')].map((b) => b.dataset.id)`),
   });
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(300);
+  await waitFor(`innerWidth === 1440`);
 
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/staff/dashboard` });
   await waitFor(`[...document.querySelectorAll('.stat__value')].some((v) => v.textContent !== '₱0' && v.textContent !== '0')`);
-  await sleep(600);
+  // The step below also reads the welcome line and recent tiles — wait for
+  // those to paint instead of a fixed settle after the stats guard.
+  await waitFor(`!!document.querySelector('.dhead__hi') && !!document.querySelector('.otile__num')`);
   step('dashboard', {
     stats: await evaluate(`[...document.querySelectorAll('.stat')].map((c) => c.querySelector('.stat__label').textContent + ': ' + c.querySelector('.stat__value').textContent)`),
     welcome: await evaluate(`document.querySelector('.dhead__hi')?.textContent`),
@@ -146,7 +150,7 @@ try {
   });
   await waitFor(`[...document.querySelectorAll('.pexception__line')].some((el) => el.textContent.includes('amount_mismatch'))`);
   await evaluate(`document.querySelector('.pexception')?.scrollIntoView({ block: 'center' }), true`);
-  await sleep(400);
+  await waitFor(`document.querySelector('.pexception')?.getBoundingClientRect().top >= -window.innerHeight && document.querySelector('.pexception')?.getBoundingClientRect().bottom <= window.innerHeight * 2`);
   step('payment exception', {
     line: await evaluate(`document.querySelector('.pexception__line')?.textContent.trim()`),
     screenshot: await shoot('ts-staff-e2e-payment-exception-1440.png'),
@@ -176,27 +180,28 @@ try {
   await evaluate(`document.querySelector('.snav__link[href="/staff/payments/"]')?.click(), true`);
   await waitFor(`!!document.querySelector('.spay-card') || !!document.querySelector('[data-act="refresh"]')`, 45000);
   await waitFor(`!!document.querySelector('.spay-card')`, 45000);
-  await sleep(600);
+  // Cards paint over two frames; wait for content, not a fixed settle.
+  await waitFor(`[...document.querySelectorAll('.spay-card')].every((c) => c.textContent.trim().length > 0)`);
   step('payments', {
     cards: await evaluate(`[...document.querySelectorAll('.spay-card')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim())`),
     screenshot: await shoot('ts-staff-e2e-payments-1440.png'),
   });
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await sleep(600);
+  await waitFor(`innerWidth === 390`);
   step('payments narrow', { screenshot: await shoot('ts-staff-e2e-payments-390.png') });
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(300);
+  await waitFor(`innerWidth === 1440`);
 
   // Logout must clear the Auth row before leaving, or the kiosk still sees staff.
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/staff/dashboard/` });
   await waitFor(`!!document.querySelector('.dhead__logout')`);
-  await sleep(400);
   await evaluate(`document.querySelector('.dhead__logout').click(), true`);
   await waitFor(`location.pathname === '/'`);
-  await sleep(300);
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/menu` });
   await waitFor(`document.readyState === 'complete'`);
-  await sleep(800);
+  // The step below reads the kiosk ORDERS-button state; poll that exact
+  // element instead of a fixed settle after load.
+  await waitFor(`!!document.querySelector('a.orders[data-staff]')`);
   step('logout', {
     landedOn: '/',
     staffRowsLeft: await evaluate(`new Promise((ok) => { const o = indexedDB.open('firebaseLocalStorageDb'); o.onsuccess = () => { const db = o.result; if (!db.objectStoreNames.contains('firebaseLocalStorage')) { ok(0); return; } const q = db.transaction('firebaseLocalStorage').objectStore('firebaseLocalStorage').getAll(); q.onsuccess = () => ok(q.result.filter((r) => String(r.value?.uid ?? '').startsWith('staff_')).length); }; o.onerror = () => ok(-1); })`),
