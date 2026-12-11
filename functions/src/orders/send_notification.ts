@@ -1036,7 +1036,10 @@ export const sendOrderNotification = onCall(
     if (orderData.orderId !== orderNumber && !matchesIdempotentOrderDocId(orderDocId, idempotencyKey)) {
       throw new HttpsError('failed-precondition', 'Order reference mismatch');
     }
-    if (!isOrderVisibleInKds(orderData) || orderData.status === 'Cancelled') {
+    // Both terminal states are ineligible (D1/B-4 class): the trigger path,
+    // the reconciler, and the KDS UI button already exclude Completed;
+    // this staff-retry entry point must not announce finished food either.
+    if (!isOrderVisibleInKds(orderData) || orderData.status === 'Cancelled' || orderData.status === 'Completed') {
       throw new HttpsError('failed-precondition', 'Order is not eligible for kitchen notification');
     }
 

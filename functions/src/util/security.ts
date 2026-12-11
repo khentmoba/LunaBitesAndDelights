@@ -52,7 +52,51 @@ export function requireStaff(request: CallableRequest): string {
 /** True when an Admin SDK auth error means this session must stop working now. */
 export function isTokenRevokedError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  return code === 'auth/id-token-revoked' || code === 'auth/user-not-found';
+  // `auth/user-disabled` (D2): `verifyIdToken(token, true)` throws it when
+  // the account is disabled — same dead-session semantics as revocation,
+  // so it rejects through this branch rather than warn-and-proceed.
+  return (
+    code === 'auth/id-token-revoked' ||
+    code === 'auth/user-not-found' ||
+    code === 'auth/user-disabled'
+  );
+}
+
+/**
+ * True when an Admin SDK auth error proves the presented token itself is
+ * dead (expired or malformed), as opposed to a transient Auth outage.
+ * `auth/id-token-expired` can only fire with a token whose `exp` has passed
+ * — the framework verified signature claims on the way in, but a stale
+ * tablet clock or replayed token would otherwise ride the fail-open
+ * fallback below until the next genuine revocation check. `auth/argument-error`
+ * is the Admin SDK's "bad token format" rejection. Both fail closed in
+ * {@link verifySessionNotRevoked}; genuine blips (`auth/internal-error`,
+ * network) still warn-and-proceed so the shop is never locked out by an
+ * Auth outage (BUG-3). Note `auth/id-token-expired` is also returned when
+ * the token is well-formed but past `exp` even if the framework's own
+ * claims check slipped it through on clock skew.
+ */
+export function isTokenExpiredOrInvalidError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code !== 'auth/id-token-expired' && code !== 'auth/argument-error') return false;
+  // `verifyIdToken` against the Auth emulator (local E2E) rejects the
+  // emulator's unsigned tokens with `auth/argument-error` — the emulator
+  // decodes claims without verifying, so the revocation re-check cannot
+  // validate here at all. That is an environment limit, not a dead token;
+  // production never runs under an emulator. Same reasoning for the
+  // expired case: an emulator token past `exp` is still a test seam token.
+  // The Functions emulator does not export FIREBASE_AUTH_EMULATOR_HOST to
+  // the functions process (it sets FIREBASE_CONFIG / GCLOUD_PROJECT), so
+  // detect any emulator host env — all are unset in production.
+  const emulatorEnvKeys = [
+    'FIREBASE_AUTH_EMULATOR_HOST',
+    'FIREBASE_DATABASE_EMULATOR_HOST',
+    'FIRESTORE_EMULATOR_HOST',
+    'FUNCTIONS_EMULATOR',
+  ];
+  if (emulatorEnvKeys.some((k) => (process.env[k] ?? '').trim().length > 0)) return false;
+  if ((process.env.GCLOUD_PROJECT ?? '').startsWith('demo-')) return false;
+  return true;
 }
 
 /** Extracts the raw callable bearer token from `Authorization: Bearer …`, '' when absent. */
@@ -110,7 +154,9 @@ export async function requireStaffAsync(request: CallableRequest): Promise<strin
  * failure mode). Same narrow fallbacks as `requireStaffAsync`: no bearer
  * token (test `.run()` seams) proceeds on verified claims with a throttled
  * warning; a non-revocation verify error (Auth blip) warns and proceeds;
- * revocation/deleted-user errors always reject.
+ * revocation/deleted-user errors always reject. Provably-dead-token errors
+ * (`auth/id-token-expired`, malformed) also reject (BUG-3): coasting on
+ * verified claims is only safe while the token might still be live.
  */
 export async function verifySessionNotRevoked(request: CallableRequest): Promise<void> {
   const rawToken = extractBearerToken(request.rawRequest);
@@ -135,6 +181,12 @@ export async function verifySessionNotRevoked(request: CallableRequest): Promise
   } catch (err) {
     if (isTokenRevokedError(err)) {
       throw new HttpsError('permission-denied', 'Session revoked. Sign in again.');
+    }
+    if (isTokenExpiredOrInvalidError(err)) {
+      // The token is provably dead (past `exp` or malformed) — there is
+      // nothing live to proceed on, so fail closed (BUG-3). A transient
+      // Auth blip still falls through to warn-and-proceed below.
+      throw new HttpsError('unauthenticated', 'Session expired. Sign in again.');
     }
     logger.warn('Staff token revocation check inconclusive; proceeding on verified claims', err);
   }

@@ -4,6 +4,8 @@ import { JSDOM } from 'jsdom';
 import {
   isTerminalOrderStatus,
   mountReceiptStatus,
+  SLOW_POLL_AFTER_SUCCESSES,
+  SLOW_POLL_MS,
   statusCopy,
   statusStepIndex,
 } from '../../app/src/kiosk/receipt-status.ts';
@@ -85,6 +87,91 @@ test('mountReceiptStatus polls getOrderStatus, updates progress, and stops on Co
 
     dispose();
   } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('PERF-3: receipt polling steps up to the slow interval after many successes', async () => {
+  // JSDOM documents report `hidden: true` (prerender), which makes
+  // mountReceiptStatus refuse to schedule polls — redefine visibility so
+  // the poll loop runs the way it does on a visible receipt tab.
+  // Fake timers drive the poll loop (D5): no real 30s wall-clock sleep.
+  const dom = new JSDOM('<!doctype html><html><body><section id="root" hidden></section></body></html>');
+  Object.defineProperty(dom.window.document, 'hidden', { value: false, configurable: true });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+
+  // Manual timer rig: capture the poller's setTimeout callbacks and fire
+  // them on demand, advancing a virtual clock past the slow interval.
+  const timers = new Map();
+  let nextId = 1;
+  let now = 0;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, { fn, at: now + (ms ?? 0) });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  const advance = async (ms) => {
+    const target = now + ms;
+    for (;;) {
+      let earliestId = null;
+      let earliestAt = Infinity;
+      for (const [id, t] of timers) {
+        if (t.at <= target && t.at < earliestAt) { earliestAt = t.at; earliestId = id; }
+      }
+      if (earliestId === null) break;
+      const entry = timers.get(earliestId);
+      timers.delete(earliestId);
+      now = entry.at;
+      entry.fn();
+      await flushMicrotasks();
+    }
+    now = target;
+    await flushMicrotasks();
+  };
+
+  try {
+    const root = dom.window.document.getElementById('root');
+    let calls = 0;
+    const dispose = mountReceiptStatus(root, {
+      docId: 'ord_789',
+      statusToken: 'abcdef1234567890ABCDEF1234567890',
+      orderType: 'Pickup',
+      pollMs: 5,
+      fetchStatus: async () => {
+        calls += 1;
+        // D3: real getOrderStatus responses always carry a clock — the
+        // stepped-up cadence must show alongside it, not only at 0.
+        return { success: true, status: 'Preparing', updatedAtMs: 1_700_000_000_000 };
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(calls, 1, 'mount polls immediately');
+
+    // Base-rate phase: polls fire every `pollMs` until the slow threshold.
+    await advance(5 * (SLOW_POLL_AFTER_SUCCESSES + 2));
+    assert.ok(calls >= SLOW_POLL_AFTER_SUCCESSES, `expected >= ${SLOW_POLL_AFTER_SUCCESSES} polls, got ${calls}`);
+    const callsAtThreshold = calls;
+    assert.match(root.querySelector('[data-track-meta]').textContent, /every 30s/, 'cadence rides alongside the Updated clock (D3)');
+
+    // Slow phase: advancing one slow interval yields at most a couple of
+    // polls — the cadence stepped up from the 5ms base rate.
+    await advance(SLOW_POLL_MS + 10);
+    assert.ok(
+      calls - callsAtThreshold <= 3,
+      `expected at most a few polls in one slow interval, got ${calls - callsAtThreshold}`,
+    );
+
+    dispose();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
     globalThis.document = prevDoc;
   }
 });

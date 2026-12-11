@@ -251,6 +251,51 @@ test('submitCheckoutOrder reuses the idempotency key for a large-cart retry afte
   assert.equal(outcome.kind, 'placed');
 });
 
+test('runtime error tripwire persists a bounded PII-free trail to localStorage (REL-2)', async () => {
+  // Uses the module-level localStorage stub above (shared with the other
+  // handoff tests), so the trail lands next to the keys they assert on.
+  localStore.delete('luna.lastRuntimeError');
+  const target = new EventTarget();
+  const prevWindow = globalThis.window;
+  const prevLocation = globalThis.location;
+  globalThis.window = target;
+  // N2: non-empty search so the pathname-only assertion below actually
+  // pins D4 — with search '' reverting storedPage() to where() would pass.
+  globalThis.location = { pathname: '/staff/', search: '?token=secret-leak-probe' };
+  const errors = [];
+  const prevError = console.error;
+  console.error = (...args) => errors.push(args);
+  const { installRuntimeErrorLog, readStoredRuntimeErrors } = await import(`../../app/src/kiosk/runtime-errors.ts?rel2=${Date.now()}`);
+  try {
+    installRuntimeErrorLog();
+    const rej = new Event('unhandledrejection');
+    rej.reason = new Error('wedged-boot');
+    target.dispatchEvent(rej);
+    const err = new Event('error');
+    err.message = 'chunk load failed';
+    err.filename = 'app.js';
+    err.lineno = 7;
+    target.dispatchEvent(err);
+  } finally {
+    console.error = prevError;
+    globalThis.window = prevWindow;
+    globalThis.location = prevLocation;
+  }
+  // Console behavior is unchanged (the F9 test below pins it).
+  assert.equal(errors.length, 2);
+  const trail = readStoredRuntimeErrors();
+  assert.equal(trail.length, 2);
+  assert.equal(trail[0].kind, 'error', 'newest entry first');
+  assert.equal(trail[0].message, 'chunk load failed');
+  assert.equal(trail[0].source, 'app.js:7');
+  // D4/N2: the persisted page is pathname-only — the query string (which
+  // could one day carry a token) never lands in localStorage.
+  assert.equal(trail[0].page, '/staff/');
+  assert.ok(!JSON.stringify(trail).includes('secret-leak-probe'), 'query string must not be persisted');
+  assert.equal(trail[1].kind, 'rejection');
+  assert.match(trail[1].message, /wedged-boot/);
+});
+
 test('runtime error tripwire logs unhandled rejections and errors with page context (audit F9)', async () => {
   const { installRuntimeErrorLog } = await import('../../app/src/kiosk/runtime-errors.ts');
   const prevWindow = globalThis.window;

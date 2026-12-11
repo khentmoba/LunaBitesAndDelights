@@ -24,30 +24,48 @@ const DAILY_REPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
  *  report is never sent. */
 export const DAILY_REPORT_RETRY_COUNT = 5;
 const SENT_CACHE_MAX_ENTRIES = 30;
-const sentDailyReportsByDb = new WeakMap<object, Map<string, number>>();
+const sentDailyReportsByDb = new WeakMap<object, Map<string, { expiresAt: number; deliveredChatIds: string[] }>>();
 
 function isSentInMemory(db: object, dateLabel: string, nowMs: number): boolean {
   const cache = sentDailyReportsByDb.get(db);
   if (!cache) return false;
-  const expiresAt = cache.get(dateLabel);
-  if (expiresAt === undefined) return false;
-  if (expiresAt <= nowMs) {
+  const entry = cache.get(dateLabel);
+  if (!entry) return false;
+  if (entry.expiresAt <= nowMs) {
     cache.delete(dateLabel);
     return false;
   }
   return true;
 }
 
-function markSentInMemory(db: object, dateLabel: string, nowMs: number): void {
+/**
+ * Chat IDs this instance delivered for `dateLabel` on its successful send
+ * (REL-3). Empty when nothing was recorded in memory; the claim shortcut
+ * merges this into the guard write so a failed sent-state persist does not
+ * lose the partial-delivery trail.
+ */
+function getSentInMemoryDeliveredChatIds(db: object, dateLabel: string): string[] {
+  const cache = sentDailyReportsByDb.get(db);
+  if (!cache) return [];
+  const entry = cache.get(dateLabel);
+  if (!entry) return [];
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(dateLabel);
+    return [];
+  }
+  return entry.deliveredChatIds;
+}
+
+function markSentInMemory(db: object, dateLabel: string, nowMs: number, deliveredChatIds: string[] = []): void {
   let cache = sentDailyReportsByDb.get(db);
   if (!cache) {
-    cache = new Map<string, number>();
+    cache = new Map<string, { expiresAt: number; deliveredChatIds: string[] }>();
     sentDailyReportsByDb.set(db, cache);
   }
-  cache.set(dateLabel, nowMs + 24 * 60 * 60 * 1000);
+  cache.set(dateLabel, { expiresAt: nowMs + 24 * 60 * 60 * 1000, deliveredChatIds: [...deliveredChatIds] });
   if (cache.size > SENT_CACHE_MAX_ENTRIES) {
-    for (const [k, exp] of cache) {
-      if (exp <= nowMs || cache.size > SENT_CACHE_MAX_ENTRIES) cache.delete(k);
+    for (const [k, entry] of cache) {
+      if (entry.expiresAt <= nowMs || cache.size > SENT_CACHE_MAX_ENTRIES) cache.delete(k);
       if (cache.size <= SENT_CACHE_MAX_ENTRIES) break;
     }
   }
@@ -200,8 +218,22 @@ export async function runDailySalesReport(
       return { status, deliveredChatIds: prevDelivered };
     }
     if (existing?.status === 'sending' && isSentInMemory(db, dateLabel, nowMs)) {
-      tx.set(guardRef, { status: 'sent', sentAt: nowMs, lastError: null }, { merge: true });
-      return { status: 'already-sent', deliveredChatIds: prevDelivered };
+      // REL-3: this instance delivered earlier but its sent-state persist
+      // failed (and the fallback delivered-chats write may have too), so
+      // the guard's persisted deliveredChatIds can lag the chats that
+      // actually received the report. Record `sent` together with the
+      // union of persisted + in-memory delivered sets instead of dropping
+      // the newly delivered chats from the trail — mirrors
+      // manual_report.ts's allDelivered merge. Reads the per-db in-memory
+      // set maintained by markSentInMemory alongside the sent marker.
+      const inMemoryDelivered = getSentInMemoryDeliveredChatIds(db, dateLabel);
+      const mergedDelivered = Array.from(new Set([...prevDelivered, ...inMemoryDelivered]));
+      tx.set(
+        guardRef,
+        { status: 'sent', sentAt: nowMs, lastError: null, deliveredChatIds: mergedDelivered },
+        { merge: true },
+      );
+      return { status: 'already-sent', deliveredChatIds: mergedDelivered };
     }
     tx.set(guardRef, { status: 'sending', claimedAt: nowMs, expireAt }, { merge: true });
     return { status, deliveredChatIds: prevDelivered };
@@ -244,7 +276,7 @@ export async function runDailySalesReport(
   }
 
   const allDelivered = Array.from(new Set([...deliveredChatIds, ...newlyDelivered]));
-  markSentInMemory(db, dateLabel, Date.now());
+  markSentInMemory(db, dateLabel, Date.now(), allDelivered);
   const sentPayload = {
     status: 'sent',
     sentAt: Date.now(),

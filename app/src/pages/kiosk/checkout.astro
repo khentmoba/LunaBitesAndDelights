@@ -507,10 +507,18 @@ function restore() {
     clearPending();
     persist();
   }
+  const previousPhone = phoneInput.value;
   nameInput.value = draft.name;
   phoneInput.value = draft.phone;
   addressInput.value = draft.address;
-  phoneTouched = false;
+  // BUG-6: keep the phone-error affordance across a map/GCash round trip.
+  // Resetting unconditionally on every pageshow hid an invalid-phone error
+  // the shopper had already seen (blurred/submitted) until they re-blurred.
+  // Preserve `phoneTouched` only when restore brings back the same value
+  // the input already held (a round trip); a changed value (first load,
+  // new order, cleared draft) resets it so a fresh form never opens with
+  // a stale error.
+  if (draft.phone !== previousPhone) phoneTouched = false;
   if ((draft.pendingDocId !== null || draft.idempotencyKey) && draft.pendingCart !== cartKey()) {
     // Before the staff role resolves, cartKey() prices a POS draft without
     // its fees, so a mismatch here may be fiction. Defer the clear until

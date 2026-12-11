@@ -328,6 +328,17 @@ test('storefront override fetches clear their abort timers when the fetch settle
   }
 });
 
+test('PERF-4: storefront override scripts cache the slim config in sessionStorage', () => {
+  for (const file of ['home-overrides.js', 'menu-overrides.js']) {
+    const src = readSrc(`../../app/src/storefront/${file}`);
+    assert.match(src, /SLIM_CACHE_KEY='luna\.storefront\.menuConfig'/, `${file} mirrors the slim doc under a stable session key`);
+    assert.match(src, /SLIM_CACHE_TTL=120000/, `${file} bounds the mirror with a 2-minute TTL`);
+    assert.match(src, /sessionStorage\.getItem\(SLIM_CACHE_KEY\)/, `${file} reads the mirror before fetching`);
+    assert.match(src, /sessionStorage\.setItem\(SLIM_CACHE_KEY/, `${file} writes fresh slim docs to the mirror`);
+    assert.match(src, /p\.doc&&p\.doc\.fields/, `${file} only trusts a well-formed cached doc`);
+  }
+});
+
 test('storefront photo loader backs off after a failure instead of re-downloading on every peek', () => {
   const src = readSrc('../../app/src/storefront/home-overrides.js');
   assert.match(src, /window\.__lunaMenuPhotosPromise=null/, 'timeout/failure clears the cached promise');

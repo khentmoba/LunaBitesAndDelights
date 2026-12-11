@@ -6,6 +6,7 @@ import {
   createKdsFeed,
   KDS_POLL_MS,
 } from '../../app/src/staff/kds-feed.ts';
+import { kdsOrderSignature } from '../../app/src/staff/kds-data.ts';
 
 // Regression tests for the 2026-12-11 read-only audit (bugs / performance /
 // reliability). Each test drives the real createKdsFeed state machine with
@@ -166,6 +167,21 @@ test('KDS unchanged live snapshot in truncated mode keeps polling engaged (audit
   assert.ok(syncCalls() > callsBefore, 'an unchanged truncated snapshot must not stop the reconcile poll');
   assert.deepEqual(feed.getSnapshot().orders.map((o) => o.id), ['new']);
   feed.dispose();
+});
+
+test('BUG-5: KDS card signatures cannot collide across field boundaries', () => {
+  // Raw `|` joins made these two different cards share a signature, and the
+  // feed skips the board rebuild on signature equality — a real change
+  // (name `A`→`A|B`, status `B|C`→`C`) would never repaint.
+  const a = { id: 'x', customerName: 'A|B', status: 'C', items: [] };
+  const b = { id: 'x', customerName: 'A', status: 'B|C', items: [] };
+  assert.notEqual(kdsOrderSignature(a), kdsOrderSignature(b));
+  // Identical orders still share a signature (the skip-rebuild path stays).
+  assert.equal(kdsOrderSignature(a), kdsOrderSignature({ ...a }));
+  // Multi-line addresses and item names with separators stay unambiguous.
+  const c = { id: 'y', customerAddress: 'Line 1\nLine 2', items: [{ name: 'Wrap: Solo', quantity: 2, price: 55 }] };
+  const d = { id: 'y', customerAddress: 'Line 1', items: [{ name: 'Wrap', variant: 'Solo\nLine 2', quantity: 2, price: 55 }] };
+  assert.notEqual(kdsOrderSignature(c), kdsOrderSignature(d));
 });
 
 test('staff showDialog guards showModal against an already-open modal (audit F1 low-confidence)', () => {

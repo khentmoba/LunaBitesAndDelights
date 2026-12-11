@@ -23,6 +23,16 @@ export interface ReceiptStatusOptions {
 }
 
 const DEFAULT_POLL_MS = 15_000;
+/**
+ * After this many successful polls the tracker spaces out (PERF-3): most
+ * orders reach Preparing/Ready within minutes, so a receipt left open for
+ * an hour otherwise costs four rate-limit transactions a minute per tab
+ * indefinitely. The step-up is modest (15s → 30s after ~5 min) — status
+ * still feels live, Refresh stays instant, and the server's per-order
+ * bucket (240/min) is untouched.
+ */
+export const SLOW_POLL_AFTER_SUCCESSES = 20;
+export const SLOW_POLL_MS = 30_000;
 
 export function normalizeOrderStatus(raw: unknown): OrderStatus {
   if (raw === 'Preparing' || raw === 'Ready' || raw === 'Completed' || raw === 'Cancelled') {
@@ -120,6 +130,7 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
   let refreshing = false;
   let errorText = '';
   let stopped = false;
+  let successfulPolls = 0;
 
   const steps: readonly { label: string; icon: string }[] = [
     { label: 'Received', icon: glyph('hourglass_top_outlined') },
@@ -181,11 +192,18 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
     });
 
     const clock = formatUpdatedClock(updatedAtMs);
+    // D3: real responses always carry a clock, so the stepped-up cadence
+    // must ride alongside it or it never shows. Base cadence stays implicit
+    // in the clock line (the initial-paint text still says 15s).
+    const slowPolling = successfulPolls >= SLOW_POLL_AFTER_SUCCESSES;
+    const baseMeta = clock || (slowPolling ? 'Auto-updates every 30s' : 'Auto-updates every 15s');
     metaEl.textContent = stopped && isTerminalOrderStatus(currentStatus)
       ? clock || 'Final status'
       : refreshing
         ? 'Checking kitchen status...'
-        : clock || 'Auto-updates every 15s';
+        : slowPolling && clock
+          ? `${clock} · Auto-updates every 30s`
+          : baseMeta;
 
     refreshBtn.disabled = refreshing || stopped;
     refreshBtn.hidden = isTerminalOrderStatus(currentStatus);
@@ -200,13 +218,17 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
     // Exponential backoff with jitter on consecutive failures (15s → 30s →
     // 60s → 120s cap, reset on success) so a down server or a shared-NAT
     // rate-limit (`resource-exhausted`) is not hammered every 15s by every
-    // open receipt tab. Success resets the ladder.
+    // open receipt tab. Success resets the ladder. After
+    // SLOW_POLL_AFTER_SUCCESSES successes the base interval steps up to
+    // SLOW_POLL_MS (PERF-3) — a long-open receipt tab no longer polls at
+    // full rate for its whole lifetime; failures keep the ladder above.
+    const baseMs = successfulPolls >= SLOW_POLL_AFTER_SUCCESSES ? Math.max(pollMs, SLOW_POLL_MS) : pollMs;
     const backoff = consecutiveErrors > 0
-      ? Math.min(pollMs * 2 ** consecutiveErrors, 120_000)
-      : pollMs;
+      ? Math.min(baseMs * 2 ** consecutiveErrors, 120_000)
+      : baseMs;
     const delay = consecutiveErrors > 0
       ? backoff + Math.floor(Math.random() * Math.min(2_000, backoff * 0.1))
-      : pollMs;
+      : baseMs;
     timer = setTimeout(() => {
       void poll();
     }, delay);
@@ -223,6 +245,7 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
       const res = await fetchStatus(opts.docId, opts.statusToken);
       if (disposed || seq !== fetchSeq) return;
       consecutiveErrors = 0;
+      successfulPolls += 1;
       if (res && res.success !== false && typeof res.status === 'string') {
         currentStatus = normalizeOrderStatus(res.status);
         updatedAtMs = typeof res.updatedAtMs === 'number' && res.updatedAtMs > 0 ? res.updatedAtMs : 0;
