@@ -528,7 +528,7 @@ export function assertClientAmountMatchesServer(request: CallableRequest, itemsT
 export const createCheckoutSession = onCall(
   // 120s: cold start + order/config reads + a stored-session re-check (10s)
   // + the PayMongo POST (10s) can exceed the 60s default; the client allows
-  // 60s (gcash.astro), so the server must outlive it.
+  // 150s (gcash.astro), so the client outlives the server.
   { secrets: [paymongoSecret], timeoutSeconds: 120 }, // #1
   async (request) => {
     // Rate-limit before any validation: malformed payloads must consume

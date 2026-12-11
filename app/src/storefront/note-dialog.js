@@ -154,9 +154,9 @@
       }
     }
     var ac = typeof AbortController === 'function' ? new AbortController() : null;
-    // 150s: the server timeout is 120s (CODING_STANDARDS.md "client outlives
-    // server") and it awaits Telegram delivery (retries up to ~31.5s worst
-    // case) after saving, so any shorter client abort could fail a stored note.
+    // 150s: the server timeout is 120s, so the client outlives it; it also
+    // awaits Telegram delivery (retries up to ~31.5s worst case) after
+    // saving, so any shorter client abort could fail a stored note.
     var tm = ac
       ? setTimeout(function () {
           ac.abort();

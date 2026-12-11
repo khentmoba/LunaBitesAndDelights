@@ -303,11 +303,11 @@ export async function placeOrder(
       customerAddress?: string;
       timestampMs?: number;
     }>('placeOrder', {
-      // 150s: the server timeout is 120s (CODING_STANDARDS.md "client
-      // outlives server") and a cold instance reads the menu config and may
-      // run two transactions; any shorter client deadline reports failure
-      // while the order can still commit (idempotent retry recovers it, at
-      // the cost of a spurious first-tap failure). Mirrors the staff callers.
+      // 150s: the server timeout is 120s, so the client outlives it (the
+      // staff-caller convention), and a cold instance reads the menu config
+      // and may run two transactions; any shorter client deadline reports
+      // failure while the order can still commit (idempotent retry recovers
+      // it, at the cost of a spurious first-tap failure).
       orderId: order.orderId,
       items: order.items,
       type: order.type,

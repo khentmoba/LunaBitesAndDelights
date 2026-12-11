@@ -17,14 +17,16 @@ export function hasStoredStaffUser(): Promise<boolean> {
     // staff-resolution forever; 2s is far above a real open+read.
     const deadline = setTimeout(() => finish(false), 2000);
     const finish = (value: boolean, db?: IDBDatabase) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(deadline);
+      // Close even when the 2s deadline already settled: a late onsuccess
+      // must not leak the connection it just opened.
       try {
         db?.close();
       } catch {
         // Ignore close errors after aborted transactions.
       }
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
       resolve(value);
     };
     try {

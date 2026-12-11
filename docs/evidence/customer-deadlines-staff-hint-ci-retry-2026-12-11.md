@@ -17,7 +17,7 @@ GCash enable) stay untouched per `docs/DEPLOYMENT_STATE.md` §8.
   the client reported failure — a spurious first-tap failure on the live
   cash order path (idempotency deduped the retry; data loss was not
   possible). Fixed, mirroring the staff 150s convention
-  (`CODING_STANDARDS.md` "client outlives server"):
+  (mirroring the staff 150s convention):
   - `placeOrder` 45 → 150 (`app/src/kiosk/order.ts`)
   - `submitFeedback` 45 → 150 (`app/src/kiosk/feedback.ts`,
     `app/src/storefront/note-dialog.js` abort 45000 → 150000)

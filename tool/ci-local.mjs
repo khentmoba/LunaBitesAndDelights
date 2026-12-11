@@ -263,7 +263,7 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
   let skippedNonInstall = 0;
 
   for (const s of j.steps) {
-    const isNpmCi = /^npm ci\b/.test(s.run.trim());
+    const isNpmCi = isNpmCiStep(s);
     if (isNpmCi) {
       if (noInstall || (!forceInstall && isDepsCurrent(s.cwd))) {
         const reason = noInstall ? '--no-install' : 'up-to-date';

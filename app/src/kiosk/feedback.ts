@@ -177,10 +177,10 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
           idempotencyKey = ''; // minted below; may throw on a CSPRNG-less WebView
         }
         if (!idempotencyKey) idempotencyKey = newIdempotencyKey();
-        // 150s: the server timeout is 120s (CODING_STANDARDS.md "client
-        // outlives server") and it awaits Telegram delivery (retries up to
-        // ~31.5s worst case) after saving, so any shorter client deadline
-        // could report failure for a note that was stored.
+        // 150s: the server timeout is 120s, so the client outlives it (the
+        // staff-caller convention); it also awaits Telegram delivery
+        // (retries up to ~31.5s worst case) after saving, so any shorter
+        // client deadline could report failure for a note that was stored.
         await callFn('submitFeedback', {
           category: selected,
           message,
