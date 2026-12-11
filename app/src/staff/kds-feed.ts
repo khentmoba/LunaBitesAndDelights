@@ -23,6 +23,18 @@ export const KDS_RECONNECT_MS = 60_000;
 export const KDS_INITIAL_FALLBACK_MS = 4_000;
 export const KDS_CACHE_FALLBACK_MS = 8_000;
 export const KDS_LOOKBACK_REFRESH_MS = 6 * 60 * 60 * 1000;
+/**
+ * Revocation heartbeat: a complete live window engages no poll, so no
+ * staff callable ever runs the server revocation check (requireStaffAsync)
+ * and a revoked/demoted staffer's stale role claim keeps the `kds_orders`
+ * listener authorized by `firestore.rules` until the ID token expires
+ * (~1h). The heartbeat calls `getActiveOrders` with `limit: 1,
+ * summaryOnly: true` every minute while in complete-live mode, bounding
+ * that exposure to ~60s at a cost of ≤2 summary reads/min/tablet. The
+ * durable fix (a revocation doc the rules can read) is owner-gated behind
+ * a coordinated rules deploy — see docs/DEPLOYMENT_STATE.md §8 A5.
+ */
+export const KDS_REVOCATION_HEARTBEAT_MS = 60_000;
 const CACHE_WRITE_THROTTLE_MS = 2_000;
 
 export type KdsFeedMode = 'connecting' | 'live' | 'cached' | 'polling' | 'offline' | 'halted';
@@ -169,6 +181,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
 
   let unsub: (() => void) | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Complete-live revocation heartbeat timer (see KDS_REVOCATION_HEARTBEAT_MS). */
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTimer: ReturnType<typeof setInterval> | null = null;
   let initialFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let cacheFallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -229,6 +243,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       clock.clearInterval(reconnectTimer);
       reconnectTimer = null;
     }
+    clearHeartbeatTimer();
   }
 
   function clearPollTimer() {
@@ -236,6 +251,65 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       clock.clearTimeout(pollTimer);
       pollTimer = null;
     }
+  }
+
+  function clearHeartbeatTimer() {
+    if (heartbeatTimer !== null) {
+      clock.clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  }
+
+  /** True in complete-live mode: listener healthy, never served from cache, window not truncated. */
+  function isCompleteLive(): boolean {
+    return !disposed && !authHalted && isLive && !fromCache && !truncated;
+  }
+
+  /**
+   * Arms the revocation heartbeat while in complete-live mode, where no
+   * poll runs. A `limit: 1, summaryOnly` getActiveOrders call forces the
+   * server-side revocation check: a revoked token rejects `auth`, which
+   * halts the feed (tearing down the listener and its rules-authorized
+   * stream) instead of lingering until token expiry. The response body is
+   * discarded — the live listener owns the board — so a successful
+   * heartbeat never publishes.
+   */
+  function armHeartbeat() {
+    if (heartbeatTimer !== null || !isCompleteLive()) return;
+    heartbeatTimer = clock.setTimeout(() => {
+      heartbeatTimer = null;
+      if (!isCompleteLive() || hidden || isOffline || !deps.isSignedIn()) {
+        // Paused (hidden/offline/signed out): re-check will re-arm on the
+        // next complete-live event. Hidden/offline return above already
+        // re-arms via ensureFallbackTimers/setOffline where needed.
+        return;
+      }
+      void runHeartbeat();
+    }, KDS_REVOCATION_HEARTBEAT_MS);
+  }
+
+  async function runHeartbeat(): Promise<void> {
+    const res = await call(
+      'getActiveOrders',
+      { includeCompleted: showCompleted, limit: 1, summaryOnly: true },
+      {
+        logoutOnAuth: false,
+        timeoutSecs: 150,
+        prefix: 'Could not load live orders',
+        offline: 'Connection error while loading live orders. Tap RETRY to sync.',
+      },
+    );
+    if (disposed || authHalted) return;
+    if (!res.ok) {
+      if (res.kind === 'auth') {
+        haltAuth(`Staff session expired or unauthorized (${res.code}). Please sign in again.`);
+      }
+      // Transient/offline failures only re-arm: the heartbeat is a bound,
+      // not a board sync, so errors never touch the painted orders.
+      armHeartbeat();
+      return;
+    }
+    armHeartbeat();
   }
 
   /** Adaptive poll interval: 20s base, doubling per consecutive failure to a 120s cap. */
@@ -263,6 +337,8 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
 
   function scheduleNextPoll() {
     clearPollTimer();
+    // Polling and the heartbeat cover disjoint modes; never arm both.
+    if (pollingEngaged()) clearHeartbeatTimer();
     if (!pollingEngaged()) return;
     pollIntervalMs = nextPollDelay();
     pollTimer = clock.setTimeout(() => {
@@ -518,8 +594,15 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
             // while live (a completed ticket would linger as Pending). Keep the
             // 20s poll reconciling `polled` from getActiveOrders; a complete
             // live window needs no poll at all.
-            if (truncated) ensureFallbackTimers();
-            else clearPollAndReconnect();
+            if (truncated) {
+              ensureFallbackTimers();
+              clearHeartbeatTimer();
+            } else {
+              clearPollAndReconnect();
+              // Complete-live: no poll runs, so arm the revocation
+              // heartbeat to bound stale-claim listener exposure (F2).
+              armHeartbeat();
+            }
           } else if (!isOffline && pollTimer === null && cacheFallbackTimer === null) {
             cacheFallbackTimer = clock.setTimeout(() => {
               cacheFallbackTimer = null;
@@ -677,6 +760,9 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       // (live and not from cache): nothing else reschedules the poll chain
       // after a hidden-tab gap, so re-arm it here when polling is engaged.
       if (pollingEngaged()) scheduleNextPoll();
+      // Complete-live mode has no poll to resume after a hidden gap; the
+      // heartbeat (paused while hidden) is what re-arms the revocation check.
+      else armHeartbeat();
       if (shouldReconnectOnVisible({ isOffline, isLive, fromCache, connecting, hiddenMs })) {
         void startLiveListener();
       }
@@ -709,6 +795,7 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     // (!isLive || fromCache) and doc changes are not guaranteed — so
     // reschedule here when polling is engaged, mirroring setHidden.
     if (pollingEngaged()) scheduleNextPoll();
+    else armHeartbeat();
   }
 
   function dispose() {

@@ -1,0 +1,86 @@
+{
+  "target": "ts",
+  "capturedAt": "2026-12-11T13:18:35.929Z",
+  "viewports": [
+    [
+      320,
+      640,
+      2
+    ],
+    [
+      390,
+      844,
+      2
+    ],
+    [
+      768,
+      1024,
+      2
+    ],
+    [
+      1440,
+      900,
+      1
+    ]
+  ],
+  "screens": [
+    {
+      "name": "kiosk-receipt",
+      "width": 320,
+      "file": "kiosk-receipt-320.png",
+      "path": "/kiosk/receipt",
+      "ready": true
+    },
+    {
+      "name": "kiosk-receipt",
+      "width": 390,
+      "file": "kiosk-receipt-390.png",
+      "path": "/kiosk/receipt",
+      "ready": true
+    },
+    {
+      "name": "kiosk-receipt",
+      "width": 768,
+      "file": "kiosk-receipt-768.png",
+      "path": "/kiosk/receipt",
+      "ready": true
+    },
+    {
+      "name": "kiosk-receipt",
+      "width": 1440,
+      "file": "kiosk-receipt-1440.png",
+      "path": "/kiosk/receipt",
+      "ready": true
+    },
+    {
+      "name": "kiosk-gcash",
+      "width": 320,
+      "file": "kiosk-gcash-320.png",
+      "path": "/kiosk/gcash",
+      "ready": true
+    },
+    {
+      "name": "kiosk-gcash",
+      "width": 390,
+      "file": "kiosk-gcash-390.png",
+      "path": "/kiosk/gcash",
+      "ready": true
+    },
+    {
+      "name": "kiosk-gcash",
+      "width": 768,
+      "file": "kiosk-gcash-768.png",
+      "path": "/kiosk/gcash",
+      "ready": true
+    },
+    {
+      "name": "kiosk-gcash",
+      "width": 1440,
+      "file": "kiosk-gcash-1440.png",
+      "path": "/kiosk/gcash",
+      "ready": true
+    }
+  ],
+  "timedOut": [],
+  "errors": []
+}

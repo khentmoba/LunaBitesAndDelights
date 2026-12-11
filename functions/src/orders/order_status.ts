@@ -103,7 +103,7 @@ export function serializeOrderStatus(data: Record<string, unknown>): PublicOrder
  * when the order was placed, and returns zero customer PII.
  */
 export const getOrderStatus = onCall(
-  // 120s like every sibling callable: this does two rate-limit transactions
+  // 120s like every sibling callable: this does a rate-limit transaction
   // plus a read, and on a cold instance the 60s platform default can kill
   // the first receipt polls mid-flight. The client deadline is 60s
   // (receipt-status.ts), so the server outlives it.
@@ -117,18 +117,19 @@ export const getOrderStatus = onCall(
       throw new HttpsError('invalid-argument', 'Valid order reference and status token are required');
     }
 
-    // Charge a high-ceiling pre-auth limiter before any order read, so an
-    // invalid-token flood (guessed docIds, no token needed) returns
-    // resource-exhausted without forcing Firestore reads at Cloud Functions
-    // speed. Every shape-valid request charges this unconditional per-IP ceiling
-    // (2400/min), valid tokens included; it sits far above legitimate receipt
-    // polling (every 15s per customer, even when many tabs share one carrier
-    // NAT) yet bounds forged-probe reads. The post-token limiter below
-    // (240/min, keyed per order) is the additional cap on token-valid polls only
-    // (A6, review R1 D4) — legit shared-IP polling is never charged against a
-    // per-IP bucket below that ceiling.
+    // The order read now precedes the pre-auth probe charge: legitimate
+    // receipt polls (every 15s per tab) previously paid a per-IP probe
+    // transaction plus the per-order transaction plus the read — two writes
+    // per poll on shared carrier-NAT buckets. The probe limiter instead
+    // charges only the token-invalid path (below), where it still bounds a
+    // forged-token flood at 2400/min/IP; token-valid polls pay only the
+    // per-order limiter. Trade-off: the read is no longer bounded by the
+    // probe bucket up front — function concurrency (maxInstances 10) is the
+    // bound until the probe charge fires, same as every other callable.
     const probeIp = clientIpFromRequest(request.rawRequest) || 'unknown';
-    await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
+    const chargeProbe = async (): Promise<void> => {
+      await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
+    };
 
     // Verify the 192-bit status token before charging the success limiter: an
     // invalid-token flood must not burn writes or share the post-token bucket
@@ -138,11 +139,13 @@ export const getOrderStatus = onCall(
     // out ~60 legitimate tabs before `resource-exhausted` breaks the tracker.
     const snap = await getFirestore().collection('orders').doc(docId).get();
     if (!snap.exists) {
+      await chargeProbe();
       throw new HttpsError('not-found', 'Order status not available');
     }
 
     const data = snap.data() as Record<string, unknown>;
     if (!verifyStatusToken(data.statusToken, statusToken)) {
+      await chargeProbe();
       throw new HttpsError('not-found', 'Order status not available');
     }
 

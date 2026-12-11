@@ -59,23 +59,24 @@ function fakeDb(accounts = {}) {
 }
 
 describe('reset-staff-credentials script', () => {
-  test('parses the documented flags', () => {
-    assert.deepEqual(parseArgs(['--username', 'admin', '--role', 'admin', '--pin', '654321']), {
+  test('parses the documented flags (secrets stay in the environment, F12)', () => {
+    assert.deepEqual(parseArgs(['--username', 'admin', '--role', 'admin']), {
       username: 'admin',
       role: 'admin',
-      pin: '654321',
     });
   });
 
+  test('parseArgs refuses secret flags instead of leaking them via argv (F12)', () => {
+    // A --password/--pin flag lands in shell history and the process list;
+    // the env path (STAFF_PASSWORD / STAFF_PIN) is the only accepted form.
+    assert.throws(() => parseArgs(['--username', 'admin', '--pin', '654321']), /not accepted/);
+    assert.throws(() => parseArgs(['--username', 'admin', '--password', 'hunter2hunter']), /not accepted/);
+    assert.throws(() => parseArgs(['--password']), /not accepted/);
+  });
+
   test('parseArgs throws when a flag value is missing instead of falling back to env credentials', () => {
-    assert.throws(() => parseArgs(['--username', 'admin', '--pin']), /Missing value for --pin/);
-    assert.throws(() => parseArgs(['--password', '--pin', '123456']), /Missing value for --password/);
-    assert.throws(() => parseArgs(['--role']), /Missing value for --role/);
-    // A secret value may itself start with --; only the known flags count as missing.
-    assert.deepEqual(parseArgs(['--username', 'admin', '--password', '--str0ng-pa55']), {
-      username: 'admin',
-      password: '--str0ng-pa55',
-    });
+    assert.throws(() => parseArgs(['--username', 'admin', '--role']), /Missing value for --role/);
+    assert.throws(() => parseArgs(['--role', '--username', 'admin']), /Missing value for --role/);
   });
 
   test('refuses a PIN that another account already uses', async () => {

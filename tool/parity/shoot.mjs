@@ -40,14 +40,17 @@ const SCREENS = [
   { name: 'kiosk-cart-empty', path: '/kiosk/cart' },
   { name: 'kiosk-cart', path: '/kiosk/cart?cart=1' },
   { name: 'kiosk-checkout', path: '/kiosk/checkout?cart=1' },
-  { name: 'kiosk-receipt', path: '/kiosk/receipt', session: () => ({ 'luna.receipt': TS_RECEIPT }) },
-  { name: 'kiosk-gcash', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), script: 'window.open = () => null;', callables: () => ({ createCheckoutSession: { checkoutUrl: 'https://checkout.paymongo.com/cs_parity', checkoutSessionId: 'cs_parity' } }) },
+  // `ready` selectors prove the fixture painted (not the redirect target):
+  // the receipt headline and the GCash summary/ready button only exist once
+  // the seeded handoff was accepted.
+  { name: 'kiosk-receipt', path: '/kiosk/receipt', session: () => ({ 'luna.receipt': TS_RECEIPT }), ready: '[data-headline]' },
+  { name: 'kiosk-gcash', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), script: 'window.open = () => null;', callables: () => ({ createCheckoutSession: { checkoutUrl: 'https://checkout.paymongo.com/cs_parity', checkoutSessionId: 'cs_parity' } }), ready: '[data-summary]' },
   { name: 'kiosk-checkout-delivery', path: '/kiosk/checkout?cart=1', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }) },
   { name: 'staff-console', path: '/kiosk/menu?staff=1', settle: 4000, session: () => ({}), script: "addEventListener('load', () => setTimeout(() => document.querySelector('[data-console]')?.click(), 1500));" },
   { name: 'kiosk-map', path: '/kiosk/map', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), script: () => MAP_STUBS },
   { name: 'staff-login', path: '/staff/' },
   { name: 'staff-payments', path: '/staff/payments?staff=1', settle: 7000 },
-  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }) },
+  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }), ready: '[data-summary]' },
   { name: 'staff-kds', path: '/staff/kds?staff=1', ready: '.kds [data-board] [data-list]' },
   { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', settle: 7000 },
   { name: 'staff-analytics', path: '/staff/analytics?staff=1', settle: 7000 },
@@ -62,8 +65,10 @@ const TS_CART = [
 ];
 
 // What flutter_preview.dart passes ReceiptPage and GCashCheckoutPage for
-// ?push=receipt and ?push=gcash. The TypeScript pages read the same values from
-// sessionStorage, where checkout leaves them.
+// ?push=receipt and ?push=gcash. Receipt/pending hand-offs are durable
+// (localStorage, {at, value} envelope, 2h TTL): seeding the legacy
+// sessionStorage form made the pages drop the fixture and redirect, so the
+// capture silently painted the menu/checkout screen instead.
 const TS_ITEMS = TS_CART.map(({ name, variant, price, quantity }) => ({ name, variant, price, quantity }));
 const TS_RECEIPT = {
   orderNumber: 'LU-261115-001', customerName: 'Ana Reyes', customerAddress: 'Purok 5, Poblacion Magallanes',
@@ -184,7 +189,13 @@ try {
         await s.send('Page.addScriptToEvaluateOnNewDocument', { source: `sessionStorage.setItem('luna.cart', ${JSON.stringify(JSON.stringify(TS_CART))})` });
       }
       if (screen.session) {
-        const writes = Object.entries(screen.session()).map(([k, v]) => `sessionStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(JSON.stringify(v))});`);
+        // luna.receipt / luna.pending are durable hand-offs (see handoff.ts):
+        // seed them in localStorage with the {at, value} envelope; every
+        // other key is a plain sessionStorage draft/cart string.
+        const DURABLE = new Set(['luna.receipt', 'luna.pending']);
+        const writes = Object.entries(screen.session()).map(([k, v]) => DURABLE.has(k)
+          ? `localStorage.setItem(${JSON.stringify(k)}, JSON.stringify({ at: Date.now(), value: ${JSON.stringify(v)} }));`
+          : `sessionStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(JSON.stringify(v))});`);
         await s.send('Page.addScriptToEvaluateOnNewDocument', { source: writes.join('') + (typeof screen.script === 'function' ? screen.script() : screen.script ?? '') });
       }
       if (screen.callables) {

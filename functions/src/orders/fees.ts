@@ -190,7 +190,9 @@ export function normalizeStoredFees(raw: unknown): OrderFee[] {
  */
 // 120s: the client deadline is 150s (kds.ts) so the client outlives the server.
 export const updateOrderFees = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const uid = await requireStaffAsync(request);
+  // Fee edits are mutations: fail closed on an inconclusive revocation
+  // check so a revoked staffer cannot charge fees during an Auth outage.
+  const uid = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   await enforceFixedWindowRateLimit(
     `staff:fees:${uid}`,
     60,

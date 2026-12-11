@@ -21,7 +21,7 @@ globalThis.localStorage = {
 const { resolvePicks, displayPrice, hasFromPrice } = await import('../../app/src/kiosk/preselect.ts');
 const { cart, peso } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
-const { isPaymentUrl } = await import('../../app/src/kiosk/payment-host.ts');
+const { isPaymentUrl, isStaleCheckoutOrderError } = await import('../../app/src/kiosk/payment-host.ts');
 const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
 const { validReceipt, validPending, normalizeDraft, load: loadHandoff, save: saveHandoff, RECEIPT: RECEIPT_KEY, PENDING: PENDING_KEY, DRAFT: DRAFT_KEY, DURABLE_TTL_MS } = await import('../../app/src/kiosk/handoff.ts');
 const fees = await import('../../app/src/kiosk/fees.ts');
@@ -124,6 +124,35 @@ test('haversine stays finite for identical and antipodal-jitter coordinates', ()
   // Without clamping `a` to [0, 1], this near-antipodal pair yields a > 1 and NaN.
   const jitter = order.haversine(57.83067566547953, 65.17280422360261, -57.83067557561815, 245.17280407305347);
   assert.ok(Number.isFinite(jitter) && jitter > 20000);
+});
+
+test('F3: GCash classifies every server stale-order refusal as a bounce, never RETRY', () => {
+  // Each server refusal below is verbatim from functions/src/payments/
+  // create_checkout.ts (invalid-argument pricing + failed-precondition
+  // state). The page must bounce to checkout for all of them; anything
+  // retryable stays on the error screen.
+  for (const msg of [
+    'Invalid variant for S3 – Shawarma Rice',
+    'invalid variant for Milo Craze (Oreo)',
+    'Unknown item: Ghost',
+    'Price mismatch for S3 – Shawarma Rice (Solo)',
+    'Menu prices changed. Please review your order total and try again.',
+    'Persisted order total mismatch',
+    'Order payment session has expired',
+    'Order is cancelled',
+    'Order is already completed',
+    'GCash payment is not available yet. Please pay with cash.',
+    'Checkout session is only available for GCash orders',
+  ]) {
+    assert.equal(isStaleCheckoutOrderError(msg), true, `stale refusal bounces: ${msg}`);
+  }
+  // Already-paid must NOT bounce-and-clear: the callable succeeds with
+  // alreadyPaid so the receipt path runs; if it ever surfaced as an error
+  // the page must not discard a paid order's pending state.
+  assert.equal(isStaleCheckoutOrderError('Order is already paid'), false);
+  // Transient/network failures stay retryable.
+  assert.equal(isStaleCheckoutOrderError('Network request failed'), false);
+  assert.equal(isStaleCheckoutOrderError(''), false);
 });
 
 test('normalizeDraft repairs corrupt checkout drafts instead of wedging the map or checkout', () => {
@@ -594,9 +623,9 @@ test('GCash kill-switch refusal bounces to checkout instead of looping on RETRY 
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
   // The server's kill-switch refusal must classify as a stale order (the same
   // branch that clears pending and navigates to checkout); otherwise RETRY
-  // re-calls createCheckoutSession and re-fails forever.
-  assert.match(src, /const isStaleOrder = [^\n]*GCash payment is not available yet/);
-  assert.match(src, /const isStaleOrder = [^\n]*Please pay with cash/);
+  // re-calls createCheckoutSession and re-fails forever. The classifier lives
+  // in payment-host.ts (unit-tested above); the page wires it into the bounce.
+  assert.match(src, /const isStaleOrder = isStaleCheckoutOrderError\(message\);/);
   assert.match(src, /if \(isStaleOrder\) \{[\s\S]*?save\(PENDING, null\);[\s\S]*?location\.replace\('\/kiosk\/checkout\/'\);/);
 });
 

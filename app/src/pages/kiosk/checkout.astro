@@ -258,7 +258,7 @@ body { overflow: hidden; }
 import { cart, peso } from '../../kiosk/cart';
 import { $, esc } from '../../kiosk/dom';
 import { openFeeSheet } from '../../kiosk/fee-sheet';
-import { feesTotal, normalizeFeeList, type OrderFee } from '../../kiosk/fees';
+import { feesTotal, normalizeFeeList, sameFeeList, type OrderFee } from '../../kiosk/fees';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, resolveStaffCheckoutSync, save, type CheckoutDraft } from '../../kiosk/handoff';
@@ -488,10 +488,20 @@ function renderForm() {
   renderFees();
 }
 
-/** Runs on first load and when the page comes back from the map or GCash. */
+/**
+ * Runs on first load and when the page comes back from the map or GCash.
+ * A blocked-storage device persists nothing, so with no saved draft the
+ * live input values are the only copy of what was typed: preserve them
+ * instead of blanking the fields on the staff-resolution re-restore.
+ */
 function restore() {
   const saved = normalizeDraft(load(DRAFT));
   draft = { ...fresh(), ...saved };
+  if (!saved) {
+    draft.name = nameInput.value;
+    draft.phone = phoneInput.value;
+    draft.address = addressInput.value;
+  }
   draft.fees = normalizeFeeList(draft.fees);
   if (isStaff && !saved) {
     draft.orderType = 'Walk-In';
@@ -636,7 +646,14 @@ $('[data-add-fee]').addEventListener('click', () => {
     saveLabel: 'USE THESE FEES',
   }).then((next) => {
     if (!next) return;
-    draft.fees = next;
+    // Unchanged fees keep the idempotency state: saving the sheet without
+    // touching a line must not discard the key of a committed-but-unacked
+    // submit, or the retry mints a second live order. Mirrors the KDS twin
+    // (staff/kds.ts editFees). A changed fee list clears pending below and
+    // the resubmit mints a fresh order at the new total.
+    const cleaned = normalizeFeeList(next);
+    if (sameFeeList(cleaned, current)) return;
+    draft.fees = cleaned;
     clearPending();
     persist();
     renderForm();
