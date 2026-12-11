@@ -19,6 +19,21 @@ export function probeRateKey(ip: string): string {
   return `${STATUS_PROBE_KEY_PREFIX}${ip || 'unknown'}`;
 }
 
+/**
+ * Probe bucket for a request whose client IP could not be derived. Keyed by
+ * the (shape-valid) docId instead of the shared 'unknown' fallback so one
+ * misconfigured source cannot exhaust the bucket for every no-IP caller
+ * (P3-4): each guessed docId gets its own ceiling, while a flood against a
+ * single docId is still capped. Forged probes for random docIds each open a
+ * fresh bucket, but every such probe still costs the attacker a Firestore
+ * read and hits the function deadline — the same exposure as any callable
+ * behind maxInstances 10; the shared bucket no longer creates a shop-wide
+ * lockout as a side effect. (pure, testable)
+ */
+export function probeRateKeyFor(docId: string): string {
+  return `${STATUS_PROBE_KEY_PREFIX}doc:${docId || 'unknown'}`;
+}
+
 export const STATUS_DOC_KEY_PREFIX = 'order_status:doc:';
 
 /**
@@ -126,9 +141,13 @@ export const getOrderStatus = onCall(
     // per-order limiter. Trade-off: the read is no longer bounded by the
     // probe bucket up front — function concurrency (maxInstances 10) is the
     // bound until the probe charge fires, same as every other callable.
-    const probeIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+    const probeIp = clientIpFromRequest(request.rawRequest);
+    // P3-4: with no derivable IP the probe bucket keys on docId rather than
+    // one shared 'unknown' bucket, so a forged flood from any no-IP source
+    // cannot 429 legitimate receipt polls behind the same misconfiguration.
     const chargeProbe = async (): Promise<void> => {
-      await enforceFixedWindowRateLimit(probeRateKey(probeIp), STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
+      const key = probeIp ? probeRateKey(probeIp) : probeRateKeyFor(docId);
+      await enforceFixedWindowRateLimit(key, STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
     };
 
     // Verify the 192-bit status token before charging the success limiter: an

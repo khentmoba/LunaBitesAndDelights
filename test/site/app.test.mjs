@@ -502,8 +502,8 @@ test('every menu row carries a kiosk pick and a photo path', () => {
 test('notice pages render expected headings, links, and inline styles', () => {
   const cases = [
     { file: join(root, 'build', 'app', '404.html'), heading: 'Page not found', links: ['/kiosk/menu/', '/menu/', '/'] },
-    { file: join(root, 'build', 'app', 'payment', 'cancel', 'index.html'), heading: 'GCash payment cancelled', links: ['/kiosk/menu/', '/'] },
-    { file: join(root, 'build', 'app', 'payment', 'success', 'index.html'), heading: 'GCash payment received', links: ['/kiosk/menu/', '/'] },
+    { file: join(root, 'build', 'app', 'payment', 'cancel', 'index.html'), heading: 'GCash payment cancelled', links: ['/kiosk/gcash/', '/kiosk/menu/', '/'] },
+    { file: join(root, 'build', 'app', 'payment', 'success', 'index.html'), heading: 'GCash payment received', links: ['/kiosk/gcash/', '/kiosk/menu/', '/'] },
   ];
   for (const c of cases) {
     const html = readFileSync(c.file, 'utf8');
@@ -511,6 +511,17 @@ test('notice pages render expected headings, links, and inline styles', () => {
     assert.equal(doc.querySelector('h1')?.textContent, c.heading);
     assert.equal(doc.querySelector('link[rel="icon"]')?.getAttribute('href'), '/img/favicon-32.png');
     assert.deepEqual([...doc.querySelectorAll('.actions a')].map((a) => a.getAttribute('href')), c.links);
+    // The payment pages' first link is the guarded resume action: it stays
+    // hidden until the page script confirms a durable GCash handoff, so the
+    // static render never strands a shopper without a receipt path — nor
+    // offers one to visitors who never paid.
+    const resume = doc.querySelector('[data-resume]');
+    if (resume) {
+      assert.equal(resume.hasAttribute('hidden'), true, `${c.file} hides the resume link until a handoff is confirmed`);
+      assert.match(html, /\[data-resume\]\[hidden\]\{display:none\}/, `${c.file} keeps the hidden rule that defeats .btn's display:flex`);
+    } else {
+      assert.ok(c.links[0] !== '/kiosk/gcash/', `${c.file} unexpectedly lost its resume link`);
+    }
     assert.ok(inlineStyleOf(html).includes('.card{'), `${c.file} keeps inline card styles`);
   }
 });

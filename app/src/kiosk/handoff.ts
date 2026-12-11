@@ -247,6 +247,52 @@ export function validPending(value: unknown): value is PendingPayment {
 }
 
 /**
+ * Blanks the shopper-facing fields of a stored draft while keeping its
+ * submitted-state anchors (`pendingDocId`, `pendingNumber`, `pendingCart`,
+ * `idempotencyKey`, plus `fees` — half of the `pendingCart` fingerprint).
+ * The splash uses this at a new-customer boundary: an abandoned draft must
+ * not pre-fill the next shopper (P3-3), but a submit that committed
+ * server-side and lost its ack must still dedupe on retry — checkout mints
+ * a fresh idempotency key only when the anchors are gone or stale, so
+ * wiping them here would mint a second live order. Everything
+ * customer-specific (name/phone/address, location pin, distance, order
+ * type) resets to the fresh defaults; the payment method resolves through
+ * `normalizeDraft`'s own rule so a GCash anchor survives intact. Fees are
+ * staff-only input that `effectiveFees()` already hides from shoppers, so
+ * carrying them through costs no privacy and keeps a POS retry's
+ * fingerprint identical.
+ * Returns null when there is no stored draft to blank.
+ */
+export function blankDraftForNextShopper(raw: unknown): CheckoutDraft | null {
+  const draft = normalizeDraft(raw);
+  if (!draft) return null;
+  const blanked: CheckoutDraft = {
+    name: '',
+    phone: '',
+    address: '',
+    orderType: 'Pickup',
+    paymentMethod: draft.paymentMethod,
+    lat: STORE.lat,
+    lng: STORE.lng,
+    pinned: false,
+    distance: 0,
+    pendingDocId: draft.pendingDocId,
+    pendingNumber: draft.pendingNumber,
+    ...(draft.pendingCart !== undefined ? { pendingCart: draft.pendingCart } : {}),
+    ...(draft.idempotencyKey !== undefined ? { idempotencyKey: draft.idempotencyKey } : {}),
+    ...(draft.gcashCancelled !== undefined ? { gcashCancelled: draft.gcashCancelled } : {}),
+    // Fees are half of the dedupe identity: cartKey() fingerprints cart +
+    // effectiveFees(), so a staff POS draft that lost its ack must keep its
+    // fees or the retry mismatches pendingCart and duplicates the order
+    // (review D4, the staff leg of D1). It also matches checkout.astro's
+    // invariant that the draft itself keeps its fees either way — fees
+    // never reach shoppers because effectiveFees() is [] for non-staff.
+    ...(draft.fees !== undefined ? { fees: draft.fees } : {}),
+  };
+  return blanked;
+}
+
+/**
  * Decides how checkout should handle a `watchStaff` update.
  * While a submission is in flight (`loading`), staff state changes are deferred
  * so neither `isStaff` nor `loading` mutates before `placeOrder` settles.

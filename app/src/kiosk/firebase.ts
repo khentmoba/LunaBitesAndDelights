@@ -9,6 +9,7 @@ import type { FirebaseApp } from 'firebase/app';
 import type { Auth } from 'firebase/auth';
 import type { Firestore } from 'firebase/firestore';
 import type { Functions } from 'firebase/functions';
+import { errorMessageOf, recordRuntimeError } from './runtime-errors.ts';
 
 // Emulator ports: build-time env (astro.config.mjs define) overrides the
 // firebase.json defaults for manual runs; the CDP serve-time rewrite
@@ -50,7 +51,17 @@ export function firebaseApp(): Promise<FirebaseApp> {
           const { initializeAppCheck, ReCaptchaEnterpriseProvider } = await import('firebase/app-check');
           initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
         } catch (e: unknown) {
+          // P3-2: fail-open stays (shoppers are never blocked by a broken
+          // site key), but leave an ops-visible trace instead of a console
+          // warn nobody sees: the staff gate surfaces the persisted trail.
           console.warn('AppCheck activation failed', e);
+          recordRuntimeError({
+            at: Date.now(),
+            kind: 'error',
+            page: location.pathname,
+            message: `AppCheck activation failed: ${errorMessageOf(e)}`,
+            source: '',
+          });
         }
       }
     }

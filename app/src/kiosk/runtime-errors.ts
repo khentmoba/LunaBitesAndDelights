@@ -28,6 +28,33 @@ export interface StoredRuntimeError {
 }
 
 /**
+ * Persists one diagnostics entry onto the same bounded, PII-free trail the
+ * tripwire uses. Callers outside the tripwire (e.g. App Check activation
+ * failures, which are caught locally and must not fail the shop visit) use
+ * this to leave an ops-visible trace on the staff gate without changing
+ * behavior. Never throws: storage failures stay console-only.
+ */
+export function recordRuntimeError(entry: StoredRuntimeError): void {
+  try {
+    const trail = [entry, ...readStoredRuntimeErrors()].slice(0, MAX_STORED_RUNTIME_ERRORS);
+    localStorage.setItem(LAST_RUNTIME_ERROR_KEY, JSON.stringify(trail));
+  } catch {
+    // Storage unavailable (private mode/quota): diagnostics stay console-only.
+  }
+}
+
+/** Formats an unknown thrown value for the persisted trail (never throws). */
+export function errorMessageOf(reason: unknown): string {
+  if (reason instanceof Error) return `${reason.name}: ${reason.message}`;
+  if (typeof reason === 'string') return reason;
+  try {
+    return String(reason);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+/**
  * Reads the persisted runtime-error trail ([] when absent/unreadable).
  * Exported for tests and the staff-visible surfacing below (D5); the
  * tripwire's own bounded write path reads through it today.
@@ -47,31 +74,12 @@ export function readStoredRuntimeErrors(): StoredRuntimeError[] {
   }
 }
 
-function errorMessageOf(reason: unknown): string {
-  if (reason instanceof Error) return `${reason.name}: ${reason.message}`;
-  if (typeof reason === 'string') return reason;
-  try {
-    return String(reason);
-  } catch {
-    return 'unknown error';
-  }
-}
-
 /** Drops the persisted trail (staff dismissed the surfacing banner). */
 export function clearStoredRuntimeErrors(): void {
   try {
     localStorage.removeItem(LAST_RUNTIME_ERROR_KEY);
   } catch {
     // Storage unavailable (private mode/quota): nothing to clear.
-  }
-}
-
-function recordRuntimeError(entry: StoredRuntimeError): void {
-  try {
-    const trail = [entry, ...readStoredRuntimeErrors()].slice(0, MAX_STORED_RUNTIME_ERRORS);
-    localStorage.setItem(LAST_RUNTIME_ERROR_KEY, JSON.stringify(trail));
-  } catch {
-    // Storage unavailable (private mode/quota): diagnostics stay console-only.
   }
 }
 
