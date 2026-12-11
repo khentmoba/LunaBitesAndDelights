@@ -1,1 +1,0 @@
-Fix audit findings: 44px category chips, legacy handoff TTL drop, menuPublic self-seed removal, oldest-first stale sweep, local secret scan, PIN-pepper note
