@@ -116,7 +116,13 @@ export function shouldNotifyKitchen(
 ): boolean {
   return Boolean(
     after &&
+    // Never announce finished food: a GCash order staff-completed while
+    // AWAITING_PAYMENT becomes visible again when payment settles, and
+    // isOrderVisibleInKds alone would fire a "please prepare" alert for an
+    // order that is already done (BUG-4). Mirrors the reconciler's
+    // terminal-status exclusions.
     after.status !== 'Cancelled' &&
+    after.status !== 'Completed' &&
     isOrderVisibleInKds(after) &&
     (!before || !isOrderVisibleInKds(before)),
   );

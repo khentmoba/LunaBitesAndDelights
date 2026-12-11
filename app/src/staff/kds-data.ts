@@ -149,16 +149,21 @@ export function preservePolledOnTruncatedLive(
 
 export const isClosedKdsStatus = (status: unknown): boolean => status === 'Completed' || status === 'Cancelled';
 
-/** One order's signature. Fields are joined raw, so a multi-line address can
- *  contain '\n' — callers must not split a joined board signature back apart. */
+/** One order's signature. Fields are JSON-encoded (BUG-5): raw `|`/`\n`
+ *  joins let free-text values (name/phone/address) collide across field
+ *  boundaries — e.g. name `A|B` + status `C` vs name `A` + status `B|C` —
+ *  and a false signature match suppresses the board rebuild. JSON.stringify
+ *  of the field array is unambiguous, and whole-board signatures never need
+ *  splitting back apart. */
 export function kdsOrderSignature(o: KdsOrder): string {
-  const items = (o.items ?? [])
-    .map((i) => `${i.name ?? ''}:${i.variant ?? ''}:${i.quantity ?? i.qty ?? 1}:${i.price ?? ''}`)
-    .join(',');
-  const fees = (o.fees ?? [])
-    .map((f) => `${f.label ?? ''}:${f.amount ?? 0}`)
-    .join(',');
-  return [
+  const items = (o.items ?? []).map((i) => [
+    i.name ?? '',
+    i.variant ?? '',
+    i.quantity ?? i.qty ?? 1,
+    i.price ?? '',
+  ]);
+  const fees = (o.fees ?? []).map((f) => [f.label ?? '', f.amount ?? 0]);
+  return JSON.stringify([
     o.id ?? '',
     o.orderNumber ?? '',
     o.status ?? '',
@@ -177,7 +182,7 @@ export function kdsOrderSignature(o: KdsOrder): string {
     o.sortTime ?? '',
     items,
     fees,
-  ].join('|');
+  ]);
 }
 
 /** Whole-board signature: per-order signatures joined with '\n'. */
