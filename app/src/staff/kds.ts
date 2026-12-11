@@ -264,8 +264,9 @@ ${staffNav('kds', getStaff())}
     updating.add(orderId);
     renderBoard();
     try {
-      // 60s like the status sibling above: a fee save that lands server-side
-      // must not report failure when a cold instance exceeds the 15s default.
+      // 150s like the status sibling above: outlives the 120s server
+      // timeout so a fee save that lands server-side is not reported failed
+      // on a cold instance.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean; totalAmount?: number }>(
         'updateOrderFees',
         {
