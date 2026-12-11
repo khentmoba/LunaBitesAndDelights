@@ -136,7 +136,8 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     const res = await staffCall<{ success?: boolean; error?: string; exceptions?: PaymentException[]; hasMore?: boolean }>(
       'getPaymentExceptions',
       { status: filter },
-      { timeoutSecs: 60, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
+      // 150s: outlives the 120s server timeout on a cold instance.
+      { timeoutSecs: 150, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
     );
     if (disposed || seq !== fetchSeq) return;
     if (!res.ok) {
@@ -166,9 +167,9 @@ export function mountPayments(root: HTMLElement, getStaff: () => Staff | null): 
     const res = await staffCall<{ success?: boolean; status?: string }>(
       'resolvePaymentException',
       { sessionId: ex.sessionId },
-      // 60s like the sibling fetch: a cold instance can exceed callFn's 15s
-      // default and spuriously fail an otherwise-successful resolve.
-      { timeoutSecs: 60, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
+      // 150s like the sibling fetch: outlives the 120s server timeout so a
+      // cold-instance resolve is not reported failed after landing.
+      { timeoutSecs: 150, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
     );
     if (resolvingId === ex.id) resolvingId = null;
     if (disposed) return;

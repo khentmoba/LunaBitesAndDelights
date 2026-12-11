@@ -134,7 +134,8 @@ export function normalizePaymentExceptionDoc(id: string, data: Record<string, an
  * take down the reconciliation reader: it reads no secret.
  */
 // 120s: the fallback pages up to 1000 docs on a cold instance; the staff
-// clients allow 60s (payments.ts, dashboard.ts), so the server outlives them.
+// clients allow 150s (payments.ts, dashboard.ts), so a slow scan completes
+// client-side too.
 export const getPaymentExceptions = onCall({ timeoutSeconds: 120 }, async (request) => {
   await requireStaffAsync(request);
   const rawStatus = typeof request.data?.status === 'string' ? request.data.status.trim().toUpperCase() : 'OPEN';

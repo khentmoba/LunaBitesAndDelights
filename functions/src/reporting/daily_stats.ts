@@ -47,11 +47,23 @@ function backfillCacheFor(db: object): BackfillCacheEntry {
  * Mirrors lifetime_report.ts's bounded doc-ID scan; the derived-views
  * backfill retires this path entirely.
  */
+/**
+ * Fields the fallback paths actually read (`orderDateLabel` needs
+ * `dateLabel`/`timestamp`; `contributionOf`/`isCountableOrder` and the
+ * aggregator need status/payment fields, totals, and items). `.select()`
+ * projection cuts the bytes read by every pre-backfill fallback scan; the
+ * KDS fallback deliberately does NOT project (it renders full order docs).
+ */
+export const FALLBACK_ORDER_FIELDS = [
+  'dateLabel', 'timestamp', 'status', 'paymentMethod', 'paymentStatus',
+  'type', 'entryType', 'totalAmount', 'items',
+];
+
 export async function scanOrdersForDate(
   db: Firestore,
   dateLabel: string,
 ): Promise<QueryDocumentSnapshot[]> {
-  const base: Query = db.collection('orders').orderBy(FieldPath.documentId());
+  const base: Query = db.collection('orders').orderBy(FieldPath.documentId()).select(...FALLBACK_ORDER_FIELDS);
   const docs: QueryDocumentSnapshot[] = [];
   let lastDoc: QueryDocumentSnapshot | null = null;
   for (let page = 0; page < MAX_FALLBACK_PAGES; page++) {

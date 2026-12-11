@@ -206,9 +206,9 @@ ${staffNav('kds', getStaff())}
     updating.add(orderId);
     renderBoard();
     try {
-      // 60s like the sibling KDS fetch/poll: the callable itself defaults to
-      // 60s server-side and cold instances routinely exceed callFn's 15s
-      // default, which would report failure for a status write that landed.
+      // 150s, outliving the 120s server timeout like the sibling KDS
+      // fetch/poll: a cold instance can exceed callFn's 15s default, which
+      // would report failure for a status write that landed.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean }>(
         'updateOrderStatus',
         {
@@ -216,7 +216,7 @@ ${staffNav('kds', getStaff())}
           status,
           ...(cancellationReason ? { cancellationReason } : {}),
         },
-        { timeoutSecs: 60, logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
+        { timeoutSecs: 150, logoutOnAuth: false, offline: 'Failed to update status. Connection error.' },
       );
       if (disposed) return;
       if (!res.ok) {
@@ -264,15 +264,16 @@ ${staffNav('kds', getStaff())}
     updating.add(orderId);
     renderBoard();
     try {
-      // 60s like the status sibling above: a fee save that lands server-side
-      // must not report failure when a cold instance exceeds the 15s default.
+      // 150s like the status sibling above: outlives the 120s server
+      // timeout so a fee save that lands server-side is not reported failed
+      // on a cold instance.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean; totalAmount?: number }>(
         'updateOrderFees',
         {
           orderId,
           fees: fees.map((f) => ({ label: f.label, amount: f.amount })),
         },
-        { timeoutSecs: 60, logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
+        { timeoutSecs: 150, logoutOnAuth: false, offline: 'Failed to save fees. Connection error.' },
       );
       if (disposed) return;
       if (!res.ok) {
@@ -317,11 +318,12 @@ ${staffNav('kds', getStaff())}
       const res = await staffCall<{ success?: boolean; alreadySent?: boolean; inFlight?: boolean }>(
         'sendOrderNotification',
         { orderDocId: orderId, orderNumber: String(o.orderNumber ?? orderId) },
-        // Match the server callable's 120s timeout: a split Telegram delivery
-        // can legitimately take ~86s worst-case, far beyond the 15s default,
-        // and a client-side deadline would report failure for a send that
-        // still lands (the card stays disabled via `updating` meanwhile).
-        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.', timeoutSecs: 120 },
+        // Outlive the server callable's 120s timeout: a split Telegram
+        // delivery can legitimately take ~86s worst-case, far beyond the
+        // 15s default, and a client-side deadline would report failure
+        // for a send that still lands (the card stays disabled via
+        // `updating` meanwhile).
+        { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.', timeoutSecs: 150 },
       );
       if (disposed) return;
       if (!res.ok) {
@@ -680,6 +682,11 @@ ${staffNav('kds', getStaff())}
       const onPrintChange = (e: MediaQueryListEvent) => {
         if (!e.matches) cleanup();
       };
+      // Browsers that fire neither `afterprint` nor the print-media change
+      // on cancel would leave the board in print-only presentation until the
+      // fallback. Returning focus to the window after the synchronous
+      // `window.print()` return is a reliable "dialog is gone" signal.
+      const onWindowFocus = () => cleanup();
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
@@ -688,13 +695,19 @@ ${staffNav('kds', getStaff())}
         document.body.classList.remove('is-printing-slip');
         printHost?.remove();
         window.removeEventListener('afterprint', cleanup);
+        window.removeEventListener('focus', onWindowFocus);
         printMq.removeEventListener('change', onPrintChange);
       };
       activePrintCleanup = cleanup;
       window.addEventListener('afterprint', cleanup);
+      window.addEventListener('focus', onWindowFocus);
       printMq.addEventListener('change', onPrintChange);
       d.close();
       window.print();
+      // `window.print()` returns once the dialog closes in engines that
+      // block on it; on already-returned engines the browser is back in
+      // charge and `afterprint`/focus clean up. The 60s timer remains the
+      // last-resort guard for engines with neither signal.
       fallbackTimer = window.setTimeout(cleanup, 60_000);
       staffSnack('Print dialog opened', SUCCESS);
     });

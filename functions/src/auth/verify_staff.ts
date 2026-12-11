@@ -672,8 +672,8 @@ async function verifyPasswordLogin(
 
 export const verifyStaff = onCall(
   // 120s: the fallback for never-indexed PINs scans up to 500 hashes at low
-  // concurrency; the login client allows 60s (login.ts), so the server
-  // must outlive it rather than be killed mid-scan.
+  // concurrency; the login client allows 150s (login.ts), so the server
+  // scan completes client-side too rather than being killed mid-scan.
   // NOTE: STAFF_PIN_PEPPER is declared in secrets.ts but deliberately NOT
   // bound here yet — firebase-tools validates bound secrets at deploy time
   // and throws on a 404, and the secret is not provisioned in prod. Bind

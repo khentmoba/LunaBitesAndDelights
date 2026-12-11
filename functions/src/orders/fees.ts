@@ -188,7 +188,7 @@ export function normalizeStoredFees(raw: unknown): OrderFee[] {
  * Sets the manual fees on one order. Staff only: the kitchen board and the POS
  * checkout are the two places that call it.
  */
-// 120s: pairs with the 60s client deadline (kds.ts) like every hardened sibling.
+// 120s: the client deadline is 150s (kds.ts) so the client outlives the server.
 export const updateOrderFees = onCall({ timeoutSeconds: 120 }, async (request) => {
   const uid = await requireStaffAsync(request);
   await enforceFixedWindowRateLimit(

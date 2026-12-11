@@ -1,90 +1,106 @@
-# Audit fixes — bugs, performance, reliability (subagent audit, 2026-12-11)
+# Audit fixes — bugs / performance / reliability round (2026-12-11)
 
-A max-thinking same-model subagent audited the repo read-only (6 findings: 2 P1,
-4 P2, 0 P0; pricing/payments/auth/XSS/lifecycle/cost areas all verified clean).
-This change fixes every finding. Prod-gated items from `docs/DEPLOYMENT_STATE.md`
-§8 are untouched (no rules edits, no deploy).
+A same-model (Muse Ember 1.1, max thinking) read-only audit found no
+critical code defects in the money paths (order placement, PayMongo
+settlement, webhook handling, staff auth, notification delivery are
+fail-closed and idempotent). This change fixes every code-fixable
+finding. Production-gated items are deliberately untouched — they need
+explicit owner instruction per `docs/DEPLOYMENT_STATE.md` §8 (AGENTS.md
+forbids `firebase deploy` / rules edits without it):
 
-## Fixed in this change
+- **H1 (deploy):** composite indexes + TTLs in `firestore.indexes.json`
+  are not live in prod yet, and the derived-views / payment-exception
+  backfills have not run. Until then the analytics/KDS/report paths pay
+  bounded full-collection fallback scans. Code-side mitigation landed
+  here (projection, below); the deploy itself stays owner-gated.
+- **H2 (secret):** `STAFF_PIN_PEPPER` is declared but unprovisioned, so
+  `staff_pin_index` IDs remain unsalted SHA-256 over a ≤10⁸ PIN space.
+  Provision the secret → bind `secrets: [staffPinPepper]` → deploy.
+- **H3 (config):** App Check enforcement is still off on the five public
+  callables (documented hold pending Console token metrics).
+- **M2 (flag only):** `firestore.rules` `isStaff()` has no
+  revocation/`auth_time` guard, so a revoked staffer keeps the KDS live
+  read until token expiry (~1h). Rules are prod-gated.
 
-1. **Receipt/storefront feedback forms wedge in "SENDING…" after a bfcache
-   restore (P1 bug).** `sending` is a closure flag; nothing reset it when the
-   page was restored from bfcache mid-submit, so every later submit early-returned.
-   Both forms now reset the stuck state on `pageshow` (persisted) and
-   `visibilitychange` → visible; `mountReceiptFeedback` returns a disposer and
-   `receipt.astro` calls it only on the ORDER AGAIN exit (never on pagehide, or
-   the bfcache reset handlers would be gone after a restore).
-   `app/src/kiosk/feedback.ts`, `app/src/storefront/note-dialog.js`,
-   `app/src/pages/kiosk/receipt.astro`.
-2. **Order idempotency keys fell back to `Math.random()` (P1 security).** These
-   keys double as the checkout access proof (`requireOrderAccess` accepts a
-   matching key), so a predictable key would let a third party mint checkout
-   sessions against another customer's order. `newIdempotencyKey` now fails
-   closed (throws) when no CSPRNG exists, and `submitCheckoutOrder` maps the
-   throw to the existing retry outcome (persists nothing, places nothing).
-   `app/src/kiosk/order.ts`, `app/src/kiosk/checkout-submit.ts`.
-3. **Feedback idempotency keys used `Math.random()` (P2 security).** Predictable
-   keys can be pre-claimed, blocking the victim's differing-payload note under
-   the server fingerprint. Both feedback forms now mint CSPRNG hex keys in the
-   same `fb-` shape the server accepts (`IDEMPOTENCY_KEY_RE`:
-   `functions/src/feedback/notes.ts:156`), lazily on first submit so mounting
-   never throws; a keygen failure resets the send button.
-   `app/src/kiosk/feedback.ts`, `app/src/storefront/note-dialog.js`.
-4. **Staff service worker fetched logos network-first every load (P2 perf).**
-   Logo requests were classified as shell (network-first), blocking first paint
-   on flaky kitchen Wi-Fi and re-downloading unchanged bytes. They now take the
-   cache-first/SWR branch like fonts (and like the kiosk worker); `CACHE`
-   bumped `luna-staff-v4` → `luna-staff-v5` per the documented discipline.
-   `app/public/staff/sw.js`.
-5. **Menu photo compression decoded before checking size on the fallback path
-   (P2 perf).** Any `createImageBitmap` probe error fell through to full `<img>`
-   decode, whose pixel check runs only after rasterization — a 15 MB JPEG can
-   still blow up tablet memory. Files >2 MB are now rejected when the probe
-   fails or the API is absent (review-loop D2); small files keep the fallback.
-   `app/src/staff/menu-manager.ts`.
-6. **Daily-stats event guard could double-count at the TTL boundary (P2
-   reliability, suspected).** `stats_events` guard TTL was 7 days from
-   processing time; Eventarc redelivers up to ~7 days, so a late redelivery
-   after guard expiry re-applied the day deltas. Guard TTL is now 14 days
-   measured from event time (`GUARD_TTL_MS` exported, pinned by test).
-   `functions/src/orders/derived.ts`.
+## Findings fixed
 
-## Review-loop
+- **M1 (reliability):** staff mutation clients used a 60s deadline
+  against 120s server timeouts, so a cold-instance save could commit
+  server-side at 61–120s while the client reported failure. All staff
+  call sites feeding 120s callables now use 150s (client outlives
+  server), including positional-arg callers the `timeoutSecs:` grep
+  misses (`login.ts` verifyStaff) and the exactly-equal `retryAlert`
+  120s race. Proof: `test/site/staff.test.mjs` retryAlert pin updated
+  120 → 150; `npm run e2e` staff flows pass.
+- **M3 (performance/cost):** the scheduled daily report retried the
+  expensive aggregation up to 6× when the pre-backfill fallback scan
+  exceeded its cap (`failed-precondition`). `runDailySalesReport` now
+  treats that specific error as non-retryable (loud log, no throw, no
+  lease write). Proof: `functions/test/audit_fixes.test.js` —
+  "treats the fallback scan-cap failure as non-retryable".
+- **H1 code-side (performance):** `scanOrdersForDate` and the lifetime
+  fallback now `.select(...)` only the fields the contribution path
+  reads (`FALLBACK_ORDER_FIELDS`, exported once from `daily_stats.ts`)
+  instead of pulling full order docs. The KDS fallback deliberately
+  stays unprojected (it renders full docs). Proof:
+  `functions/test/hardening_baseline.test.js` pins the projection list.
+- **M4 (reliability):** service-worker cache-bump discipline was
+  comment-only. `tool/check-sw-cache-bump.mjs` + a site-job CI step
+  fail any diff that touches unhashed worker-served assets
+  (`kiosk/fonts`, `kiosk/images`, `img`, `staff`) without also touching
+  a worker in the same PR. Proof: `test/site/service-worker-cache.test.mjs`
+  (4 tests); CLI verified fail/pass both ways.
+- **M5 (performance):** `fetchPublicMenuConfig` with `bypassCache`
+  re-probed the slim doc on every checkout price-mismatch recovery,
+  re-downloading the ~900KB full photo doc while the slim doc was
+  unwritten. Bypass now honors the slim-doc 404 negative cache (the
+  full doc is still fetched fresh). Proof:
+  `test/site/menu-overrides.test.mjs` negative-cache test updated to
+  the new contract.
+- **L1 (reliability):** `requireStaffAsync` silently proceeded on
+  claims when no bearer token was present. It now warns (throttled,
+  10-min window) so a framework/proxy change that drops the header
+  surfaces instead of quietly skipping the revocation check. Proof:
+  `functions/test/staff_revocation.test.js`.
+- **L2 (performance):** authentic-but-stale webhook deliveries forced a
+  durable `paymentExceptions` write before any rate limiting. The
+  fixed-window limiter now runs right after HMAC verification (invalid
+  signatures still bypass it). Proof:
+  `functions/test/payment_reconciliation.test.js` — throttled stale →
+  429 with zero writes; under-limit stale paid → 401 with the durable
+  row intact.
+- **L3 (reliability/UX):** KDS print-slip cleanup only fired on
+  `afterprint`/media change, leaving the board hidden up to 60s when
+  print was cancelled in engines without those events. Window `focus`
+  return now also cleans up. Verified by the staff e2e ticket flow.
+- **L4 (hygiene):** the GCash page sent client `items` the server
+  deliberately ignores (it re-prices from the persisted order). Dropped
+  from the `createCheckoutSession` call.
 
-Round 1 (same model, max thinking) returned **SHIP** with 3 nits. Triage:
-D1 (unwired disposer) ignore=yes but wired anyway — the disposer is new code
-this change created; D2 (probe-absent decode hole) ignore=no — **fixed**;
-D3 (visibilitychange reset racing an in-flight submit) ignore=yes — declined:
-the reviewer itself said "none required", and a retry reuses the same
-fingerprint/key so the server dedupes (no duplicate note). Behavior changed
-after SHIP (D2 + D1 wiring), so all gates below were re-run on the final diff.
+## Review loop (3 rounds, Muse Ember 1.1 max, T3 delegates)
 
-## Proof (this session, on the final diff)
+- Round 1: CHANGES — D1 (should: 11 more 60s sites) fixed; D2 (nit:
+  SW guard presence-only) ignored per triage; D3 (nit: duplicated
+  projection list) fixed anyway.
+- Round 2: CHANGES — D4 (should: positional-60 login + 120s retryAlert
+  race) fixed; D5 (nit: stale 60s comments) and D6 (nit: webhook
+  ordering unpinned) fixed; triage marked all three must-fix.
+- Round 3: SHIP — D4/D6 resolved; D5 left three comment instances,
+  fixed comment-only after SHIP (no new round needed).
+- Diff grew only by the review fixes (deadlines/comments/test pin).
 
-- `npm run ci` — all 14 executed steps passed: functions tsc + 358 unit tests,
-  Astro type check, app/functions lint, storefront build (21 pages), 289
-  storefront tests, Firestore rules (emulator), derived-views (emulators),
-  real-Chrome e2e order+staff+fees+nav. (One transient combined-run staff-e2e
-  failure did not reproduce standalone or on full re-run — same pattern as the
-  2026-12-09 run; final run green.)
-- New regression tests: `newIdempotencyKey` fails closed without a CSPRNG and
-  `submitCheckoutOrder` returns a retry without placing an order
-  (`test/site/kiosk.test.mjs`); staff SW serves a cached logo cache-first
-  (`test/site/staff.test.mjs`); menu-manager decode-guard source scan
-  (`test/site/audit-fixes.test.mjs`); `GUARD_TTL_MS` 14d + event-time expiry
-  pinned (`functions/test/hardening_baseline.test.js`).
-- Browser rendering unchanged: screenshots at 390px / 768px / 1440px captured;
-  `tool/png_diff.mjs` vs `origin/main` builds flags only animation-frame noise
-  (storefront handwriting hint mid-animation; 9 px on the receipt fallback).
-  This diff touches no CSS or markup. The receipt page itself needs a handoff
-  state the static build lacks, so its feedback form was proven via the
-  storefront dialog build + tests above.
+## Checks run (this change)
 
-## Prod-gated — needs explicit instruction + coordinated deploy (not in this change)
-
-Per `docs/DEPLOYMENT_STATE.md` §8: deploy `firestore.indexes.json` (4 composites
-+ 8 TTLs) then flip the KDS/unpaid-expiry/payment-exception queries; run the
-derived-views and payment-exception-status backfills; provision
-`STAFF_PIN_PEPPER` then bind it; enable App Check enforcement after Console
-metrics confirm zero drops; decide GCash enable/retire; rules-side
-session-revocation half of A5.
+- `npm run ci -- --fast --no-evidence` (all jobs): functions 366/366,
+  rules emulator, derived-views emulator, site (Astro check, lint,
+  build, 304 storefront tests), e2e order+staff+fees+nav — all green
+  except one intentional pin (retryAlert 120 → 150), updated and
+  re-verified (staff suite 90/90).
+- `npm --prefix functions test`: 366 pass, 0 fail.
+- `node --test test/site/*.test.mjs`: 304 pass, 0 fail.
+- SW guard CLI: asset-only diff exits 1; asset+bump and code-only
+  diffs exit 0.
+- Screenshots: staff sign-in/console at 390px, 768px, 1440px (published
+  to the `evidence` branch; URLs in the PR body). Staff UI is
+  visually unchanged by this diff (behavior-only: deadlines, print
+  cleanup); the captures prove the built app still renders.

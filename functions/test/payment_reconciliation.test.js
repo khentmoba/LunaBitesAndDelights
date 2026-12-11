@@ -1952,6 +1952,88 @@ test('paymongoWebhook rejects invalid signatures before touching Firestore rate 
   }
 });
 
+test('paymongoWebhook throttles authentic-but-stale deliveries before the durable exception write (audit L2/D6)', async () => {
+  const crypto = require('node:crypto');
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret } = require('../lib/secrets');
+  const securityMod = require('../lib/util/security');
+  const firestoreMod = require('firebase-admin/firestore');
+  const origSecret = paymongoWebhookSecret.value;
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origGetFirestore = firestoreMod.getFirestore;
+  const secret = 'whsec_test_secret';
+  // Authentic HMAC, stale timestamp (>300s old), paid event type — the exact
+  // path that used to force a Firestore transaction per replayed delivery
+  // before any throttling.
+  const body = JSON.stringify({
+    data: {
+      attributes: {
+        type: 'checkout_session.payment.paid',
+        data: { id: 'cs_stale_replay_1' },
+      },
+    },
+  });
+  const t = String(Math.floor(Date.now() / 1000) - 3600);
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+  const makeReq = () => ({
+    method: 'POST',
+    headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+    rawBody: Buffer.from(body),
+    body: JSON.parse(body),
+    ip: '203.0.113.99',
+  });
+  const makeRes = () => {
+    const r = { statusCode: null, body: null };
+    r.status = (code) => { r.statusCode = code; return r; };
+    r.send = (msg) => { r.body = msg; return r; };
+    return r;
+  };
+  let exceptionWrites = 0;
+  const fakeDb = {
+    collection() {
+      return {
+        doc() {
+          return {
+            async set() { exceptionWrites += 1; },
+            async get() { return { exists: false, data: () => undefined }; },
+          };
+        },
+        where() { throw new Error('unbounded scan not expected in this test'); },
+      };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: async () => ({ exists: false, data: () => undefined }),
+        set: () => { exceptionWrites += 1; },
+      });
+    },
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    firestoreMod.getFirestore = () => fakeDb;
+    // Exhausted limiter: 429 and NO durable write (the L2 ordering).
+    securityMod.enforceFixedWindowRateLimit = async () => {
+      const { HttpsError } = require('firebase-functions/v2/https');
+      throw new HttpsError('resource-exhausted', 'rate limited');
+    };
+    const throttled = makeRes();
+    await paymongoWebhook(makeReq(), throttled);
+    assert.equal(throttled.statusCode, 429);
+    assert.equal(exceptionWrites, 0, 'stale deliveries must be throttled before the durable write');
+    // Under the limit: the pre-existing behavior survives — 401 with the
+    // durable reconciliation row.
+    securityMod.enforceFixedWindowRateLimit = async () => undefined;
+    const recorded = makeRes();
+    await paymongoWebhook(makeReq(), recorded);
+    assert.equal(recorded.statusCode, 401);
+    assert.ok(exceptionWrites >= 1, 'under the limit the stale paid event still records its exception row');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
 test('paymongoWebhook records a payment exception and returns 200 when a paid session cannot attach', async () => {
   const { paymongoWebhook } = require('../lib/payments/webhook');
   const { paymongoWebhookSecret, paymongoSecret } = require('../lib/secrets');

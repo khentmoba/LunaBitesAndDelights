@@ -134,6 +134,29 @@ export const paymongoWebhook = onRequest(
         (req as any).rawBody,
         webhookSecret,
       );
+      // HMAC-verified deliveries (valid or stale) consume the fixed-window
+      // rate limit BEFORE any durable write: authentic-but-stale replays
+      // used to force a Firestore transaction per delivery with no
+      // throttling. Invalid signatures never reach the limiter (they carry
+      // no verified money and must not burn the legitimate sender's bucket).
+      if (verdict !== 'invalid') {
+        const clientIp = clientIpFromRequest(req) || 'unknown';
+        try {
+          await enforceFixedWindowRateLimit(
+            `webhook:paymongo:${clientIp}`,
+            WEBHOOK_RATE_MAX,
+            WEBHOOK_RATE_WINDOW_MS,
+          );
+        } catch (rateErr) {
+          if (rateErr instanceof HttpsError && rateErr.code === 'resource-exhausted') {
+            res.status(429).send('Too Many Requests');
+            return;
+          }
+          logger.error('PayMongo webhook rate-limit check failed:', rateErr);
+          res.status(500).send('Retry');
+          return;
+        }
+      }
       if (verdict !== 'valid') {
         if (verdict === 'stale-timestamp') {
           // HMAC verified but the signed timestamp is outside the freshness
@@ -166,23 +189,6 @@ export const paymongoWebhook = onRequest(
           logger.warn('PayMongo webhook signature invalid or missing');
         }
         res.status(401).send('Invalid signature');
-        return;
-      }
-
-      const clientIp = clientIpFromRequest(req) || 'unknown';
-      try {
-        await enforceFixedWindowRateLimit(
-          `webhook:paymongo:${clientIp}`,
-          WEBHOOK_RATE_MAX,
-          WEBHOOK_RATE_WINDOW_MS,
-        );
-      } catch (rateErr) {
-        if (rateErr instanceof HttpsError && rateErr.code === 'resource-exhausted') {
-          res.status(429).send('Too Many Requests');
-          return;
-        }
-        logger.error('PayMongo webhook rate-limit check failed:', rateErr);
-        res.status(500).send('Retry');
         return;
       }
 

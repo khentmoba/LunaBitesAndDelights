@@ -223,12 +223,12 @@ export function mountNotes(root: HTMLElement, getStaff: () => Staff | null): () 
     const seq = fetchSeq;
     busyIds.add(noteId);
     render();
-    // 60s like the reads on this screen: callFn's 15s default aborts cold
-    // instances after the note flip already landed server-side.
+    // 150s like the reads on this screen: outlives the 120s server timeout
+    // so a cold instance does not report failed after the flip landed.
     const res = await staffCall(
       'updateFeedbackStatus',
       { noteId, status: nextStatus },
-      { timeoutSecs: 60, prefix: 'Could not update note', offline: 'Could not update note. Check your connection.' },
+      { timeoutSecs: 150, prefix: 'Could not update note', offline: 'Could not update note. Check your connection.' },
     );
     if (disposed) return;
     busyIds.delete(noteId);

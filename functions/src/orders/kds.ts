@@ -564,9 +564,9 @@ export async function fetchActiveOrders(
   return { orders, scanned, truncated };
 }
 
-// 120s: the client allows 60s (kds-feed/dashboard), so the server must
-// outlive it — a slow-but-finite scan that completes and caches beats a
-// client timeout at the exact moment the platform kills the invocation.
+// 120s: the client allows 150s (kds-feed/dashboard), so a slow-but-finite
+// scan completes client-side too and caches — no timeout racing the
+// platform kill at the same moment.
 export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) => {
   await requireStaffAsync(request); // #6 + #7 (+ live-session revocation, P1-3)
   const db = getFirestore();
@@ -592,8 +592,8 @@ export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) =
   }
 });
 
-// 120s: the client allows 60s (kds.ts), so the server outlives it — a cold
-// instance that commits at ~60s must not read as "failed" to staff.
+// 120s: the client allows 150s (kds.ts) — a cold instance that commits
+// near the timeout must not read as "failed" to staff.
 export const updateOrderStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
   await requireStaffAsync(request); // #6 + #7 (+ live-session revocation, P1-3)
   const orderId = validDocId(request.data?.orderId, 'orderId'); // #13

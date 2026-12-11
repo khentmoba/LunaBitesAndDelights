@@ -187,19 +187,18 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const offlineMsg = 'Error connecting to server. Tap RETRY to sync.';
     const [analyticsRes, ordersRes] = await Promise.all([
       staffCall<Record<string, unknown>>('getSalesAnalytics', {}, {
-        // 60s: same cold-instance plus fallback-scan headroom as the reports
-        // screen (see reports.ts).
-        timeoutSecs: 60,
+        // 150s: outlives the 120s server timeout so a cold-instance
+        // fallback scan completes client-side too (see reports.ts).
+        timeoutSecs: 150,
         prefix: 'Could not load sales analytics',
         offline: offlineMsg,
       }),
       staffCall<{ success?: boolean; orders?: Record<string, unknown>[] }>(
         'getActiveOrders',
         { includeCompleted: true, limit: 10, summaryOnly: true },
-        // 60s: same up-to-2,000-doc server scan as the KDS poll; the 15s
-        // default times out on a cold instance and the fresh-cache gate
-        // below can then never pass.
-        { timeoutSecs: 60, prefix: 'Could not load recent orders', offline: offlineMsg },
+        // 150s: same up-to-2,000-doc server scan as the KDS poll; outlives
+        // the 120s server timeout so the fresh-cache gate below can pass.
+        { timeoutSecs: 150, prefix: 'Could not load recent orders', offline: offlineMsg },
       ),
     ]);
     if (disposed || seq !== fetchSeq) return;
@@ -268,9 +267,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const res = await staffCall<{ success?: boolean; exceptions?: Record<string, unknown>[] }>(
       'getPaymentExceptions',
       { status: 'OPEN', limit: 20 },
-      // 60s: the server fallback now pages (up to 1000 docs) on a cold
-      // instance; callFn's 15s default could abort a slow-but-valid scan.
-      { timeoutSecs: 60, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
+      // 150s: outlives the 120s server timeout; the fallback pages (up to
+      // 1000 docs) on a cold instance.
+      { timeoutSecs: 150, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
     );
     exceptionsLoading = false;
     if (disposed) return;
@@ -292,9 +291,9 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const res = await staffCall<{ success?: boolean; status?: string }>(
       'resolvePaymentException',
       { sessionId: tile.sessionId },
-      // 60s like the Payments screen's twin call: callFn's 15s default can
-      // abort on a cold instance after the server already resolved.
-      { timeoutSecs: 60, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
+      // 150s like the Payments screen's twin call: outlives the 120s
+      // server timeout so a cold-instance resolve is not reported failed.
+      { timeoutSecs: 150, prefix: 'Could not resolve payment exception', offline: 'Could not resolve payment exception. Check your connection.' },
     );
     resolvingId = null;
     if (disposed) return;
@@ -473,7 +472,7 @@ ${
         // `logoutOnAuth: false`: updateStaffPin throws permission-denied for a
         // wrong current password, which staffCall would otherwise classify as
         // session expiry and log the staffer out mid-dialog.
-        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 60, logoutOnAuth: false });
+        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 150, logoutOnAuth: false });
         if (disposed || !d.isConnected) return;
         if (res.ok && res.data.success === true) {
           d.close();
@@ -514,7 +513,8 @@ ${
           includeCompleted: true,
           limit: DASHBOARD_SHEET_LIMIT,
           summaryOnly: true,
-        }, { timeoutSecs: 60 });
+        // 150s: outlives the 120s server timeout (same scan as :202).
+        }, { timeoutSecs: 150 });
         if (disposed || !getStaff()) return;
         if (seq !== fetchSeq) {
           // A refresh raced this sheet fetch; its list is stale, so say so

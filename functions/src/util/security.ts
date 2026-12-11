@@ -85,10 +85,33 @@ export function extractBearerToken(
  * The `firestore.rules` half (the `kds_orders` live listener) needs a
  * coordinated rules deploy — see docs/DEPLOYMENT_STATE.md §8 A5.
  */
+let missingBearerTokenWarnedAt = 0;
+const MISSING_BEARER_TOKEN_WARN_MS = 10 * 60 * 1000;
+
+/** Clears the missing-bearer-token warning throttle (tests only). */
+export function resetMissingBearerTokenWarning(): void {
+  missingBearerTokenWarnedAt = 0;
+}
+
 export async function requireStaffAsync(request: CallableRequest): Promise<string> {
   const uid = requireStaff(request);
   const rawToken = extractBearerToken(request.rawRequest);
-  if (!rawToken) return uid;
+  if (!rawToken) {
+    // Test seams (`.run()` with simulated claims) land here. Production
+    // callable traffic always carries the header, so a silent pass would
+    // hide a framework/proxy change that drops it (skipping the revocation
+    // check below). Warn throttled instead of failing closed, which would
+    // lock the shop out of every staff callable.
+    const now = Date.now();
+    if (now - missingBearerTokenWarnedAt >= MISSING_BEARER_TOKEN_WARN_MS) {
+      missingBearerTokenWarnedAt = now;
+      logger.warn(
+        'requireStaffAsync: no bearer token on request; proceeding on verified claims without the revocation check. ' +
+        'Expected only from unit-test .run() seams — if this fires in production, the callable framework is not forwarding the Authorization header.',
+      );
+    }
+    return uid;
+  }
   try {
     await getAuth().verifyIdToken(rawToken, true);
   } catch (err) {
