@@ -1001,6 +1001,121 @@ describe('staff auth: scrypt PIN and password verification', () => {
     }
   });
 
+  test('verifyStaff password login without a derivable client IP is not locked out shop-wide by the shared bucket', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff, invalidateStaffScanCache } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: await hashPasswordAsync('1234'),
+    });
+    // Same Date<->Timestamp coercion the PIN test above needs: checkRateLimit
+    // probes lockedUntil?.toDate?.(), so the fake must store Timestamps.
+    const { Timestamp } = require('firebase-admin/firestore');
+    const coerce = (payload) => Object.fromEntries(Object.entries(payload).map(([k, v]) => [
+      k,
+      v instanceof Date ? Timestamp.fromDate(v) : v,
+    ]));
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...coerce(payload) });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...coerce(payload) });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const queryFor = (name) => {
+      const q = {
+        select: () => q,
+        orderBy: () => q,
+        limit: () => q,
+        startAfter: () => q,
+        where: () => q,
+        async get() {
+          const docs = [...store.entries()]
+            .filter(([k]) => k.startsWith(`${name}/`))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => {
+              const id = k.slice(name.length + 1);
+              const ref = docRef(name, id);
+              return { id, ref, exists: true, data: () => ({ ...v }) };
+            });
+          return { docs, empty: docs.length === 0, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return { doc: (id) => docRef(name, id), ...queryFor(name), limit: () => queryFor(name) };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: async (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    const noIp = (password) => verifyStaff.run({ rawRequest: { headers: {} }, data: { username: 'admin', password } });
+    const withIp = (password) => verifyStaff.run({
+      rawRequest: { headers: { 'x-forwarded-for': '198.51.100.7' } },
+      data: { username: 'admin', password },
+    });
+    try {
+      invalidateStaffScanCache(fakeDb);
+      // Five failed passwords with no derivable client IP must not engage
+      // the shared staff:pw_ip:unknown limiter or the staff:admin:unknown
+      // lockout: the 6th call still reaches password verification. The
+      // per-account global failure budget still bounds guessing.
+      for (let i = 0; i < 5; i++) {
+        const bad = await noIp('wrong-password');
+        assert.equal(bad.success, false, `no-IP bad password #${i + 1} must reach verification, not a lockout`);
+      }
+      const ok = await noIp('correct-password');
+      assert.equal(ok.success, true, 'correct password still signs in after 5 no-IP failures');
+      assert.equal(
+        [...store.keys()].some((k) => k.startsWith('login_attempts/')),
+        false,
+        'no-IP password failures must not write any login_attempts lockout bucket',
+      );
+
+      // With an IP present the per-user+IP 5-failure lockout still engages.
+      for (let i = 0; i < 5; i++) {
+        const bad = await withIp('wrong-password');
+        assert.equal(bad.success, false);
+      }
+      await assert.rejects(
+        withIp('correct-password'),
+        (err) => err?.code === 'resource-exhausted',
+        'per-user+IP lockout must still engage when an IP is derivable',
+      );
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
   test('checkRateLimit re-enforces lockout when a concurrent failure re-locks inside the cleanup transaction', async () => {
     const firestoreMod = require('firebase-admin/firestore');
     const { checkRateLimit } = require('../lib/util/security');

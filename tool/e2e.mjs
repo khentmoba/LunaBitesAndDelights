@@ -153,7 +153,19 @@ async function runInnerSuites({ suites, siteDir, outDir }) {
   try {
     for (let i = 0; i < suites.length; i++) {
       const name = suites[i];
-      if (i > 0) await resetEmulators();
+      if (i > 0) {
+        try {
+          await resetEmulators();
+        } catch (err) {
+          // A flaked between-suite reset must not swallow the remaining
+          // suites: record this one as failed and keep going so the summary
+          // shows exactly which suite(s) never ran.
+          console.log(`FAIL  e2e:${name} (0s) (emulator reset failed: ${err?.message ?? err})`);
+          failed++;
+          summary.push({ name, ok: false, secs: '0' });
+          continue;
+        }
+      }
       const script = join(root, E2E_SUITES[name]);
       const t0 = Date.now();
       console.log(`\n▶ e2e:${name} (${E2E_SUITES[name]})`);

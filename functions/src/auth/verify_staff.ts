@@ -605,13 +605,22 @@ async function verifyPasswordLogin(
   usernameRaw: string | null,
   password: string | null,
 ) {
-  const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
-  await enforceFixedWindowRateLimit(
-    `staff:pw_ip:${clientIp}`,
-    PASSWORD_IP_RATE_MAX,
-    PASSWORD_IP_WINDOW_MS,
-    'Too many login attempts from this network. Please try again later.',
-  );
+  const clientIp = clientIpFromRequest(request.rawRequest);
+  // No derivable IP (mis-proxied traffic): skip the per-IP limiter and the
+  // per-user+IP lockout pair and rely on the per-account global failure
+  // budget below. Pooling no-IP callers into one shared 'unknown' bucket
+  // would let anyone exhaust the shop-wide budget and lock every staff
+  // password sign-in out for the window (mirrors verifyPinLogin). When an
+  // IP exists the per-IP limiter behaves exactly as before.
+  const pwIpRateKey = clientIp ? `staff:pw_ip:${clientIp}` : null;
+  if (pwIpRateKey) {
+    await enforceFixedWindowRateLimit(
+      pwIpRateKey,
+      PASSWORD_IP_RATE_MAX,
+      PASSWORD_IP_WINDOW_MS,
+      'Too many login attempts from this network. Please try again later.',
+    );
+  }
 
   if (!usernameRaw || !isValidPasswordInput(password)) {
     throw new HttpsError('invalid-argument', GENERIC_FAIL);
@@ -620,9 +629,11 @@ async function verifyPasswordLogin(
   const username = cleanStr(usernameRaw, 64, 'username');
   if (!isValidStaffUsername(username)) throw new HttpsError('invalid-argument', GENERIC_FAIL);
 
-  const rateKey = `staff:${username}:${clientIp}`;
+  // Per-user+IP lockout is skipped when no IP was derivable (see above):
+  // the per-account global failure budget below already counted this attempt.
+  const rateKey = clientIp ? `staff:${username}:${clientIp}` : null;
   const userFailKey = `staff:pw_user:${username}`;
-  await checkRateLimit(rateKey);
+  if (rateKey) await checkRateLimit(rateKey);
   // Reserve the account's failure slot before verification so concurrent
   // guesses cannot all pass the check; a successful login refunds its own slot
   // below and leaves earlier failures counted.
@@ -633,7 +644,7 @@ async function verifyPasswordLogin(
     'Too many failed login attempts for this account. Please try again later.',
   );
   const fail = async () => {
-    await recordLoginFailure(rateKey);
+    if (rateKey) await recordLoginFailure(rateKey);
     return { success: false, message: GENERIC_FAIL };
   };
 
@@ -692,7 +703,7 @@ async function verifyPasswordLogin(
     }
 
     const [, , , { role, customToken }] = await Promise.all([
-      clearLoginAttempts(rateKey),
+      rateKey ? clearLoginAttempts(rateKey) : Promise.resolve(),
       refundSlot(),
       staffRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch((err) => {
         // Best-effort audit write: keep it non-fatal, but log it (R1).

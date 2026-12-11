@@ -216,5 +216,5 @@ try {
 }
 
 writeFileSync(join(outDir, 'ts-staff-e2e.json'), JSON.stringify({ steps, errors }, null, 2) + '\n');
-const ok = steps.find((x) => x.step === 'tap MARK AS READY')?.savedStatus === 'Ready' && steps.find((x) => x.step === 'wrong PIN')?.stillOnLogin && steps.find((x) => x.step === 'logout')?.staffRowsLeft === 0;
+const ok = steps.find((x) => x.step === 'tap MARK AS READY')?.savedStatus === 'Ready' && steps.find((x) => x.step === 'wrong PIN')?.stillOnLogin && steps.find((x) => x.step === 'logout')?.staffRowsLeft === 0 && errors.length === 0;
 if (!ok) { console.error('staff e2e failed', errors); process.exit(1); }

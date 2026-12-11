@@ -1160,7 +1160,10 @@ test('REL-03: backfill --apply aborts when an order changes during the scan', as
   const db = {
     collection(name) {
       if (name === 'orders') return { orderBy: () => ordersQuery() };
-      if (name === 'dailyStats') return { get: async () => ({ docs: [] }) };
+      if (name === 'dailyStats') {
+        const dq = { orderBy: () => dq, limit: () => dq, startAfter: () => dq, get: async () => ({ empty: true, docs: [], size: 0 }) };
+        return { orderBy: () => dq, doc: (id) => ({ id }) };
+      }
       return {};
     },
     bulkWriter: () => ({
@@ -1223,7 +1226,10 @@ test('REL-03b: backfill rescans after write-window drift and marks stats_meta on
   const db = {
     collection(name) {
       if (name === 'orders') return { orderBy: () => ordersQuery() };
-      if (name === 'dailyStats') return { get: async () => ({ docs: [] }), doc: (id) => ({ id }) };
+      if (name === 'dailyStats') {
+        const dq = { orderBy: () => dq, limit: () => dq, startAfter: () => dq, get: async () => ({ empty: true, docs: [], size: 0 }) };
+        return { orderBy: () => dq, doc: (id) => ({ id }) };
+      }
       return { doc: (id) => ({ id }) };
     },
     bulkWriter: () => ({
@@ -1282,7 +1288,10 @@ test('REL-03d: backfill still refuses to mark stats_meta after bounded retries e
   const db = {
     collection(name) {
       if (name === 'orders') return { orderBy: () => ordersQuery() };
-      if (name === 'dailyStats') return { get: async () => ({ docs: [] }), doc: (id) => ({ id }) };
+      if (name === 'dailyStats') {
+        const dq = { orderBy: () => dq, limit: () => dq, startAfter: () => dq, get: async () => ({ empty: true, docs: [], size: 0 }) };
+        return { orderBy: () => dq, doc: (id) => ({ id }) };
+      }
       return { doc: (id) => ({ id }) };
     },
     bulkWriter: () => ({ set: () => {}, delete: () => {}, close: async () => {} }),
