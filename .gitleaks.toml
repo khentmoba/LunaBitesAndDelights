@@ -12,6 +12,12 @@ paths = [
   '''(^|/)docs/evidence/fix-firebase-auth-referrer-blocked\.md$''',
   '''(^|/)test/site/receipt-status\.test\.mjs$''',
   '''(^|/)functions/test/emulator/derived-views\.test\.js$''',
+  # The local fallback scanner (tool/local-secret-scan.mjs) embeds the exact
+  # public Firebase browser key in its test fixtures and allowlist; CI
+  # gitleaks scans the whole PR diff (unlike the local fallback's fixture
+  # carve-out), so the scanner's own file is allowlisted here too.
+  '''(^|/)tool/local-secret-scan\.mjs$''',
+  '''(^|/)test/site/ci-local\.test\.mjs$''',
   # Emulator e2e outputs: statusTokens are per-order capabilities minted for the
   # ephemeral emulator run only (24 random bytes, dead with the emulator).
   '''(^|/)docs/evidence/ts-kiosk-order-e2e\.json$''',
