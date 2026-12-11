@@ -14,6 +14,7 @@ import {
   clientIpFromRequest,
   enforceFixedWindowRateLimit,
   releaseWindowSlot,
+  verifySessionNotRevoked,
 } from '../util/security';
 
 export const FEEDBACK_COLLECTION = 'customer_feedback';
@@ -540,6 +541,12 @@ export const submitFeedback = onCall(
   async (request) => {
     const role = (request.auth?.token as { role?: unknown } | undefined)?.role;
     const isStaff = Boolean(request.auth?.uid) && (role === 'staff' || role === 'admin');
+    // A staff claim here only buys the rate-limit exemption below, so re-verify
+    // the live session like every other staff-privilege path does — otherwise a
+    // demoted/deleted staffer keeps submitting rate-limit-free until the ID
+    // token expires (~1h), because the revocation re-check that would reject
+    // the token never runs.
+    if (isStaff) await verifySessionNotRevoked(request);
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
 
     // Charge before validating or reading Firestore (mirrors placeOrder /

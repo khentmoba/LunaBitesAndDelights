@@ -7,9 +7,10 @@
 // bump served stale bytes to returning tablets/phones indefinitely.
 //
 // This check fails when a diff touches an unhashed asset dir without also
-// touching either worker. Pure helper (`evaluateSwCacheBump`) is exported
-// for tests; the CLI reads a changed-file list from $CHANGED_FILES, a git
-// range ($BASE_SHA...$HEAD_SHA), or stdin — matching the other proof steps.
+// touching the specific worker(s) that cache that dir. Pure helper
+// (`evaluateSwCacheBump`) is exported for tests; the CLI reads a changed-file
+// list from $CHANGED_FILES, a git range ($BASE_SHA...$HEAD_SHA), or stdin —
+// matching the other proof steps.
 //
 //   node tool/check-sw-cache-bump.mjs            # git range from env
 //   node tool/check-sw-cache-bump.mjs < file     # changed files on stdin
@@ -21,12 +22,22 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const SW_FILES = ['app/public/kiosk/kiosk-sw.js', 'app/public/staff/sw.js'];
-export const ASSET_DIRS = [
-  'app/public/kiosk/fonts/',
-  'app/public/kiosk/images/',
-  'app/public/img/',
-  'app/public/staff/',
+/**
+ * Asset-dir -> worker(s) cache-first/SWR serving it. The mapping mirrors each
+ * worker's own DISPATCH (kiosk-sw.js: photos/fonts/img; sw.js: fonts,
+ * logo, /img/luna-logo- only). A dir only requires a bump in the worker that
+ * actually caches it — an either-worker-passes rule let a kiosk photo swap
+ * slip through on a staff-only bump, leaving kiosk devices stale.
+ */
+export const ASSET_DIR_WORKERS = [
+  { dir: 'app/public/kiosk/fonts/', workers: ['app/public/kiosk/kiosk-sw.js', 'app/public/staff/sw.js'] },
+  { dir: 'app/public/kiosk/images/luna_logo', workers: ['app/public/kiosk/kiosk-sw.js', 'app/public/staff/sw.js'] },
+  { dir: 'app/public/kiosk/images/', workers: ['app/public/kiosk/kiosk-sw.js'] },
+  { dir: 'app/public/img/luna-logo-', workers: ['app/public/kiosk/kiosk-sw.js', 'app/public/staff/sw.js'] },
+  { dir: 'app/public/img/', workers: ['app/public/kiosk/kiosk-sw.js'] },
+  { dir: 'app/public/staff/', workers: ['app/public/staff/sw.js'] },
 ];
+export const ASSET_DIRS = ASSET_DIR_WORKERS.map(({ dir }) => dir);
 
 /** True when at least one changed file is an unhashed worker-served asset. */
 export function touchesSwAssets(changed) {
@@ -39,19 +50,38 @@ export function touchesSw(changed) {
 }
 
 /**
- * Guard verdict: asset changes require a same-diff worker bump. The staff
- * worker precaches nothing under app/public/staff today, but SWR-caches
- * same-origin GETs, so the dir stays guarded.
+ * Workers whose CACHE must be bumped for this diff: every worker that
+ * cache-first/SWR-serves a changed asset dir. Most-specific dir first, so
+ * `luna_logo`/`luna-logo-` logos map to both workers while other kiosk
+ * photos and /img/ assets map to the kiosk worker only.
+ */
+export function requiredSwBumps(changed) {
+  const required = new Set();
+  for (const { dir, workers } of ASSET_DIR_WORKERS) {
+    if (changed.some((f) => f.startsWith(dir))) {
+      for (const w of workers) required.add(w);
+    }
+  }
+  return [...required];
+}
+
+/**
+ * Guard verdict: asset changes require a same-diff bump in every worker
+ * that serves the changed dirs. The staff worker precaches nothing under
+ * app/public/staff today, but SWR-caches same-origin GETs through its own
+ * CACHE, so that dir requires the staff bump.
  */
 export function evaluateSwCacheBump(changed) {
-  if (!touchesSwAssets(changed)) return { ok: true, reason: 'no worker-served asset changes' };
-  if (touchesSw(changed)) return { ok: true, reason: 'assets changed with a worker bump' };
+  const required = requiredSwBumps(changed);
+  if (required.length === 0) return { ok: true, reason: 'no worker-served asset changes' };
+  const missing = required.filter((w) => !changed.includes(w));
+  if (missing.length === 0) return { ok: true, reason: 'assets changed with a worker bump' };
   return {
     ok: false,
     reason:
-      'Worker-served assets changed without a service-worker CACHE bump. ' +
-      `Bump CACHE in ${SW_FILES.join(' / ')} in this PR — otherwise returning ` +
-      'tablets/phones keep serving the stale bytes from the old cache.',
+      'Worker-served assets changed without a service-worker CACHE bump in the ' +
+      `worker(s) serving them. Bump CACHE in ${missing.join(' / ')} in this PR — ` +
+      'otherwise returning tablets/phones keep serving the stale bytes from the old cache.',
   };
 }
 

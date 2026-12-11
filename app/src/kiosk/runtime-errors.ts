@@ -8,10 +8,13 @@
 // the last error is now also persisted to `localStorage` (bounded, PII-free:
 // page pathname only — never the query string (D4), which could one day
 // carry a token — error name/message, source line, timestamp) for the next
-// staff visit to surface/inspect. It still never changes behavior, never
-// throws, and never beacons anywhere — a future reporting endpoint can read
-// from here. Storage failures (private mode, quota) are swallowed:
-// diagnostics must never become a failure mode of their own.
+// staff visit to surface/inspect. The trail is surfaced read-only on the
+// staff sign-in gate (`runtimeErrorBanner`): the kitchen tablet wedging on a
+// boot/chunk error used to leave staff staring at a broken board with no
+// in-app clue. It still never changes behavior, never throws, and never
+// beacons anywhere — a future reporting endpoint can read from here.
+// Storage failures (private mode, quota) are swallowed: diagnostics must
+// never become a failure mode of their own.
 const LAST_RUNTIME_ERROR_KEY = 'luna.lastRuntimeError';
 /** Cap persisted entries so a wedged boot loop cannot grow the record. */
 const MAX_STORED_RUNTIME_ERRORS = 5;
@@ -26,8 +29,8 @@ export interface StoredRuntimeError {
 
 /**
  * Reads the persisted runtime-error trail ([] when absent/unreadable).
- * Exported for tests and a future staff-visible surfacing surface (D5);
- * the tripwire's own bounded write path reads through it today.
+ * Exported for tests and the staff-visible surfacing below (D5); the
+ * tripwire's own bounded write path reads through it today.
  */
 export function readStoredRuntimeErrors(): StoredRuntimeError[] {
   try {
@@ -54,12 +57,64 @@ function errorMessageOf(reason: unknown): string {
   }
 }
 
+/** Drops the persisted trail (staff dismissed the surfacing banner). */
+export function clearStoredRuntimeErrors(): void {
+  try {
+    localStorage.removeItem(LAST_RUNTIME_ERROR_KEY);
+  } catch {
+    // Storage unavailable (private mode/quota): nothing to clear.
+  }
+}
+
 function recordRuntimeError(entry: StoredRuntimeError): void {
   try {
     const trail = [entry, ...readStoredRuntimeErrors()].slice(0, MAX_STORED_RUNTIME_ERRORS);
     localStorage.setItem(LAST_RUNTIME_ERROR_KEY, JSON.stringify(trail));
   } catch {
     // Storage unavailable (private mode/quota): diagnostics stay console-only.
+  }
+}
+
+const RUNTIME_ERROR_TIME = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+/**
+ * Builds the dismissible diagnostics banner for the staff sign-in gate:
+ * "Last visit hit an error — <page>, <message>, <time>" plus a Dismiss
+ * button that clears the trail. Returns null when the trail is empty.
+ * Read-only and never throws: a diagnostics surface must not become a
+ * failure mode of its own. (The gate is the one staff surface guaranteed
+ * to render even when a workspace chunk wedges on boot.)
+ */
+export function runtimeErrorBanner(): HTMLElement | null {
+  try {
+    const trail = readStoredRuntimeErrors();
+    if (trail.length === 0) return null;
+    const latest = trail[0]!;
+    const banner = document.createElement('div');
+    banner.className = 'login__error login__diag';
+    banner.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.className = 'login__diag-text';
+    const when = Number.isFinite(latest.at) ? RUNTIME_ERROR_TIME.format(new Date(latest.at)) : '';
+    const page = typeof latest.page === 'string' && latest.page ? latest.page : 'this device';
+    text.textContent = `Last visit hit an error on ${page} (${when}): ${latest.message}`;
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'login__diag-dismiss';
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => {
+      clearStoredRuntimeErrors();
+      banner.remove();
+    });
+    banner.append(text, dismiss);
+    return banner;
+  } catch {
+    return null;
   }
 }
 

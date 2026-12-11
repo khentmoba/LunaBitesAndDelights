@@ -91,8 +91,6 @@ try {
     });
     throw e;
   }
-  await sleep(400);
-
   // ---- 1. Live order: add a fee from the kitchen board ----
   step('board before', {
     total: await evaluate(`document.querySelector('[data-card-id="${ORDER_ID}"] .kcard__tval').textContent`),
@@ -102,7 +100,6 @@ try {
 
   await evaluate(`document.querySelector('[data-fee="${ORDER_ID}"]').click(), true`);
   await waitFor(`!!document.querySelector('.feesheet')`);
-  await sleep(250);
   step('fee sheet open', {
     title: await evaluate(`document.querySelector('.feesheet__title').textContent.trim()`),
     subtitle: await evaluate(`document.querySelector('.feesheet__sub').textContent.trim()`),
@@ -115,7 +112,9 @@ try {
 
   await evaluate(`[...document.querySelectorAll('.feesheet__chip')].find((b) => b.dataset.preset === 'Lunch box').click(), true`);
   await evaluate(`(() => { const i = document.querySelector('.feesheet [name="amount"]'); i.value = '20'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  await sleep(200);
+  // Wait for the computed total to reflect the typed amount instead of a
+  // fixed settle: the assertion below reads exactly that total.
+  await waitFor(`document.querySelector('.feesheet__totalamt')?.textContent === '₱283'`);
   step('fee typed', {
     label: await evaluate(`document.querySelector('.feesheet [name="label"]').value`),
     amount: await evaluate(`document.querySelector('.feesheet [name="amount"]').value`),
@@ -132,7 +131,6 @@ try {
     await sleep(150);
   }
   await waitFor(`!!document.querySelector('[data-card-id="${ORDER_ID}"] .kfee')`);
-  await sleep(400);
   const mirror = (await db.doc(`kds_orders/${ORDER_ID}`).get()).data();
   step('fee saved on the live order', {
     orderFees: saved?.fees,
@@ -150,19 +148,20 @@ try {
 
   // The same card on the tablet viewport the kitchen actually uses.
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await sleep(700);
+  await waitFor(`innerWidth === 390`);
   step('board narrow', { screenshot: await shoot('misc-fees-kds-after-390.png') });
   await s.send('Emulation.setDeviceMetricsOverride', { width: 768, height: 1024, deviceScaleFactor: 1, mobile: false });
-  await sleep(600);
+  await waitFor(`innerWidth === 768`);
   step('board tablet', { screenshot: await shoot('misc-fees-kds-after-768.png') });
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(300);
+  await waitFor(`innerWidth === 1440`);
 
   // ---- 2. POS walk-in: a fee on a new order ----
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/menu` });
   await waitFor(`document.readyState === 'complete'`);
-  await sleep(500);
+  // Poll the menu's rendered root instead of a fixed settle after load.
+  await waitFor(`!!document.querySelector('.menu .tile')`);
   await evaluate(`(() => {
     sessionStorage.setItem('luna.cart', JSON.stringify([
       { id: 'pos-1', name: 'S3 – Shawarma Rice', emoji: '', imageUrl: 'images/sulit_shawarma.webp', variant: '', price: 99, quantity: 1 },
@@ -174,7 +173,7 @@ try {
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
   await waitFor(`document.readyState === 'complete'`);
   await waitFor(`!!document.querySelector('[data-add-fee]') && !document.querySelector('[data-add-fee]').hidden`);
-  await sleep(400);
+  await waitFor(`!!document.querySelector('.co-title') && !!document.querySelector('[data-total]') && !!document.querySelector('[data-fee-label]')`);
   step('pos checkout', {
     title: await evaluate(`document.querySelector('.co-title').textContent`),
     total: await evaluate(`document.querySelector('[data-total]').textContent`),
@@ -186,15 +185,17 @@ try {
   await waitFor(`!!document.querySelector('.feesheet')`);
   // Typed the way a person writes a whole peso amount: '.00' must read as 30, not 3000.
   await evaluate(`(() => { const l = document.querySelector('.feesheet [name="label"]'); l.value = 'Delivery fee'; l.dispatchEvent(new Event('input', { bubbles: true })); const a = document.querySelector('.feesheet [name="amount"]'); a.value = '30.00'; a.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  await sleep(200);
+  // Wait for the computed total to include the typed 30 (₱138 + ₱30 = ₱168,
+  // not ₱3138) instead of a fixed settle.
+  await waitFor(`document.querySelector('.feesheet__totalamt')?.textContent === '₱168'`);
   const typedTotal = await evaluate(`document.querySelector('.feesheet__totalamt').textContent`);
   const sheetShot = await shoot('misc-fees-pos-sheet-390.png');
   await evaluate(`document.querySelector('.feesheet [data-save]').click(), true`);
   await waitFor(`!document.querySelector('.feesheet')`);
-  await sleep(400);
+  await waitFor(`!!document.querySelector('.co-fees__row')`);
   const posMobileShot = await shoot('misc-fees-pos-after-390.png');
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(500);
+  await waitFor(`innerWidth === 1440`);
   step('pos fee added', {
     typedTotal,
     feeRows: await evaluate(`[...document.querySelectorAll('.co-fees__row')].map((r) => r.textContent.trim())`),
@@ -205,7 +206,7 @@ try {
     mobileScreenshot: posMobileShot,
   });
   await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await sleep(400);
+  await waitFor(`innerWidth === 390`);
 
   // A staff member reloading the POS checkout keeps their fees. The first
   // restore() runs while the staff role is still unknown, so this run types into
@@ -250,12 +251,15 @@ try {
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
   await waitFor(`document.readyState === 'complete'`);
   await waitFor(`!!document.querySelector('[data-add-fee]') && !document.querySelector('[data-add-fee]').hidden`);
-  await sleep(600);
+  // The pre-staff typing goroutine records every persist() from the injected
+  // script; drain by polling the asserted condition (the draft's name is
+  // back to '' once typing stops) rather than a fixed 600ms guess.
+  await waitFor(`JSON.parse(sessionStorage.getItem('luna.checkout') ?? '{}').name === 'POS'`);
   const preStaffPersists = await evaluate(`window.__feesPreStaffTyping ?? 0`);
   await s.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: preStaffTyping.identifier });
   // Put the name back so the order carries the POS default, not the test typing.
   await evaluate(`(() => { const input = document.querySelector('[data-form] input[name="name"]'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  await sleep(300);
+  await waitFor(`JSON.parse(sessionStorage.getItem('luna.checkout') ?? '{}').name === ''`);
   step('pos fees survive a reload', {
     preStaffPersists,
     feeRows: await evaluate(`document.querySelectorAll('.co-fees__row').length`),
@@ -280,7 +284,7 @@ try {
     throw e;
   }
   await waitFor(`!!document.querySelector('.rc-fee-row')`);
-  await sleep(500);
+  await waitFor(`!!document.querySelector('[data-number]')`);
   const orderNumber = await evaluate(`document.querySelector('[data-number]').textContent.replace(/^ORDER # /, '')`);
   const placed = await db.collection('orders').where('orderId', '==', orderNumber).limit(1).get();
   const created = placed.empty ? null : { id: placed.docs[0].id, ...placed.docs[0].data() };
@@ -313,7 +317,9 @@ try {
   const dropped = await evaluate(`new Promise((ok) => { const r = indexedDB.deleteDatabase('firebaseLocalStorageDb'); r.onsuccess = () => ok(true); r.onerror = () => ok(false); r.onblocked = () => ok(false); })`);
   await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/kiosk/checkout` });
   await waitFor(`document.readyState === 'complete'`);
-  await sleep(900);
+  // Poll the exact hidden state the step asserts instead of a fixed 900ms:
+  // on a loaded runner the staff-role resolution can lag well past that.
+  await waitFor(`document.querySelector('[data-fees]')?.hidden === true && document.querySelector('[data-add-fee]')?.hidden === true && (document.querySelector('a.orders[data-staff]')?.hidden ?? true)`, 20000);
   step('pos draft without a staff session', {
     staffSessionDropped: dropped,
     feeRows: await evaluate(`document.querySelectorAll('.co-fees__row').length`),

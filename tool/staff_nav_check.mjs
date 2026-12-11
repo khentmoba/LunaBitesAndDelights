@@ -176,8 +176,6 @@ try {
       JSON.stringify(errors.slice(0, 3)),
     );
   }
-  await sleep(1200);
-
   // ---- client-side navigation ----
   let loads = 0;
   s.on((m) => {
@@ -190,7 +188,11 @@ try {
     const before = await evaluate(`performance.timeOrigin`);
     await evaluate(`document.querySelector('.snav__link[href="${screen.active}"]').click(), true`);
     const ready = await waitFor(`!!document.querySelector('${screen.root}')`);
-    await sleep(250);
+    // state() below reads path/shell/active/title/blush: poll those exact
+    // values instead of a fixed settle after the root lands.
+    await waitFor(
+      `location.pathname === '${screen.path}' && !!document.querySelector('.staff-shell') && document.querySelector('.snav__link.is-active')?.getAttribute('href') === '${screen.active}' && document.title.length > 0 && document.body.classList.contains('staff--blush') === ${screen.blush}`,
+    );
     const now = await state();
     const sameDocument = (await evaluate(`performance.timeOrigin`)) === before;
     check(`nav ${screen.nav} renders`, ready && now.path === screen.path && now.shell, JSON.stringify({ path: now.path }));
@@ -213,11 +215,9 @@ try {
     await evaluate(`history.go(-1), true`);
     const ok = await waitFor(`location.pathname === '${b.expect}' && !!document.querySelector('${b.root}')`, 15000);
     check(`back restores ${b.expect}`, ok, JSON.stringify(await state().catch(() => null)));
-    await sleep(200);
   }
   await evaluate(`history.go(${back.length}), true`);
   check('forward returns to the board', await waitFor(`location.pathname === '/staff/kds/' && !!document.querySelector('.kds [data-board] .kcol')`, 15000));
-  await sleep(300);
 
   // ---- a cached screen still has its data ----
   await evaluate(`document.querySelector('.snav__link[href="/staff/dashboard/"]').click(), true`);
@@ -228,7 +228,7 @@ try {
   // ---- screenshots at the supported viewports ----
   for (const [w, h] of [[320, 720], [390, 844], [768, 1024], [1440, 900]]) {
     await s.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: w < 500 ? 2 : 1, mobile: w < 500 });
-    await sleep(400);
+    await waitFor(`innerWidth === ${w}`, 10000);
     for (const screen of [{ nav: 'Overview', href: '/staff/dashboard/', root: '.dash .stat' }, { nav: 'Menu', href: '/staff/menu/', root: '.smenu [data-menu-list] .smenu-item' }, { nav: 'Live Orders', href: '/staff/kds/', root: '.kds [data-board] [data-list]' }]) {
       await evaluate(`document.querySelector('.snav__link[href="${screen.href}"]').click(), true`);
       // Wait for the screen's own root (45s budget, as the sign-in wait above)
@@ -236,13 +236,14 @@ try {
       // emulator; keep a short drain so the first paint lands.
       const painted = await waitFor(`!!document.querySelector('${screen.root}')`, 45000);
       check(`screenshot ${screen.nav} paints before capture`, painted, screen.root);
-      await sleep(250);
+      // One frame drain so the first paint lands before capture.
+      await waitFor(`new Promise((r) => requestAnimationFrame(() => r(true)))`);
       const shot = await shoot(`ts-staff-nav-${screen.href.split('/').filter(Boolean).pop()}-${w}.png`);
       check(`screenshot ${shot.name}`, shot.bytes > 2000 && shot.distinctColors > 8, JSON.stringify({ bytes: shot.bytes, distinctColors: shot.distinctColors }));
     }
   }
   await s.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(300);
+  await waitFor(`innerWidth === 1440`, 10000);
 
   // ---- no full document loads during the whole run ----
   const endLoads = await evaluate(`performance.getEntriesByType('navigation').length`);
