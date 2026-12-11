@@ -817,9 +817,19 @@ test('expireStaleUnpaidBatch isolates per-order transaction contention and expir
   ]);
 
   const fakeDb = {
-    collection() {
+    collection(name) {
+      if (name !== 'orders') {
+        return {
+          doc: () => ({
+            get: async () => ({ exists: false, data: () => undefined }),
+            set: async () => {},
+            delete: async () => {},
+          }),
+        };
+      }
       return {
         where() { return this; },
+        orderBy() { return this; },
         limit() { return this; },
         startAfter() { return this; },
         async get() {
@@ -1305,14 +1315,27 @@ test('sweepStaleUnpaidOrders isolates per-document transaction failures and expi
     { id: 'stale2', ref: { id: 'stale2' }, data: () => ({ paymentStatus: 'AWAITING_PAYMENT', status: 'Pending', timestamp: staleTs }) },
   ];
   const updated = [];
+  // Chainable query stub: the sweep now builds oldest-first
+  // (.orderBy('timestamp')), then .limit(), then .get() (R-2).
+  const q = {
+    orderBy: (field) => { q._orderedBy = field; return q; },
+    limit: () => q,
+    startAfter: () => q,
+    get: async () => ({ empty: false, docs }),
+  };
   const fakeDb = {
-    collection: () => ({
-      where: () => ({
-        limit: () => ({
-          get: async () => ({ empty: false, docs }),
+    collection: (name) => {
+      if (name === 'orders') {
+        return { where: () => q };
+      }
+      return {
+        doc: () => ({
+          get: async () => ({ exists: false, data: () => undefined }),
+          set: async () => {},
+          delete: async () => {},
         }),
-      }),
-    }),
+      };
+    },
     runTransaction: async (fn) =>
       fn({
         get: async (ref) => {
@@ -1330,6 +1353,55 @@ test('sweepStaleUnpaidOrders isolates per-document transaction failures and expi
   assert.equal(res.expired, 2);
   assert.equal(res.failed, 1);
   assert.deepEqual(updated.map((u) => u.id).sort(), ['stale1', 'stale2']);
+  assert.equal(q._orderedBy, 'timestamp', 'primary path drains oldest-first');
+});
+
+test('sweepStaleUnpaidOrders falls back to the doc-ID cursor sweep when the composite index is missing (R-2)', async () => {
+  const { sweepStaleUnpaidOrders } = require('../lib/orders/expire_unpaid');
+  const nowMs = Date.parse('2026-11-23T00:00:00.000Z');
+  const staleTs = '2026-11-21T00:00:00.000Z';
+  const docs = [
+    { id: 'old1', ref: { id: 'old1' }, data: () => ({ paymentStatus: 'AWAITING_PAYMENT', status: 'Pending', timestamp: staleTs }) },
+  ];
+  const orderBys = [];
+  let attempts = 0;
+  const q = {
+    orderBy: (field) => {
+      orderBys.push(typeof field === 'string' ? field : (field?.fieldPath ?? field?.toString?.()));
+      attempts++;
+      // Oldest-first attempt fails the way Firestore does without the index.
+      if (attempts === 1) {
+        const err = new Error('The query requires an index. You can create it here: https://console.firebase.google.com/project/demo/databases/(default)/indexes');
+        err.code = 9;
+        throw err;
+      }
+      return q;
+    },
+    limit: () => q,
+    startAfter: () => q,
+    get: async () => ({ empty: false, docs }),
+  };
+  const fakeDb = {
+    collection: (name) => {
+      if (name === 'orders') return { where: () => q };
+      return {
+        doc: () => ({
+          get: async () => ({ exists: false, data: () => undefined }),
+          set: async () => {},
+          delete: async () => {},
+        }),
+      };
+    },
+    runTransaction: async (fn) => fn({
+      get: async (ref) => ({ exists: true, data: () => docs.find((d) => d.id === ref.id)?.data() }),
+      update: () => {},
+    }),
+  };
+  const res = await sweepStaleUnpaidOrders(fakeDb, { nowMs, concurrency: 1 });
+  assert.equal(res.expired, 1, 'fallback sweep still expires stale orders');
+  assert.equal(orderBys[0], 'timestamp', 'oldest-first attempted first');
+  assert.equal(orderBys.length >= 1, true, 'fallback orderBy applied (FieldPath.documentId() has no string fieldPath)');
+  assert.ok(orderBys.slice(1).every((f) => f === undefined || f === '__name__'), 'only the doc-ID fallback order follows');
 });
 
 test('isDailyStatsBackfilled enforces bounded TTL on module-level cache', async () => {

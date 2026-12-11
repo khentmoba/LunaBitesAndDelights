@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   evaluateProdConfigHealth,
   evaluateSecretManagerHealth,
+  evaluateStaffPinPepperHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
   isTtlLive,
@@ -277,8 +278,25 @@ test('evaluateSecretManagerHealth flags missing or disabled required secrets (D1
   assert.equal(evaluateSecretManagerHealth({ secretManager: [] }).length, 5);
   assert.equal(evaluateSecretManagerHealth({}).length, 5);
 
-  // STAFF_PIN_PEPPER is deliberately not required (declared, unprovisioned).
+  // STAFF_PIN_PEPPER is deliberately not REQUIRED (declared, unprovisioned —
+  // binding before provisioning fails the auto-deploy), but it must be
+  // surfaced by the pepper-specific evaluator so the strict report stays
+  // honest about the unsalted index exposure (audit R-3).
   assert.doesNotMatch(evaluateSecretManagerHealth({}).join('\n'), /STAFF_PIN_PEPPER/);
+  const pepperMissing = evaluateStaffPinPepperHealth({ secretManager: [] });
+  assert.equal(pepperMissing.length, 1);
+  assert.match(pepperMissing[0], /STAFF_PIN_PEPPER is not provisioned/);
+  assert.match(pepperMissing[0], /R-3/);
+  const pepperDisabled = evaluateStaffPinPepperHealth({
+    secretManager: [{ name: 'STAFF_PIN_PEPPER', enabledVersions: [] }],
+  });
+  assert.equal(pepperDisabled.length, 1);
+  assert.match(pepperDisabled[0], /no ENABLED version/);
+  assert.deepEqual(
+    evaluateStaffPinPepperHealth({ secretManager: [{ name: 'STAFF_PIN_PEPPER', enabledVersions: ['1'] }] }),
+    [],
+    'provisioned + enabled pepper reports clean',
+  );
 
   // Malformed shapes fail closed instead of reading healthy (D7): a string
   // `enabledVersions` is not an array, and a null entry must not throw.
@@ -308,6 +326,12 @@ test('evaluateProdConfigHealth folds secret issues into the strict gate (D1)', (
   };
   const healthy = evaluateProdConfigHealth({ ...base, secretManager: healthySecrets });
   assert.equal(healthy.ok, true, `fully healthy report must pass: ${healthy.issues.join('; ')}`);
+  // Pepper wiring (review N3): the healthy report carries the unprovisioned
+  // pepper as a note (not an issue), so deleting the notes return in the
+  // evaluator would fail here even though evaluateStaffPinPepperHealth
+  // alone still passes.
+  assert.equal(healthy.notes.length, 1);
+  assert.match(healthy.notes[0], /STAFF_PIN_PEPPER is not provisioned/);
   const noSecrets = evaluateProdConfigHealth({ ...base, secretManager: [] });
   assert.equal(noSecrets.ok, false);
   assert.match(noSecrets.issues.join('\n'), /PAYMONGO_WEBHOOK_SECRET/);

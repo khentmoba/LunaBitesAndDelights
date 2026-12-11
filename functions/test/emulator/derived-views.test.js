@@ -28,9 +28,8 @@ async function snapshotMenuConfig() {
   return { full, slim };
 }
 
-/** Restore both docs (F8: loadMenuConfig reads menuPublic first — and the
- *  server self-seeds it from the full doc on first read, so a missing slim
- *  doc must be deleted again on restore, not left seeded). */
+/** Restore both docs (loadMenuConfig reads menuPublic first; reads never
+ *  write it since the P-4 self-seed cleanup, so restore is exact). */
 async function restoreMenuConfig(prior) {
   if (prior.full.exists) await configRef.set(prior.full.data());
   else await configRef.delete();

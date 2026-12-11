@@ -224,6 +224,12 @@ async function main() {
     },
   };
   const health = evaluateProdConfigHealth(report, { declaredIndexes, declaredTtl, issues: declaredIssues });
+  // Non-failing operator notes (e.g. the owner-gated PIN pepper, R-3) are
+  // printed here, not inside the pure evaluator, so library/test callers of
+  // evaluateProdConfigHealth never emit surprise stderr.
+  for (const note of health.notes || []) {
+    console.error(`NOTE  ${note}`);
+  }
   console.log(JSON.stringify({ ...report, health }, null, 2));
   if (process.argv.includes('--strict') && !health.ok) {
     console.error(`Strict prod-config check failed:\n- ${health.issues.join('\n- ')}`);
@@ -305,8 +311,14 @@ function evaluateFirestoreIndexHealth(report, declared) {
  * Bound secrets that must exist in Secret Manager with at least one ENABLED
  * version (DEPLOYMENT_STATE §1). An unsigned webhook probe cannot tell a
  * bound `PAYMONGO_WEBHOOK_SECRET` from a missing one (both 401), so the
- * strict health gate asserts presence metadata directly. `STAFF_PIN_PEPPER`
- * is deliberately excluded: declared in code but not yet provisioned/bound.
+ * strict health gate asserts presence metadata directly.
+ *
+ * `STAFF_PIN_PEPPER` is deliberately NOT in REQUIRED_SECRETS: it is declared
+ * in code but not yet provisioned/bound (binding before provisioning fails
+ * the auto-deploy via validateSecretVersions — DEPLOYMENT_STATE §1/§8). It
+ * IS reported separately by evaluateStaffPinPepperHealth so the strict gate
+ * stays honest about the unsalted-PIN-index exposure (audit R-3) without
+ * failing on a known, owner-gated pending state from a code-only PR.
  */
 const REQUIRED_SECRETS = [
   'TELEGRAM_TOKEN',
@@ -315,6 +327,29 @@ const REQUIRED_SECRETS = [
   'PAYMONGO_WEBHOOK_SECRET',
   'GOOGLE_MAPS_API_KEY',
 ];
+
+/**
+ * Reports the staff PIN pepper state without failing the strict gate while
+ * provisioning is owner-gated (see REQUIRED_SECRETS note). Returns a `notes`
+ * entry when the pepper is missing/disabled so operators see the exposure;
+ * an empty list once provisioned. The finding stays in the report until the
+ * owner runs `firebase functions:secrets:set STAFF_PIN_PEPPER`, binds it on
+ * verifyStaff/updateStaffPin, and deploys (DEPLOYMENT_STATE §8 step 4).
+ */
+function evaluateStaffPinPepperHealth(report) {
+  const secrets = Array.isArray(report?.secretManager) ? report.secretManager : [];
+  const byName = new Map(
+    secrets.filter((s) => s && typeof s === 'object' && typeof s.name === 'string').map((s) => [s.name, s]),
+  );
+  const entry = byName.get('STAFF_PIN_PEPPER');
+  if (!entry) {
+    return ['STAFF_PIN_PEPPER is not provisioned in Secret Manager — staff PIN index serves the legacy unsalted SHA-256 (offline brute-force exposure, audit R-3). Owner-gated: provision with `firebase functions:secrets:set STAFF_PIN_PEPPER`, then bind `secrets: [staffPinPepper]` on verifyStaff/updateStaffPin and deploy (DEPLOYMENT_STATE §8 step 4).'];
+  }
+  if (!Array.isArray(entry.enabledVersions) || entry.enabledVersions.length === 0) {
+    return ['STAFF_PIN_PEPPER exists but has no ENABLED version — staff PIN index still serves the legacy unsalted SHA-256 (audit R-3). Enable a version (DEPLOYMENT_STATE §8 step 4).'];
+  }
+  return [];
+}
 
 function evaluateSecretManagerHealth(report) {
   const issues = [];
@@ -342,6 +377,11 @@ function evaluateProdConfigHealth(report, declared) {
     issues.push('Firestore rules in production do not match repo firestore.rules');
   }
   issues.push(...evaluateSecretManagerHealth(report));
+  // Surface (do not fail on) the owner-gated PIN-pepper pending state so the
+  // strict report stays honest about R-3 without blocking code-only PRs.
+  // Returned as `notes`, never printed here: this evaluator must stay pure
+  // for test/library callers; main() prints them.
+  const notes = evaluateStaffPinPepperHealth(report);
   issues.push(...evaluateFirestoreIndexHealth(report, declared));
   if (!report?.staffAuthSigning?.hasTokenCreatorRole) {
     issues.push('verifyStaff runtime service account is missing roles/iam.serviceAccountTokenCreator');
@@ -361,7 +401,7 @@ function evaluateProdConfigHealth(report, declared) {
         : 'Firebase browser API key missing required referrers: ') + (report?.firebaseWebApiKey?.missingRequiredReferrers || []).join(', '));
     }
   }
-  return { ok: issues.length === 0, issues };
+  return { ok: issues.length === 0, issues, notes };
 }
 
 if (require.main === module) {
@@ -378,6 +418,7 @@ module.exports = {
   evaluateFirestoreIndexHealth,
   evaluateProdConfigHealth,
   evaluateSecretManagerHealth,
+  evaluateStaffPinPepperHealth,
   findFirebaseBrowserKey,
   hasTokenCreatorRole,
   isTtlLive,

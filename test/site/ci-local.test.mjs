@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS } from '../../tool/ci-local.mjs';
+import { ciSummary, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
+import { scanText, scanDiffScope } from '../../tool/local-secret-scan.mjs';
 import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
 import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
@@ -189,6 +190,62 @@ test('ci-local --fast skips only network-bound outdated/audit steps', () => {
   assert.equal(isFastSkippedStep({ run: 'npm audit --omit=dev --audit-level=high' }), true);
   assert.equal(isFastSkippedStep({ run: 'npm test' }), false);
   assert.equal(isFastSkippedStep({ run: 'npm run build' }), false);
+});
+
+test('local secret scan trips on high-precision shapes and ignores placeholders/fixtures (R-5)', () => {
+  // ci-local must never fake-pass the Linux-only gitleaks step: on
+  // non-Linux runners it runs tool/local-secret-scan.mjs instead (wired in
+  // runJob). Pin both halves here: the step detector still matches the CI
+  // download, and the fallback scanner flags real secret shapes while
+  // ignoring the allowlisted public Firebase key and env placeholders.
+  const gitleaks = loadSteps().flatMap((j) => j.steps).find((s) => s.name === 'Secret scan (gitleaks)');
+  assert.ok(gitleaks, 'gitleaks step must stay in pr-checks.yml');
+  assert.equal(isLinuxOnlyStep(gitleaks), true);
+  assert.equal(isLinuxOnlyStep({ run: 'git diff --stat' }), false);
+
+  const dirty = [
+    'const k = "sk_live_' + 'a'.repeat(24) + '";',
+    'const gh = "ghp_' + 'b'.repeat(36) + '";',
+  ].join('\n');
+  const findings = scanText(dirty);
+  assert.ok(findings.length >= 2, `expected findings, got ${JSON.stringify(findings)}`);
+  assert.ok(findings.some((f) => f.rule === 'stripe-or-paymongo-secret-key'));
+  assert.ok(findings.some((f) => f.rule === 'github-token'));
+  // Snippets must never leak the raw value (a 4-char prefix + ellipsis is
+  // all that may remain, so check for the full secret bodies).
+  assert.ok(findings.every((f) => !f.snippet.includes('a'.repeat(24)) && !f.snippet.includes('b'.repeat(36))));
+
+  const clean = [
+    'const key = process.env.PUBLIC_FIREBASE_API_KEY;',
+    'const sample = "AIzaSyBAtF167ua5zEH-xhP2U9dObFWlQz3lF-Y";',
+    'const t = "${TELEGRAM_TOKEN}";',
+    'const label = "Order more food";',
+  ].join('\n');
+  assert.deepEqual(scanText(clean), [], 'placeholders and the public browser key must not trip the local gate');
+
+  // A non-allowlisted Google-shaped key must still trip (no blanket AIza
+  // skip): the exact public key above is the only exemption.
+  const otherGoogleKey = 'AIza' + 'C'.repeat(35);
+  const googleFindings = scanText(`const k = "${otherGoogleKey}";`);
+  assert.ok(googleFindings.some((f) => f.rule === 'google-api-key'), 'non-allowlisted AIza key must trip google-api-key');
+
+  // The default diff scope must catch a secret planted in an uncommitted
+  // tracked-file edit, not just untracked files (review D1: base HEAD made
+  // `git diff HEAD...HEAD` empty). Plant then restore the file.
+  const target = 'app/src/data/menu.ts';
+  const original = fs.readFileSync(target, 'utf8');
+  const planted = scanText(original).length === 0;
+  assert.equal(planted, true, 'menu.ts must be clean before planting (else scope test is meaningless)');
+  fs.writeFileSync(target, original + '\nconst __planted = "sk_live_' + 'd'.repeat(24) + '";\n', 'utf8');
+  try {
+    const diffFindings = scanDiffScope();
+    assert.ok(
+      diffFindings.some((f) => f.path === target && f.rule === 'stripe-or-paymongo-secret-key'),
+      `working-tree diff scope must catch planted secret: ${JSON.stringify(diffFindings)}`,
+    );
+  } finally {
+    fs.writeFileSync(target, original, 'utf8');
+  }
 });
 
 test('ci-local retries npm ci once so a transient Windows lock does not fail the run', () => {
