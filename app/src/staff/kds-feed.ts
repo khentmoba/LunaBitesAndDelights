@@ -287,9 +287,9 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     heartbeatTimer = clock.setTimeout(() => {
       heartbeatTimer = null;
       if (!isCompleteLive() || hidden || isOffline || !deps.isSignedIn()) {
-        // Paused (hidden/offline/signed out): re-check will re-arm on the
-        // next complete-live event. Hidden/offline return above already
-        // re-arms via ensureFallbackTimers/setOffline where needed.
+        // Paused (hidden/offline/signed out): the next complete-live event
+        // re-arms — a returning tab (setHidden), reconnect (setOffline),
+        // or the next fresh snapshot's armHeartbeat call.
         return;
       }
       void runHeartbeat();
