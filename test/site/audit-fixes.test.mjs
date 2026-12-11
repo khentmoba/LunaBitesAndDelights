@@ -481,7 +481,7 @@ test('customer callables outlive their 120s server timeouts on every client path
   assert.match(noteDialogSrc, /\},\s*150000\)/, 'storefront note abort deadline beats the 120s server timeout');
 
   const receiptSrc = readSrc('../../app/src/kiosk/receipt-status.ts');
-  assert.match(receiptSrc, /getOrderStatus[\s\S]{0,120}\},\s*30\)/, 'receipt poller deadline exceeds the 15s default without wedging Refresh');
+  assert.match(receiptSrc, /getOrderStatus[\s\S]{0,120}\},\s*60\)/, 'receipt poller deadline exceeds the 15s default without wedging Refresh');
 });
 
 test('paymongo webhook secret is exported from the functions entry point', () => {

@@ -265,7 +265,12 @@ export function elapsedColor(ts: string, now: number): string {
 /** Pending for ten minutes or more. */
 export const isDelayed = (o: KdsOrder, now: number): boolean => (o.status ?? 'Pending') === 'Pending' && (minutesSince(orderTimeOf(o), now) ?? 0) >= 10;
 
-export const qtyOf = (i: KdsItem): number => Math.trunc(Number(i.quantity ?? i.qty ?? 1));
+export const qtyOf = (i: KdsItem): number => {
+  const n = Math.trunc(Number(i.quantity ?? i.qty ?? 1));
+  // A malformed or hand-edited quantity must never render as NaNx/0x on the
+  // board; placeOrder only ever stores 1-99, so anything else is corrupt data.
+  return Number.isFinite(n) && n > 0 ? n : 1;
+};
 
 /** The order's stored total, as a number the board can do arithmetic on. */
 export const totalOf = (o: KdsOrder): number => {
@@ -290,8 +295,11 @@ export const feesTotalOf = (o: KdsOrder): number => feesOf(o).reduce((sum, fee) 
 /** What the food costs, before the fees staff added on top. */
 export const itemsTotalOf = (o: KdsOrder): number => Math.max(0, totalOf(o) - feesTotalOf(o));
 
-/** Dart's toString for a JSON number: 263 → "263", 2.5 → "2.5". */
-export const numText = (v: unknown): string => (typeof v === 'number' ? String(v) : String(v ?? 0));
+/** Dart's toString for a JSON number: 263 → "263", 2.5 → "2.5". Coerces like qtyOf/totalOf so a string "NaN" total never paints ₱NaN. */
+export const numText = (v: unknown): string => {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? String(n) : '0';
+};
 
 export const mapsDirectionsUrl = (lat: number, lng: number): string =>
   `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
@@ -304,7 +312,7 @@ export function dispatchNote(o: KdsOrder): string {
   const total = numText(totalOf(o));
   const method = o.paymentMethod ?? 'Cash';
   const paid = (o.paymentStatus ?? '').toUpperCase() === 'PAID';
-  const items = (o.items ?? []).map((i) => `  • ${i.quantity ?? i.qty ?? 1}x ${i.name}${i.variant ? ` (${i.variant})` : ''}`).join('\n');
+  const items = (o.items ?? []).map((i) => `  • ${qtyOf(i)}x ${i.name}${i.variant ? ` (${i.variant})` : ''}`).join('\n');
   const fees = feesOf(o);
   const feeLines = fees.map((f) => `➕ ${f.label}: ₱${f.amount}`);
   const maps = o.lat != null && o.lng != null ? mapsDirectionsUrl(o.lat, o.lng) : '';

@@ -184,6 +184,28 @@ test('added fees read off the card and come out of the food total', () => {
   assert.deepEqual(kds.feesOf({ ...orders[0], fees: [{ label: '', amount: 5 }, { label: 'Tip', amount: 0 }, { label: ' Box ', amount: 20 }] }), [{ label: 'Box', amount: 20 }]);
 });
 
+test('malformed quantities and totals never render as NaN or 0x on the board', () => {
+  assert.equal(kds.qtyOf({ quantity: NaN }), 1);
+  assert.equal(kds.qtyOf({ quantity: 0 }), 1);
+  assert.equal(kds.qtyOf({ quantity: 'abc' }), 1);
+  assert.equal(kds.qtyOf({ quantity: -3 }), 1);
+  assert.equal(kds.qtyOf({ quantity: 2.9 }), 2);
+  assert.equal(kds.qtyOf({ qty: 4 }), 4);
+  assert.equal(kds.qtyOf({}), 1);
+  assert.equal(kds.numText(NaN), '0');
+  assert.equal(kds.numText(Infinity), '0');
+  assert.equal(kds.numText(undefined), '0');
+  assert.equal(kds.numText(null), '0');
+  assert.equal(kds.numText('NaN'), '0');
+  assert.equal(kds.numText('abc'), '0');
+  assert.equal(kds.numText('263'), '263');
+  assert.equal(kds.numText(263), '263');
+  assert.equal(kds.numText(2.5), '2.5');
+  // The rider dispatch note takes the same guarded quantity.
+  const note = kds.dispatchNote({ ...orders[0], items: [{ name: 'Burger', quantity: NaN }] });
+  assert.match(note, /• 1x Burger/);
+});
+
 test('a fee change re-renders the card even when nothing else moved', () => {
   const base = { ...orders[0], total: 185 };
   const withFee = { ...base, total: 235, fees: [{ label: 'Delivery fee', amount: 50 }], feesTotal: 50 };
