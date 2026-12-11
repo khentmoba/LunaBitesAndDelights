@@ -2448,6 +2448,56 @@ test('countOpenPaymentExceptions counts OPEN via the indexed aggregate, with a b
   await assert.rejects(() => countOpenPaymentExceptions(brokenDb), /boom/);
 });
 
+test('countOpenPaymentExceptions memoizes the pre-index fallback scan (P-3)', async () => {
+  let scans = 0;
+  const docs = [
+    { id: 'a', data: () => ({ status: 'OPEN' }) },
+    { id: 'b', data: () => ({ status: 'RESOLVED' }) },
+    { id: 'c', data: () => ({}) },
+  ];
+  const fallbackDb = {
+    collection() {
+      const missingIndex = () => {
+        const err = new Error('The query requires an index');
+        err.code = 9;
+        throw err;
+      };
+      return {
+        where() {
+          return { count: () => ({ get: async () => missingIndex() }) };
+        },
+        orderBy() {
+          return {
+            limit: (n) => ({
+              async get() {
+                scans += 1;
+                return { docs: docs.slice(0, n) };
+              },
+            }),
+            startAfter: () => ({
+              limit: (n) => ({
+                async get() {
+                  scans += 1;
+                  return { docs: [] };
+                },
+              }),
+            }),
+          };
+        },
+      };
+    },
+  };
+  // 1 explicit OPEN + 1 missing-status = 2; a short page ends the scan.
+  assert.deepStrictEqual(await countOpenPaymentExceptions(fallbackDb), { count: 2, capped: false });
+  const scansAfterFirst = scans;
+  assert.ok(scansAfterFirst > 0, 'first call scans');
+  assert.deepStrictEqual(await countOpenPaymentExceptions(fallbackDb), { count: 2, capped: false });
+  assert.equal(scans, scansAfterFirst, 'second call within the TTL reuses the memoized fallback scan');
+  invalidateMissingStatusCount(fallbackDb);
+  assert.deepStrictEqual(await countOpenPaymentExceptions(fallbackDb), { count: 2, capped: false });
+  assert.ok(scans > scansAfterFirst, 'invalidation forces a rescan');
+});
+
 test('countOpenPaymentExceptions reports capped even when the scanned window holds zero OPEN (starved window, D3)', async () => {
   // 2,500 docs newest-first: the first 2,000 (the scan cap) are all RESOLVED,
   // older OPEN rows sit past the window. The fallback must report

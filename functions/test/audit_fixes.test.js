@@ -61,6 +61,49 @@ test('REL-2: the per-person budget key is scoped to IP+phone (D1)', () => {
   assert.notEqual(phonePlaceRateKey('203.0.113.5', '09181234567'), key);
 });
 
+test('B-2: placeOrder does not charge the per-phone budget for local validation rejects', async () => {
+  // Behavior (D2): drive the real callable with a counting limiter. A
+  // Delivery order missing its address, a Delivery order missing its pin,
+  // and a Pickup with a malformed idempotency key must all reject BEFORE
+  // the per-phone charge, while the per-IP flood brake still fires. If the
+  // validation order regresses, the phone-key counter goes non-zero.
+  const { placeOrder } = require('../lib/orders/place_order');
+  const securityMod = require('../lib/util/security');
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const charged = [];
+  securityMod.enforceFixedWindowRateLimit = async (key) => { charged.push(key); };
+  const base = {
+    type: 'Delivery',
+    paymentMethod: 'Cash',
+    customerName: 'Juan Dela Cruz',
+    customerPhone: '09171234567',
+    customerAddress: 'Purok 5, Magallanes',
+    lat: 9.02,
+    lng: 125.52,
+    items: [{ name: 'French Fries', price: 60, quantity: 1 }],
+  };
+  const cases = [
+    { label: 'missing address', data: { ...base, customerAddress: '' }, expect: 'Delivery address is required' },
+    { label: 'missing pin', data: { ...base, lat: undefined, lng: undefined }, expect: 'Delivery map pin is required' },
+    { label: 'malformed key', data: { ...base, type: 'Pickup', idempotencyKey: 'bad!' }, expect: 'Invalid idempotencyKey' },
+  ];
+  try {
+    for (const c of cases) {
+      charged.length = 0;
+      await assert.rejects(
+        () => placeOrder.run({ data: c.data, auth: undefined, rawRequest: { headers: {} } }),
+        (err) => err && err.code === 'invalid-argument' && err.message.includes(c.expect),
+        c.label,
+      );
+      const phoneCharges = charged.filter((k) => k.includes(':phone:'));
+      assert.equal(phoneCharges.length, 0, `${c.label}: phone budget must not be charged`);
+      assert.ok(charged.some((k) => k.includes(':ip:')), `${c.label}: per-IP flood brake still fires`);
+    }
+  } finally {
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+  }
+});
+
 test('REL-2: phoneRateKeyPart normalizes every accepted PH mobile spelling to one budget', () => {
   const expected = '639171234567';
   for (const spelling of ['09171234567', '+639171234567', '639171234567', '63 917 123 4567', '0917 123 4567', '+63 917-123-4567']) {
@@ -864,14 +907,33 @@ test('runDailySalesReport treats the fallback scan-cap failure as non-retryable 
   // The pre-backfill fallback scan throws failed-precondition past its page
   // cap. Retrying (retryCount: 5) re-scans up to 20k docs six times for zero
   // report, so the runner must return skipped without throwing and without
-  // writing any lease.
-  const res = await runDailySalesReport('2026-11-23', {
-    db: fakeDb,
-    aggregate: async () => {
-      throw new HttpsError('failed-precondition', 'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.');
+  // writing any lease. R-2: it must also send staff a visible ops warning —
+  // a silent no-report day reads as a quiet day.
+  const { setBot } = require('../lib/telegram_api');
+  const { telegramChatIds } = require('../lib/secrets');
+  const origChatIds = telegramChatIds.value;
+  telegramChatIds.value = () => 'chatA';
+  const sentTexts = [];
+  setBot({
+    sendMessage: async (chatId, text) => {
+      sentTexts.push({ chatId, text });
+      return { message_id: 1, chat: { id: chatId } };
     },
   });
-  assert.deepEqual(res, { sent: false, skipped: true });
+  try {
+    const res = await runDailySalesReport('2026-11-23', {
+      db: fakeDb,
+      aggregate: async () => {
+        throw new HttpsError('failed-precondition', 'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.');
+      },
+    });
+    assert.deepEqual(res, { sent: false, skipped: true });
+    assert.ok(sentTexts.length >= 1, 'ops warning must reach staff Telegram chats');
+    assert.match(sentTexts[0].text, /Could not run: order history exceeds the fallback scan limit/);
+  } finally {
+    setBot(null);
+    telegramChatIds.value = origChatIds;
+  }
   assert.equal(guardWrites, 0);
 });
 

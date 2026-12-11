@@ -348,12 +348,22 @@ test('kiosk menu mirrors full-doc photos in sessionStorage so revisits skip the 
 });
 
 test('phone ordering pages pause the inactivity wipe while hidden', () => {
-  for (const page of ['menu', 'cart', 'checkout', 'map']) {
-    const src = readSrc(`../../app/src/pages/kiosk/${page}.astro`);
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(
+    src,
+    /watchInactivity\(undefined, \{ pauseWhenHidden: true \}\)/,
+    'menu.astro must not burn the idle window in a backgrounded phone tab',
+  );
+  // B-1/D1: cart, map and checkout are the personal-phone order-entry steps —
+  // the 2-minute shared-kiosk default wiped half-filled orders on a still
+  // phone (reading pause = no pointermove). All three get a 15-minute
+  // foreground window (still pausing while hidden).
+  for (const page of ['cart', 'checkout', 'map']) {
+    const pageSrc = readSrc(`../../app/src/pages/kiosk/${page}.astro`);
     assert.match(
-      src,
-      /watchInactivity\(undefined, \{ pauseWhenHidden: true \}\)/,
-      `${page}.astro must not burn the idle window in a backgrounded phone tab`,
+      pageSrc,
+      /watchInactivity\(15 \* 60 \* 1000, \{ pauseWhenHidden: true \}\)/,
+      `${page}.astro must use the 15-minute personal-phone idle window`,
     );
   }
 });
@@ -495,4 +505,23 @@ test('staff dialog teardown also closes the fee sheet', () => {
   assert.match(uiSrc, /closeAllDialogs\(\): void \{\n\s*\/\/[^}]*closeFeeSheet\(\);/s);
   const kdsSrc = readSrc('../../app/src/staff/kds.ts');
   assert.match(kdsSrc, /closeFeeSheet\(\);\n\s*feed\.dispose\(\)/);
+});
+
+test('B-3: cart page syncs a deleted custom line even when the live config is empty', () => {
+  const src = readSrc('../../app/src/pages/kiosk/cart.astro');
+  // The both-empty early return treated "no overrides" as "nothing to sync",
+  // leaving a deleted custom line (menuItemId custom_*) stale until checkout.
+  assert.doesNotMatch(src, /Object\.keys\(config\.items\)\.length && !Object\.keys\(config\.customItems\)\.length/);
+  assert.match(src, /if \(!cart\.items\(\)\.length\) return;/, 'an empty cart still skips the sync');
+});
+
+test('B-3: syncCartWithOverrides drops a custom_ line missing from the live config', () => {
+  const synced = syncCartWithOverrides(
+    [{ menuItemId: 'custom_x1', name: 'Ghost Burger', price: 150, qty: 1, variant: '' }],
+    [],
+    {},
+    {},
+  );
+  assert.deepEqual(synced.removedNames, ['Ghost Burger']);
+  assert.equal(synced.updated.length, 0);
 });

@@ -50,9 +50,16 @@ interface MissingStatusCacheEntry {
 }
 const missingStatusCacheByDb = new WeakMap<object, MissingStatusCacheEntry>();
 
-/** Drops the memoized missing-status scan for `db` (writer/resolve invalidation). */
+// P-3: the pre-index fallback count is memoized too (same TTL). The indexed
+// path already memoizes its missing-status scan; without this the fallback
+// re-paged up to 2,000 docs on every daily report until the index deploys.
+interface FallbackCountCacheEntry { count: number; capped: boolean; cachedUntil: number }
+const fallbackCountCacheByDb = new WeakMap<object, FallbackCountCacheEntry>();
+
+/** Drops the memoized counts for `db` (writer/resolve invalidation). */
 export function invalidateMissingStatusCount(db: object): void {
   missingStatusCacheByDb.delete(db);
+  fallbackCountCacheByDb.delete(db);
 }
 
 export interface PaymentExceptionDto {
@@ -417,6 +424,14 @@ export async function countOpenPaymentExceptions(
     if (!isMissingIndex(err)) throw err;
   }
 
+  // P-3: memoize the pre-index fallback scan (same TTL as the indexed
+  // missing-status memo above) so repeat reports on a warm instance do not
+  // re-page up to the cap. Invalidation: writer/resolve (see above).
+  const cachedFallback = fallbackCountCacheByDb.get(db);
+  if (cachedFallback && Date.now() < cachedFallback.cachedUntil) {
+    return { count: cachedFallback.count, capped: cachedFallback.capped };
+  }
+
   // No composite index yet: page the newest-first scan until the cap.
   let count = 0;
   let scanned = 0;
@@ -458,6 +473,11 @@ export async function countOpenPaymentExceptions(
       { count, scanned },
     );
   }
+  fallbackCountCacheByDb.set(db, {
+    count,
+    capped,
+    cachedUntil: Date.now() + PAYMENT_EXCEPTIONS_COUNT_CACHE_TTL_MS,
+  });
   return { count, capped };
 }
 

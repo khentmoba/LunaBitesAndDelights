@@ -782,5 +782,8 @@ void hasStoredStaffUser().then(async (stored) => {
   staffResolved = true;
   restore();
 });
-watchInactivity(undefined, { pauseWhenHidden: true });
+// B-1: personal-phone checkout gets 15 idle minutes, not the 2-minute shared-
+// kiosk default — reading/typing pauses (no pointermove on a still phone)
+// must not wipe a half-filled order. Hidden tabs pause via pauseWhenHidden.
+watchInactivity(15 * 60 * 1000, { pauseWhenHidden: true });
 </script>
