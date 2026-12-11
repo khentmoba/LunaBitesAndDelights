@@ -333,7 +333,9 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const sw = readFileSync(join(root, 'app/public/staff/sw.js'), 'utf8');
   assert.match(sw, /const immutable\s*=.*\/_astro\//);
-  assert.match(sw, /const fontAsset\s*=.*\/kiosk\/fonts\//);
+  assert.match(sw, /const fontAsset\s*= isFontAssetPath\(url\.pathname\)/);
+  assert.match(sw, /function isFontAssetPath\(pathname\)[\s\S]*\/kiosk\/fonts\//);
+  assert.match(sw, /const MAX_ASSET_ENTRIES = 40/);
   assert.match(sw, /caches\.open\(CACHE\)\.then\(\(c\) => c\.match\(req, opts\)\)/);
   assert.match(sw, /if \(immutable\)\s*\{[\s\S]*matchCache\(req\)/);
   assert.match(sw, /const MAX_NAVIGATION_ENTRIES = 8/);
@@ -380,7 +382,7 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
     },
     caches: {
       async open() { return cache; },
-      async keys() { return ['luna-staff-v4', 'luna-staff-v5']; },
+      async keys() { return ['luna-staff-v5', 'luna-staff-v6']; },
       async delete(key) { deletedCaches.push(key); return true; },
     },
     async fetch(req) {
@@ -406,7 +408,7 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
   const activateWaits = [];
   activateHandler({ waitUntil(p) { activateWaits.push(p); } });
   await Promise.all(activateWaits);
-  assert.deepEqual(deletedCaches, ['luna-staff-v4'], 'activate should purge previous staff cache versions');
+  assert.deepEqual(deletedCaches, ['luna-staff-v5'], 'activate should purge previous staff cache versions');
 
   // Seed non-navigation assets that must never be evicted by navigation pruning.
   store.set('https://lunabitesanddelights.web.app/_astro/app.js', { ok: true });

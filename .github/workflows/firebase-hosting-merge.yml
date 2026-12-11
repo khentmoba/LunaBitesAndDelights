@@ -128,7 +128,6 @@ jobs:
           smoke saveCustomMenuItem 'https://us-central1-lunaexpress.cloudfunctions.net/saveCustomMenuItem' 401
           smoke deleteCustomMenuItem 'https://us-central1-lunaexpress.cloudfunctions.net/deleteCustomMenuItem' 401
           smoke updateStaffPin 'https://us-central1-lunaexpress.cloudfunctions.net/updateStaffPin' 401
-          smoke getPaymentExceptions 'https://us-central1-lunaexpress.cloudfunctions.net/getPaymentExceptions' 401
 
       # Metadata-only prod-config assertions (secret presence/enabled versions,
       # rules drift, composite indexes + TTL overrides, signing IAM, Auth
@@ -136,13 +135,16 @@ jobs:
       # distinguish a bound secret from a missing one, and the indexes drift
       # check alone did not assert TTL overrides — both gaps shipped green
       # behind this workflow before. Read-only; never prints secret values.
-      # Warn-only until the H1 indexes deploy lands: today the new composites
-      # and all TTL overrides are missing in prod (check:indexes-drift,
-      # 2026-12-10), so a strict gate here would half-deploy (functions step
-      # above already ran) then block Hosting. Tighten by removing
-      # continue-on-error once `firebase deploy --only firestore:indexes` lands.
+      # Strict gate (P1-2): the H1 indexes/TTL deploy landed in prod on
+      # 2026-12-11 and check:prod-config --strict passes clean (health ok;
+      # the unprovisioned STAFF_PIN_PEPPER is a reported note, not a failing
+      # issue — see check-prod-config.js evaluateStaffPinPepperHealth). A
+      # failing assertion now blocks Hosting so config rot (missing/rotated
+      # secret, rules drift, index regression) cannot ship green. It runs
+      # after the functions deploy by design: the gate asserts prod state,
+      # and functions-first ordering keeps the previous client live if the
+      # gate trips.
       - name: Verify production config (secrets, rules, indexes, TTLs)
-        continue-on-error: true
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/service-account.json
         run: npm --prefix functions run check:prod-config -- --strict

@@ -7,4 +7,16 @@ import NoticeCard from '../../../layouts/NoticeCard.astro';
   body="No charge was completed. GCash is not available yet; an unpaid order may have been saved and will expire if not paid. Return to the ordering app to place a Cash order."
   primary={{ href: '/kiosk/menu/', label: 'Back to ordering app' }}
   secondary={[{ href: '/', label: 'Back to storefront' }]}
+  showResume={{ href: '/kiosk/gcash/', label: 'Return to your order' }}
 />
+<script>
+  // P1-1: same recovery as the success page — the kiosk tab may be gone, and
+  // the durable GCash handoff is the only way back to the unpaid order (or
+  // to a PAID receipt if the payment actually settled before the cancel).
+  import { PENDING, load, validPending } from '../../../kiosk/handoff';
+
+  if (validPending(load(PENDING))) {
+    const resume = document.querySelector<HTMLAnchorElement>('[data-resume]');
+    if (resume) resume.hidden = false;
+  }
+</script>

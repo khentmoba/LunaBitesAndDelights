@@ -728,7 +728,16 @@ function openSheet(item: MenuItem): Promise<void> {
     sheet.close();
   });
   render();
-  sheet.showModal();
+  // Hardening (audit, uncertain/reachability-limited): a second modal path
+  // on this page can make showModal() throw InvalidStateError. The
+  // sheet.open guard above covers double-taps; mirror fee-sheet.ts anyway
+  // so a future modal can never strand the tap as an unhandled error with
+  // no sheet. The sheet contents are already built, so a retry works.
+  try {
+    sheet.showModal();
+  } catch {
+    return Promise.resolve();
+  }
   return new Promise((done) => sheet.addEventListener('close', () => done(), { once: true }));
 }
 

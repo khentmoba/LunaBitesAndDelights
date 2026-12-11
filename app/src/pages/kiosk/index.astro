@@ -34,7 +34,7 @@ import Kiosk from '../../layouts/Kiosk.astro';
 // arrive from bookmarks and the storefront; send each to its page.
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
 import { registerKioskServiceWorker } from '../../kiosk/inactivity';
-import { RECEIPT, save } from '../../kiosk/handoff';
+import { DRAFT, RECEIPT, blankDraftForNextShopper, load, save } from '../../kiosk/handoff';
 
 registerKioskServiceWorker();
 
@@ -51,7 +51,24 @@ registerKioskServiceWorker();
 // clear the receipt: speculative prerenders execute page JS before the
 // customer activates the page, so a prerender of /kiosk/ from the storefront
 // would wipe a live durable receipt the customer still needs.
-if (!(document as Document & { prerendering?: boolean }).prerendering) save(RECEIPT, null);
+//
+// P3-3: an abandoned checkout draft (typed name/phone/address, never
+// submitted) lives in sessionStorage and would otherwise pre-fill the NEXT
+// shopper who walks up within the idle window, who could then order under
+// their details. A successful submit already clears DRAFT; a fresh splash
+// session is the same "new customer" boundary as the RECEIPT clear.
+//
+// Review D1: blanking the whole draft would also discard the submitted-
+// state anchors (pendingDocId/idempotencyKey/pendingCart) while the cart
+// survives, so a Cash submit that committed server-side but lost its ack
+// would re-submit with a fresh key and mint a second live order on the
+// splash→menu→checkout path. Blank only the shopper-facing fields and keep
+// the anchors — the same posture as PENDING above.
+if (!(document as Document & { prerendering?: boolean }).prerendering) {
+  save(RECEIPT, null);
+  const blanked = blankDraftForNextShopper(load(DRAFT));
+  if (blanked) save(DRAFT, blanked);
+}
 
 const routes: Record<string, string> = {
   '#/menu': '/kiosk/menu/', '#/cart': '/kiosk/cart/', '#/checkout_process': '/kiosk/checkout/',

@@ -6,6 +6,7 @@ const {
   verifyStatusToken,
   serializeOrderStatus,
   probeRateKey,
+  probeRateKeyFor,
   orderStatusRateKey,
   STATUS_PROBE_RATE_MAX,
 } = require('../lib/orders/order_status');
@@ -79,6 +80,10 @@ test('pre-auth probe limiter keys into its own bucket above the success limit (A
   assert.equal(probeRateKey('203.0.113.7'), 'order_status_probe:203.0.113.7');
   assert.equal(probeRateKey(''), 'order_status_probe:unknown');
   assert.ok(STATUS_PROBE_RATE_MAX >= 600, 'probe ceiling bounds forged reads without throttling polls');
+  // P3-4: no-IP probes key on docId, not the shared 'unknown' bucket, so one
+  // misconfigured no-IP source cannot 429 legitimate polls shop-wide.
+  assert.equal(probeRateKeyFor('docA'), 'order_status_probe:doc:docA');
+  assert.notEqual(probeRateKeyFor('docA'), probeRateKeyFor('docB'));
 });
 
 test('post-token limiter is keyed per order, not per IP (shared-NAT receipt polling)', () => {
@@ -140,6 +145,16 @@ test('getOrderStatus charges the probe limiter only on the token-invalid path (F
       (err) => err && err.code === 'not-found',
     );
     assert.deepEqual(charges, [probeRateKey('203.0.113.3')], 'a missing order charges only the probe limiter');
+
+    // P3-4: with no derivable client IP the probe bucket keys on docId
+    // instead of one shared 'unknown' bucket — a forged flood from a no-IP
+    // source can no longer exhaust a shop-wide bucket and 429 everyone.
+    charges.length = 0;
+    await assert.rejects(
+      () => getOrderStatus.run({ data: { docId: 'docA', statusToken: generateStatusToken() }, rawRequest: { headers: {} } }),
+      (err) => err && err.code === 'not-found',
+    );
+    assert.deepEqual(charges, [probeRateKeyFor('docA')], 'a no-IP invalid poll charges the per-doc probe bucket, not the shared unknown bucket');
   } finally {
     securityMod.enforceFixedWindowRateLimit = origLimiter;
     firestoreMod.getFirestore = origGetFirestore;

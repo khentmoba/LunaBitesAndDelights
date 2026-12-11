@@ -9,9 +9,10 @@
 // without a bump serves the old bytes on returning devices until background
 // revalidation lands. Reviewers: flag a fonts/images/img change with no
 // CACHE bump.
-const CACHE = 'luna-staff-v5';
+const CACHE = 'luna-staff-v6';
 const MAX_ASTRO_ENTRIES = 40;
 const MAX_NAVIGATION_ENTRIES = 8;
+const MAX_ASSET_ENTRIES = 40;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
@@ -31,7 +32,8 @@ function isNavigationCacheUrl(url) {
 async function cacheAndPrune(req, res) {
   const cache = await caches.open(CACHE);
   await cache.put(req, res);
-  if (new URL(req.url).pathname.startsWith('/_astro/')) {
+  const pathname = new URL(req.url).pathname;
+  if (pathname.startsWith('/_astro/')) {
     const keys = await cache.keys();
     const astroKeys = keys.filter((k) => new URL(k.url).pathname.startsWith('/_astro/'));
     if (astroKeys.length > MAX_ASTRO_ENTRIES) {
@@ -44,7 +46,20 @@ async function cacheAndPrune(req, res) {
     if (navigationKeys.length > MAX_NAVIGATION_ENTRIES) {
       await Promise.all(navigationKeys.slice(0, navigationKeys.length - MAX_NAVIGATION_ENTRIES).map((key) => cache.delete(key)));
     }
+  } else if (isFontAssetPath(pathname)) {
+    // Unhashed fonts/logos are written through this same helper; without a
+    // prune they accumulate to the browser quota and can evict the whole
+    // offline shell on a long-lived kitchen tablet (mirrors kiosk-sw.js).
+    const keys = await cache.keys();
+    const assetKeys = keys.filter((k) => isFontAssetPath(new URL(k.url).pathname));
+    if (assetKeys.length > MAX_ASSET_ENTRIES) {
+      await Promise.all(assetKeys.slice(0, assetKeys.length - MAX_ASSET_ENTRIES).map((k) => cache.delete(k)));
+    }
   }
+}
+
+function isFontAssetPath(pathname) {
+  return pathname.startsWith('/kiosk/fonts/') || pathname.startsWith('/kiosk/images/luna_logo') || pathname.startsWith('/img/luna-logo-');
 }
 
 function matchCache(req, opts) {
@@ -78,7 +93,7 @@ self.addEventListener('fetch', (event) => {
   // Fonts and logos are unhashed: serve cache-first and revalidate in the
   // background (like the kiosk worker) instead of blocking first paint on a
   // network-first logo fetch on every staff page load.
-  const fontAsset = url.pathname.startsWith('/kiosk/fonts/') || url.pathname.startsWith('/kiosk/images/luna_logo') || url.pathname.startsWith('/img/luna-logo-');
+  const fontAsset = isFontAssetPath(url.pathname);
   if (fontAsset) {
     event.respondWith(
       matchCache(req).then((hit) => {

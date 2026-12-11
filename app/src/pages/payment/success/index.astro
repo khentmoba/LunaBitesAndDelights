@@ -7,4 +7,19 @@ import NoticeCard from '../../../layouts/NoticeCard.astro';
   body="Return to your Luna Bites & Delights tab to view your order receipt, or open the ordering app below."
   primary={{ href: '/kiosk/menu/', label: 'Back to ordering app' }}
   secondary={[{ href: '/', label: 'Back to storefront' }]}
+  showResume={{ href: '/kiosk/gcash/', label: 'View your order receipt' }}
 />
+<script>
+  // P1-1: PayMongo returns here after authorization. Mobile browsers often
+  // discard the kiosk tab that opened the payment page, stranding the
+  // shopper on this static notice with no way to the receipt. If a durable
+  // GCash handoff is still on this device, offer the return path that
+  // re-runs createCheckoutSession and lands on the receipt when PAID.
+  // The handoff itself stays client-side: this page never calls a callable.
+  import { PENDING, load, validPending } from '../../../kiosk/handoff';
+
+  if (validPending(load(PENDING))) {
+    const resume = document.querySelector<HTMLAnchorElement>('[data-resume]');
+    if (resume) resume.hidden = false;
+  }
+</script>
