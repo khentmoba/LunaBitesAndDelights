@@ -702,6 +702,13 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
       void sync({ silent: true });
       if (!connecting) void startLiveListener();
     }
+    // Truncated-live mode engages polling without either branch above (live
+    // and not from cache): an offline blip lets the poll timer fire while
+    // offline, which neither syncs nor reschedules, killing the chain.
+    // Nothing else re-arms it — the reconnect interval requires
+    // (!isLive || fromCache) and doc changes are not guaranteed — so
+    // reschedule here when polling is engaged, mirroring setHidden.
+    if (pollingEngaged()) scheduleNextPoll();
   }
 
   function dispose() {

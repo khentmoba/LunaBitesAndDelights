@@ -342,8 +342,13 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
     throw new HttpsError('invalid-argument', GENERIC_PIN_FAIL);
   }
   const clientIp = clientIpFromRequest(request.rawRequest);
-  const pinRateKey = clientIp ? `staff:pin_login:${clientIp}` : 'staff:pin_login';
-  await checkRateLimit(pinRateKey);
+  // No derivable IP (mis-proxied traffic): skip the per-IP lockout pair and
+  // rely on the global attempt/failure budgets below. A shared shop-wide
+  // bucket would let five bad PINs from anyone lock the whole shop out of
+  // PIN sign-in for 15 minutes without adding protection beyond those
+  // budgets. When an IP exists the per-IP lockout behaves exactly as before.
+  const pinRateKey = clientIp ? `staff:pin_login:${clientIp}` : null;
+  if (pinRateKey) await checkRateLimit(pinRateKey);
   // The attempt limiter runs first: a request it rejects never reached
   // verification, so it must not burn one of the 20 failure slots.
   await enforceFixedWindowRateLimit(
@@ -395,7 +400,7 @@ async function verifyPinLoginReserved(
   db: Firestore,
   request: CallableRequest,
   pin: string,
-  pinRateKey: string,
+  pinRateKey: string | null,
   refundReservedSlot: () => Promise<void>,
 ) {
   const pepper = staffPinPepperFromEnv();
@@ -498,7 +503,9 @@ async function verifyPinLoginReserved(
 
   if (!match) {
     logger.info('Staff PIN login failed: bad PIN');
-    await recordLoginFailure(pinRateKey);
+    // Per-IP lockout is skipped when no IP was derivable (see verifyPinLogin):
+    // the global budgets already counted this failure before verification.
+    if (pinRateKey) await recordLoginFailure(pinRateKey);
     // The global failure slot was already reserved before verification, so the
     // budget cannot be overrun by concurrent guesses.
     return { success: false, message: GENERIC_PIN_FAIL };
@@ -574,7 +581,7 @@ async function verifyPinLoginReserved(
   };
 
   const [, , , , { role, customToken }] = await Promise.all([
-    clearLoginAttempts(pinRateKey),
+    pinRateKey ? clearLoginAttempts(pinRateKey) : Promise.resolve(),
     // Best-effort: credentials are already verified, so a transient counter
     // failure must not reject the login (the slot simply stays reserved).
     refundReservedSlot(),

@@ -949,6 +949,57 @@ test('createKdsFeed still processes live listener errors after an offline blip',
   feed.dispose();
 });
 
+test('createKdsFeed truncated-live poll chain survives an offline blip', async () => {
+  const clock = createFakeClock();
+  let onEvent = null;
+  const newer = { id: 'new', orderNumber: '200', status: 'Pending', timestamp: '2026-12-08T00:00:00Z' };
+  let syncCalls = 0;
+  const feed = createKdsFeed({
+    isSignedIn: () => true,
+    clock,
+    cache: { peek: () => null, write: () => {} },
+    call: createStaffCaller({
+      invoke: async () => {
+        syncCalls++;
+        return { success: true, orders: [newer], truncated: false, scanned: 1 };
+      },
+      onAuthExpired: () => {},
+    }),
+    listen: async (ev) => {
+      onEvent = ev;
+      return () => {};
+    },
+  });
+
+  await feed.open();
+  // Truncated live window: the adaptive reconciliation poll is armed at
+  // nextPollDelay() = KDS_POLL_MS * 2 (one truncation step backoff), not the
+  // base 20s — advancing exactly KDS_POLL_MS would not cross the deadline.
+  onEvent({ orders: [newer], fromCache: false, docCount: 201, hasDocChanges: true });
+  assert.equal(feed.getSnapshot().truncated, true);
+
+  // The poll timer fires while offline: it must not kill the chain, and
+  // coming back online with a live, non-cached board must re-arm it —
+  // otherwise completed tickets linger and outside-window orders never
+  // surface until an unrelated event reschedules.
+  const callsBeforeBlip = syncCalls;
+  feed.setOffline(true);
+  // Advance past the poll deadline while offline so the timer actually FIRES
+  // offline — the pre-fix bug: an offline fire neither syncs nor reschedules,
+  // killing the chain, and setOffline(false) on a live non-cached board takes
+  // neither recovery branch. The deadline is the truncated backoff
+  // (KDS_POLL_MS * 2), so advance 2x + 1ms to cross it strictly inside.
+  clock.advance(KDS_POLL_MS * 2 + 1);
+  await Promise.resolve();
+  assert.equal(syncCalls, callsBeforeBlip, 'no sync fires while offline');
+  feed.setOffline(false);
+  clock.advance(KDS_POLL_MS * 2 + 1);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(syncCalls > callsBeforeBlip, 'truncated-live poll resumes after the offline blip without a doc change');
+  feed.dispose();
+});
+
 test('createKdsFeed ignores a hung start settling after abandonment, before any newer start', async () => {
   const clock = createFakeClock();
   let starts = 0;
