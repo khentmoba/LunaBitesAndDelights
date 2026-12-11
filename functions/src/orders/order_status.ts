@@ -105,7 +105,7 @@ export function serializeOrderStatus(data: Record<string, unknown>): PublicOrder
 export const getOrderStatus = onCall(
   // 120s like every sibling callable: this does two rate-limit transactions
   // plus a read, and on a cold instance the 60s platform default can kill
-  // the first receipt polls mid-flight. The client deadline is 30s
+  // the first receipt polls mid-flight. The client deadline is 60s
   // (receipt-status.ts), so the server outlives it.
   { timeoutSeconds: 120 },
   async (request) => {

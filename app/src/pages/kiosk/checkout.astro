@@ -483,7 +483,7 @@ function renderForm() {
   confirmBtn.classList.toggle('is-blocked', blocked);
   confirmBtn.disabled = blocked || loading;
   confirmBtn.setAttribute('aria-busy', String(loading));
-  if (loading) confirmBtn.innerHTML = '<span class="spinner" aria-label="Placing your order"></span>';
+  if (loading) confirmBtn.innerHTML = '<span class="spinner" role="img" aria-label="Placing your order"></span>';
   else confirmBtn.textContent = draft.orderType === 'Walk-In' || draft.orderType === 'Others' ? 'CONFIRM POS ORDER' : draft.orderType === 'Pickup' ? 'CONFIRM PICKUP ORDER' : 'PLACE DELIVERY ORDER';
   renderFees();
 }

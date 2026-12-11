@@ -107,11 +107,11 @@ function errorCodeOf(err: unknown): string {
 
 async function defaultFetchStatus(docId: string, statusToken: string): Promise<OrderStatusResponse> {
   const { callFn } = await import('./firebase.ts');
-  // 30s, above the 15s default that made slow instances increment the
+  // 60s, above the 15s default that made slow instances increment the
   // consecutive-error counter and paint "could not reach the kitchen" while
-  // the server was merely slow. The read-only poller stays short of the 120s
-  // server timeout so Refresh is never wedged behind a 150s wait.
-  return callFn<OrderStatusResponse>('getOrderStatus', { docId, statusToken }, 30);
+  // the server was merely slow. Still short of the 120s server timeout (and
+  // the 150s fleet convention) so Refresh is never wedged that long.
+  return callFn<OrderStatusResponse>('getOrderStatus', { docId, statusToken }, 60);
 }
 
 /**
