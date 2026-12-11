@@ -4,7 +4,7 @@ import { logger } from 'firebase-functions';
 import { phtDateLabel } from '../util';
 import { requireStaffAsync } from '../util/security';
 import {
-  DayStats, applyToDay, contributionOf, dayFromDoc, emptyDay,
+  DayStats, FALLBACK_ORDER_FIELDS, applyToDay, contributionOf, dayFromDoc, emptyDay,
   isDailyStatsBackfilled, lifetimeReportFromDays, STATS_META_DOC,
 } from './daily_stats';
 
@@ -101,10 +101,7 @@ export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (req
       // Project only the fields contributionOf reads (see daily_stats.ts
       // FALLBACK_ORDER_FIELDS): the pre-backfill scan must not pull full
       // order docs (notes, addresses, ...) into memory.
-      const baseQuery = ordersRef.orderBy(FieldPath.documentId()).select(
-        'dateLabel', 'timestamp', 'status', 'paymentMethod', 'paymentStatus',
-        'type', 'entryType', 'totalAmount', 'items',
-      );
+      const baseQuery = ordersRef.orderBy(FieldPath.documentId()).select(...FALLBACK_ORDER_FIELDS);
       const dayMap = new Map<string, DayStats>();
       let lastDoc: QueryDocumentSnapshot | null = null;
       let totalScanned = 0;

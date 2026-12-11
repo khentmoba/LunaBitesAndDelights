@@ -54,7 +54,7 @@ function backfillCacheFor(db: object): BackfillCacheEntry {
  * projection cuts the bytes read by every pre-backfill fallback scan; the
  * KDS fallback deliberately does NOT project (it renders full order docs).
  */
-const FALLBACK_ORDER_FIELDS = [
+export const FALLBACK_ORDER_FIELDS = [
   'dateLabel', 'timestamp', 'status', 'paymentMethod', 'paymentStatus',
   'type', 'entryType', 'totalAmount', 'items',
 ];
