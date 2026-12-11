@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const authMod = require('firebase-admin/auth');
 const {
   requireStaffAsync,
+  verifySessionNotRevoked,
   isTokenRevokedError,
   extractBearerToken,
   resetMissingBearerTokenWarning,
@@ -114,6 +115,56 @@ test('requireStaffAsync falls back to claims when no bearer token is present (te
     () => requireStaffAsync(fakeRequest({ role: 'customer', authorization: 'Bearer t' })),
     (err) => err && err.code === 'permission-denied',
   );
+});
+
+test('verifySessionNotRevoked rejects a revoked token (mixed-audience callables)', async () => {
+  const orig = authMod.getAuth;
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('revoked');
+      err.code = 'auth/id-token-revoked';
+      throw err;
+    },
+  });
+  try {
+    await assert.rejects(
+      () => verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer revoked-token' })),
+      (err) => err && err.code === 'permission-denied',
+    );
+  } finally {
+    authMod.getAuth = orig;
+  }
+});
+
+test('verifySessionNotRevoked passes a live token and tolerates an inconclusive Auth blip', async () => {
+  const orig = authMod.getAuth;
+  let checked = null;
+  authMod.getAuth = () => ({
+    verifyIdToken: async (token, checkRevoked) => {
+      checked = { token, checkRevoked };
+      return { uid: 'staff_anna' };
+    },
+  });
+  try {
+    await verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer live-token' }));
+    assert.deepEqual(checked, { token: 'live-token', checkRevoked: true });
+  } finally {
+    authMod.getAuth = orig;
+  }
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('blip');
+      err.code = 'auth/internal-error';
+      throw err;
+    },
+  });
+  try {
+    // A non-revocation failure must not lock the shop out: proceeds on the
+    // already-verified claims, matching requireStaffAsync's fallback.
+    await verifySessionNotRevoked(fakeRequest({ authorization: 'Bearer t' }));
+  } finally {
+    authMod.getAuth = orig;
+  }
 });
 
 test('isTokenRevokedError and extractBearerToken helpers', () => {

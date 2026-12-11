@@ -282,6 +282,19 @@ test('placeOrder PH mobile validator rejects missing or extra digits', () => {
   }
 });
 
+test('relaxed-revalidation dedupe surfaces infrastructure failures as unavailable, never swallows them', () => {
+  // Structural pin (placeOrder has no exported behavior handle for this
+  // path): a rejected dedupe transaction must log and throw `unavailable`
+  // so the client keeps its pending order instead of syncing the cart off
+  // the committed order and dropping the idempotency key (duplicate mint
+  // on the next submit). Null returns inside the callback stay the only
+  // "no match" signal.
+  const placeOrderSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/place_order.ts'), 'utf8');
+  assert.doesNotMatch(placeOrderSrc, /\.catch\(\(\) => null\)/);
+  assert.match(placeOrderSrc, /Relaxed-revalidation dedupe transaction failed/);
+  assert.match(placeOrderSrc, /throw new HttpsError\('unavailable', 'Order service temporarily unavailable/);
+});
+
 test('scanOrdersForDate stops at the page cap instead of reading a whole busy day', async () => {
   const { db, gets } = fakeOrdersDb(FALLBACK_PAGE_SIZE);
   await assert.rejects(

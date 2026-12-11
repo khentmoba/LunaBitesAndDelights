@@ -3,7 +3,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { paymongoSecret } from '../secrets';
 import { isGcashEnabled } from '../util/gcash';
-import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';
+import { cleanStr, optStr, cleanInt, clientIpFromRequest, enforceFixedWindowRateLimit, verifySessionNotRevoked } from '../util/security';
 import {
   GENERATED_MENU_CATALOG,
   GENERATED_MENU_PRICES,
@@ -535,6 +535,10 @@ export const createCheckoutSession = onCall(
     // budget too, or the validation CPU above is a free flood vector.
     const role = (request.auth?.token as any)?.role;
     const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
+    // Staff claim = rate-limit exemption + order-proof bypass on this
+    // callable; enforce live-session revocation exactly like
+    // requireStaffAsync so a revoked token fails closed (see placeOrder).
+    if (isStaff) await verifySessionNotRevoked(request);
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
     if (!isStaff) {
       await enforceFixedWindowRateLimit(

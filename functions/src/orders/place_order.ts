@@ -3,7 +3,7 @@ import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import * as crypto from 'crypto';
 import { phtDateLabel } from '../util';
-import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlot } from '../util/security';
+import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlot, verifySessionNotRevoked } from '../util/security';
 import { validateAndPriceItems } from '../payments/create_checkout';
 import {
   buildCustomItemsByName,
@@ -493,6 +493,11 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   const d = request.data || {};
   const role = (request.auth?.token as any)?.role;
   const isStaff = !!request.auth?.uid && (role === 'staff' || role === 'admin');
+  // A staff claim here buys rate-limit exemption, staff fees, and POS PAID
+  // status, so it must survive the same revocation check as requireStaffAsync:
+  // a demoted/deleted staffer's live token must not keep POS privileges until
+  // expiry. Anonymous/customer callers never reach this (no Auth call).
+  if (isStaff) await verifySessionNotRevoked(request);
   const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
   const ipRateLimitKey = `orders:place:ip:${clientIp}`;
   // Refund bookkeeping: every charge made below is recorded here and released
@@ -821,7 +826,20 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
             return correction.merged;
           }
           return fresh;
-        }).catch(() => null);
+        }).catch((dedupeErr: unknown) => {
+          // A null return inside the callback means "no matching committed
+          // doc", so a rejected transaction is a genuine infrastructure
+          // failure (Firestore unavailable/deadline/contention exhaustion).
+          // Swallowing it and rethrowing the validation error below strands
+          // the committed order: the client sees e.g. out-of-stock, syncs its
+          // cart, and drops the idempotency key, so the next submit mints a
+          // duplicate next to the committed one. Surface `unavailable`
+          // instead — the client keeps its pending state and a later retry
+          // (same key) dedupes. Rate slots stay charged, which matches the
+          // `unavailable` handling of the main transactional path.
+          logger.error(`Relaxed-revalidation dedupe transaction failed for idempotencyKey doc ${idempotentRef!.id}`, dedupeErr);
+          throw new HttpsError('unavailable', 'Order service temporarily unavailable. Please try again shortly.');
+        });
         if (deduped) {
           await refundRateSlot();
           logger.info(`Order ${String(deduped.orderId || '')} (${idempotentRef.id}) deduplicated via idempotencyKey after live-menu validation throw`);
