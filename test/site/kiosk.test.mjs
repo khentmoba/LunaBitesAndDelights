@@ -1207,6 +1207,99 @@ test('watchInactivity clears timers and closes idle dialog on pagehide and re-ar
   }
 });
 
+test('watchInactivity: activity before a modal-busy retry cancels the retry (2026-12-12 audit)', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { watchInactivity } = await import('../../app/src/kiosk/inactivity.ts');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/kiosk/menu' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const prevClearInterval = globalThis.clearInterval;
+  const prevDateNow = Date.now;
+
+  const timeouts = new Map();
+  const intervals = new Map();
+  let nextId = 1;
+  dom.window.setTimeout = (fn) => {
+    const id = nextId++;
+    timeouts.set(id, fn);
+    return id;
+  };
+  dom.window.setInterval = (fn) => {
+    const id = nextId++;
+    intervals.set(id, fn);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    if (timeouts.delete(id)) return;
+    prevClearTimeout(id);
+  };
+  globalThis.clearInterval = (id) => {
+    if (intervals.delete(id)) return;
+    prevClearInterval(id);
+  };
+  // Controllable clock: arm()'s 1s throttle compares Date.now() deltas.
+  let fakeNow = 1_900_000_000_000;
+  Date.now = () => fakeNow;
+
+  let modalBusy = true;
+  const origCreate = dom.window.document.createElement.bind(dom.window.document);
+  dom.window.document.createElement = (tag, opts) => {
+    const el = origCreate(tag, opts);
+    if (tag.toLowerCase() === 'dialog') {
+      el.open = false;
+      el.showModal = () => {
+        if (modalBusy) throw new Error('InvalidStateError: another dialog is open');
+        el.open = true;
+      };
+      el.close = () => { el.open = false; };
+    }
+    return el;
+  };
+
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    watchInactivity(60_000);
+    assert.equal(timeouts.size, 1, 'initial idle timer armed');
+    const [idleFn] = [...timeouts.values()];
+    timeouts.clear();
+    idleFn(); // warn(): showModal throws (modal busy) → 1s retry scheduled
+    assert.equal(timeouts.size, 1, 'modal-busy retry scheduled');
+
+    // Activity during the retry second must cancel the pending retry even
+    // though it lands inside arm()'s 1s throttle window. The timeouts map
+    // is the ground truth for "will fire": size 0 means the retry is gone.
+    // (Review round 1, D1: only the RETRY is pre-cleared — the main idle
+    // timer below must survive throttled activity.)
+    fakeNow += 60_000; // the retry was scheduled timeoutMs after lastArmed
+    dom.window.dispatchEvent(new dom.window.Event('pointerdown'));
+    assert.equal(timeouts.size, 1, 'retry cancelled and a fresh idle timer armed in its place');
+    const dialog = dom.window.document.querySelector('dialog.idle');
+    assert.equal(dialog.open, false, 'reset dialog must not pop right after activity');
+
+    // A single throttled activity burst (inside the 1s window) must NOT
+    // disarm the timer: the wipe still fires on the original schedule.
+    fakeNow += 100;
+    dom.window.dispatchEvent(new dom.window.Event('pointermove'));
+    assert.equal(timeouts.size, 1, 'throttled activity keeps the idle timer armed');
+
+    // And the armed timer still warns once the window elapses.
+    modalBusy = false;
+    const [freshIdleFn] = [...timeouts.values()];
+    timeouts.clear();
+    freshIdleFn();
+    assert.equal(dialog.open, true, 'idle timer still warns after throttled activity');
+  } finally {
+    Date.now = prevDateNow;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.clearTimeout = prevClearTimeout;
+    globalThis.clearInterval = prevClearInterval;
+    dom.window.close();
+  }
+});
+
 test('parseCheckoutSessionResponse rejects missing or blank session ids and non-PayMongo URLs', async () => {
   const { parseCheckoutSessionResponse } = await import('../../app/src/kiosk/payment-host.ts');
   assert.deepEqual(

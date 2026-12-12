@@ -25,29 +25,180 @@ const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_sta
 const { isValidPhMobile, phonePlaceRateKey, phoneRateKeyPart } = require('../lib/orders/place_order');
 const { evaluateProdConfigHealth } = require('../scripts/check-prod-config');
 
-test('GCash kill switch: off by default, on only for the explicit true value (audit 2026-12-10)', () => {
+test('GCash kill switch: off by default, on only for the explicit true value (audit 2026-12-10)', async () => {
   assert.equal(isGcashEnabled({}), false);
   assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: '' }), false);
   assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: 'false' }), false);
   assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: 'yes' }), false);
   assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: 'true' }), true);
   assert.equal(isGcashEnabled({ LUNA_GCASH_ENABLED: ' TRUE ' }), true);
-  // Both entry points refuse new GCash work while the switch is off, so a
-  // direct callable call cannot drive the dormant pipeline past the
-  // disabled UI tile. Each check sits after its fast path (D1): placeOrder
-  // after the idempotent dedupe branch, createCheckoutSession after the
-  // alreadyPaid return, so orders minted while the switch was on still
-  // dedupe/receipt instead of bouncing the shopper into a duplicate.
-  const placeSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/orders/place_order.ts'), 'utf8');
-  assert.match(placeSrc, /paymentMethod === 'GCash' && !isGcashEnabled\(\)/);
-  const gateAt = placeSrc.indexOf("paymentMethod === 'GCash' && !isGcashEnabled()");
-  const dedupeAt = placeSrc.indexOf('deduplicated via idempotencyKey');
-  assert.ok(gateAt > dedupeAt, 'placeOrder GCash gate must follow the idempotent dedupe return');
-  const checkoutSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/payments/create_checkout.ts'), 'utf8');
-  assert.match(checkoutSrc, /if \(!isGcashEnabled\(\)\) \{\s*throw new HttpsError\('failed-precondition', 'GCash payment is not available yet/);
-  const checkoutGateAt = checkoutSrc.indexOf('if (!isGcashEnabled())');
-  const alreadyPaidAt = checkoutSrc.indexOf('if (isOrderAlreadyPaid(orderData)) {');
-  assert.ok(checkoutGateAt > alreadyPaidAt, 'createCheckoutSession GCash gate must follow the alreadyPaid return');
+
+  // Behavioral (CODING_STANDARDS.md, 2026-12-12 audit): drive both compiled
+  // entry points with the switch unset. Each kill-switch check must sit
+  // after its fast path (D1) — placeOrder after the idempotent dedupe
+  // return, createCheckoutSession after the alreadyPaid return — so orders
+  // minted while the switch was on still dedupe/receipt instead of bouncing
+  // the shopper into a duplicate. A GCash order placed with an idempotency
+  // key that matches an existing committed doc must dedupe SUCCESSFULLY
+  // (switch on or off); a brand-new GCash order must refuse
+  // failed-precondition while the switch is off.
+  const { placeOrder } = require('../lib/orders/place_order');
+  const { createCheckoutSession } = require('../lib/payments/create_checkout');
+  const { orderPayloadFingerprint, idempotentOrderDocId } = require('../lib/orders/place_order');
+  const firestoreMod = require('firebase-admin/firestore');
+  const securityMod = require('../lib/util/security');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const savedGcashEnv = process.env.LUNA_GCASH_ENABLED;
+  delete process.env.LUNA_GCASH_ENABLED;
+
+  const store = new Map();
+  const docRefFor = (col, id) => {
+    const key = `${col}/${id}`;
+    return {
+      id,
+      async get() {
+        const data = store.get(key);
+        return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+      },
+      async set(payload, opts) {
+        const prev = opts?.merge ? (store.get(key) || {}) : {};
+        store.set(key, { ...prev, ...payload });
+      },
+      async update(payload) {
+        const prev = store.get(key) || {};
+        store.set(key, { ...prev, ...payload });
+      },
+      async delete() { store.delete(key); },
+    };
+  };
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => docRefFor(name, id) };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: (ref) => ref.get(),
+        set: (ref, payload, opts) => { ref.set(payload, opts); },
+        update: (ref, payload) => { ref.update(payload); },
+        delete: (ref) => { ref.delete(); },
+      });
+    },
+  };
+
+  const gcashOrder = {
+    type: 'Pickup',
+    paymentMethod: 'GCash',
+    customerName: 'Juan Dela Cruz',
+    customerPhone: '09171234567',
+    items: [{ name: 'French Fries', price: 60, quantity: 1 }],
+    idempotencyKey: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+  };
+  // Seed the committed doc the dedupe fast path matches. matchesIdempotentOrder
+  // checks `existing.idempotencyHash === currentHash` first, so seed that one
+  // field with the real fingerprint of the request's canonical input (built
+  // with the real helper so a fingerprint-algorithm change breaks this test
+  // loudly instead of silently passing through the gate). The other stored
+  // fields mirror what placeOrder persists for a committed Pickup GCash order.
+  const seededInput = {
+    entryType: 'Kiosk',
+    type: 'Pickup',
+    paymentMethod: 'GCash',
+    customerName: 'Juan Dela Cruz',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    lat: null,
+    lng: null,
+    items: [{ name: 'French Fries', variant: '', price: 60, quantity: 1 }],
+    fees: [],
+  };
+  const seededDocId = idempotentOrderDocId(gcashOrder.idempotencyKey);
+  // GATE-ORDER note (2026-12-12): the dedupe fast path lives in placeOrder;
+  // a matching committed doc means the kill-switch check (placed after the
+  // dedupe branch) is never reached — proving gate order behaviorally.
+  store.set(`orders/${seededDocId}`, {
+    ...seededInput,
+    idempotencyHash: orderPayloadFingerprint(seededInput),
+    orderId: 'ORD-TEST-1',
+    totalAmount: 60,
+    status: 'Pending',
+    paymentStatus: 'AWAITING_PAYMENT',
+    // Real-format token (24 random bytes base64url): verifyStatusToken
+    // regex-gates both sides, so a hand-made string would 401 the checkout
+    // proof check before the kill-switch gate is ever reached.
+    statusToken: require('../lib/orders/order_status').generateStatusToken(),
+    checkoutSessionId: 'cs_seeded_1',
+    timestamp: { toMillis: () => 1_700_000_000_000 },
+  });
+
+  firestoreMod.getFirestore = () => fakeDb;
+  securityMod.enforceFixedWindowRateLimit = async () => {};
+  // loadMenuConfig reads config/menu via db; stub the compiled module's
+  // export used by placeOrder (it destructures at call time in this
+  // codebase's compiled output — verify by the dedupe succeeding).
+  const menuOverrides = require('../lib/menu/overrides');
+  const origLoadMenuConfig = menuOverrides.loadMenuConfig;
+  menuOverrides.loadMenuConfig = async () => ({
+    items: [],
+    customItems: [],
+    overrides: {},
+    fees: [],
+    storeOpen: true,
+  });
+  try {
+    // New GCash order (no matching committed doc): kill switch refuses.
+    await assert.rejects(
+      () => placeOrder.run({
+        data: { ...gcashOrder, idempotencyKey: 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff' },
+        auth: undefined,
+        rawRequest: { headers: {} },
+      }),
+      (err) => err && err.code === 'failed-precondition' && /GCash payment is not available yet/.test(err.message),
+      'new GCash order must be refused while the kill switch is off',
+    );
+    // Retry of the order minted while the switch was on: dedupes through
+    // the fast path even with the switch off (gate sits after dedupe).
+    const deduped = await placeOrder.run({
+      data: gcashOrder,
+      auth: undefined,
+      rawRequest: { headers: {} },
+    });
+    assert.equal(deduped.success, true, 'retry of a committed GCash order dedupes past the kill switch');
+    assert.equal(deduped.docId, seededDocId);
+
+    // createCheckoutSession gate (same D1 shape): an AWAITING_PAYMENT order
+    // is refused while the switch is off, but an already-paid order returns
+    // the receipt fast path (alreadyPaid) BEFORE the gate — the gate comes
+    // after `if (isOrderAlreadyPaid(orderData))`.
+    const seededToken = store.get(`orders/${seededDocId}`).statusToken;
+    const checkoutReq = (docId, extra = {}) => ({
+      data: {
+        orderDocId: docId,
+        orderId: 'ORD-TEST-1',
+        amount: 60,
+        statusToken: seededToken,
+        ...extra,
+      },
+      auth: undefined,
+      rawRequest: { headers: {} },
+    });
+    await assert.rejects(
+      () => createCheckoutSession.run(checkoutReq(seededDocId)),
+      (err) => err && err.code === 'failed-precondition' && /GCash payment is not available yet/.test(err.message),
+      'unpaid GCash checkout must be refused while the kill switch is off',
+    );
+    const paidDoc = { ...store.get(`orders/${seededDocId}`), paymentStatus: 'PAID' };
+    store.set(`orders/${seededDocId}`, paidDoc);
+    const alreadyPaid = await createCheckoutSession.run(checkoutReq(seededDocId));
+    assert.equal(alreadyPaid.success, true);
+    assert.equal(alreadyPaid.alreadyPaid, true, 'paid order reaches the receipt before the kill-switch gate');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    menuOverrides.loadMenuConfig = origLoadMenuConfig;
+    if (savedGcashEnv === undefined) delete process.env.LUNA_GCASH_ENABLED;
+    else process.env.LUNA_GCASH_ENABLED = savedGcashEnv;
+  }
 });
 
 test('REL-2: the per-person budget key is scoped to IP+phone (D1)', () => {

@@ -57,17 +57,23 @@ export const verifyCheckoutPayment = onCall(
     }
 
     const { orderRef, orderData } = await requireOrderDoc(orderDocId);
+    // Already-PAID short-circuit BEFORE the access check (review round 1,
+    // D3): paymentStatus is server-written by settlement, so a PAID order
+    // reports PAID without the session ever being re-checked (the webhook
+    // may have settled a session that has since rotated out of the bounded
+    // retention list) — and a shopper who paid but whose handoff proof went
+    // stale must still reach the receipt instead of a permission-denied
+    // that the GCash page could misread as "safe to cancel". No PII leaves
+    // here: the caller already holds the doc id. The access check below
+    // still gates every session fetch/settle path.
+    if (orderData.paymentStatus === 'PAID') {
+      return { paid: true, paymentStatus: 'PAID' };
+    }
     requireOrderAccess(role, !!request.auth?.uid, orderDocId, orderData, {
       orderId: d.orderId,
       idempotencyKey: d.idempotencyKey,
       statusToken: typeof d.statusToken === 'string' ? d.statusToken : undefined,
     });
-    if (orderData.paymentStatus === 'PAID') {
-      // A paid order reports PAID without the session ever being re-checked:
-      // the webhook may have settled a session that has since rotated out of
-      // the bounded retention list.
-      return { paid: true, paymentStatus: 'PAID' };
-    }
     // No pre-fetch list gate: a session rotated out of the bounded list (and
     // not primary/initial) stays settleable here because the metadata check
     // after the API fetch below proves the binding authoritatively.
@@ -76,7 +82,12 @@ export const verifyCheckoutPayment = onCall(
 
     const fetched = await fetchCheckoutSessionDetailed(sessionId, auth);
     if (fetched.status === 'not_found') {
-      throw new HttpsError('not-found', 'Checkout session not found');
+      // PayMongo can lag behind its own session creation (the same 400/404
+      // the webhook treats as redeliver-later): a paid session may exist
+      // but not be readable yet, so this is transient `unavailable`, never
+      // the terminal `not-found` reserved for a missing order doc
+      // (review round 1, D3).
+      throw new HttpsError('unavailable', 'Checkout session not available yet. Please try again shortly.');
     }
     if (fetched.status !== 'ok') {
       throw new HttpsError('unavailable', 'Unable to verify payment status with provider');

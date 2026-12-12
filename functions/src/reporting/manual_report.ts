@@ -5,6 +5,7 @@ import { sendToAll } from '../telegram_api';
 import { telegramToken, telegramChatIds } from '../secrets';
 import { phtDateLabel } from '../util';
 import { requireStaffAsync, enforceFixedWindowRateLimit } from '../util/security';
+import { isValidCalendarDate } from './lifetime_report';
 import { logger } from 'firebase-functions';
 
 const MANUAL_REPORT_WINDOW_MS = 5 * 60 * 1000;
@@ -167,12 +168,14 @@ export async function runManualSalesReport(
   return { sent: true, message: 'SUCCESS', skippedChats: alreadyDelivered.length };
 }
 
-/** Resolves the staff-requested resend date (P2-5): a valid YYYY-MM-DD
- *  passes through, anything else (missing, malformed, non-string) falls
- *  back to today's PHT label. Pure so the callable plumbing stays testable. */
+/** Resolves the staff-requested resend date (P2-5): a real-calendar
+ *  YYYY-MM-DD passes through (2026-02-31 is rejected — same validation as
+ *  resolveReportDateRange, 2026-12-12), anything else (missing, malformed,
+ *  non-string) falls back to today's PHT label. Pure so the callable
+ *  plumbing stays testable. */
 export function resolveManualReportDateLabel(requested: unknown, today = phtDateLabel()): string {
   const trimmed = typeof requested === 'string' ? requested.trim() : '';
-  return trimmed && /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : today;
+  return trimmed && isValidCalendarDate(trimmed) ? trimmed : today;
 }
 
 export const triggerManualReport = onCall(

@@ -60,12 +60,25 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
   let idle = 0;
   let tick = 0;
   let lastArmed = 0;
+  // True while `idle` holds warn()'s 1s modal-busy retry (showModal() threw
+  // because another dialog is open) rather than the main idle timer.
+  // Activity must cancel the retry even inside the 1s arm throttle below —
+  // but ONLY the retry: pre-clearing unconditionally would disarm the main
+  // timer on any throttled activity burst and the wipe would never fire
+  // (review round 1, D1).
+  let retryPending = false;
   const arm = (force = false) => {
     if (dialog.open) return;
     if (pauseWhenHidden && document.hidden) {
       clearTimeout(idle);
       idle = 0;
+      retryPending = false;
       return;
+    }
+    if (retryPending) {
+      clearTimeout(idle);
+      idle = 0;
+      retryPending = false;
     }
     const now = Date.now();
     if (!force && now - lastArmed < 1000) return;
@@ -85,7 +98,8 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
       // throws InvalidStateError. Do not die here — re-arm a short retry so
       // the reset prompt appears once the other dialog closes (activity
       // also re-arms via onActivity). Mirrors fee-sheet.ts's guard.
-      idle = window.setTimeout(() => { idle = 0; warn(); }, 1000);
+      retryPending = true;
+      idle = window.setTimeout(() => { idle = 0; retryPending = false; warn(); }, 1000);
       tick = 0;
       return;
     }
@@ -116,6 +130,7 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
     if (document.hidden) {
       clearTimeout(idle);
       idle = 0;
+      retryPending = false;
       clearInterval(tick);
       tick = 0;
       if (dialog.open) dialog.close();
@@ -129,6 +144,7 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
   const onPageHide = () => {
     clearTimeout(idle);
     idle = 0;
+    retryPending = false;
     clearInterval(tick);
     tick = 0;
     if (dialog.open) dialog.close();

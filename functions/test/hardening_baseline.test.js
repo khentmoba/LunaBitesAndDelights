@@ -197,6 +197,12 @@ test('triggerManualReport accepts an optional dateLabel for missed-day resend (P
   assert.equal(resolveManualReportDateLabel(undefined, '2026-11-24'), '2026-11-24');
   assert.equal(resolveManualReportDateLabel(null, '2026-11-24'), '2026-11-24');
   assert.equal(resolveManualReportDateLabel('', '2026-11-24'), '2026-11-24');
+  // Impossible calendar dates fall back to today too (2026-12-12 audit):
+  // 2026-02-31 matches the YYYY-MM-DD shape but can never exist, and
+  // aggregating it reported a misleading "No orders found for today".
+  assert.equal(resolveManualReportDateLabel('2026-02-31', '2026-11-24'), '2026-11-24');
+  assert.equal(resolveManualReportDateLabel('2026-02-29', '2026-11-24'), '2026-11-24'); // 2026 is not a leap year
+  assert.equal(resolveManualReportDateLabel('2024-02-29'), '2024-02-29'); // leap day passes
   assert.equal(resolveManualReportDateLabel('2026/11/23', '2026-11-24'), '2026-11-24');
   assert.equal(resolveManualReportDateLabel('2026-11-23T00:00:00Z', '2026-11-24'), '2026-11-24');
   assert.equal(resolveManualReportDateLabel(20261123, '2026-11-24'), '2026-11-24');
@@ -282,17 +288,129 @@ test('placeOrder PH mobile validator rejects missing or extra digits', () => {
   }
 });
 
-test('relaxed-revalidation dedupe surfaces infrastructure failures as unavailable, never swallows them', () => {
-  // Structural pin (placeOrder has no exported behavior handle for this
-  // path): a rejected dedupe transaction must log and throw `unavailable`
-  // so the client keeps its pending order instead of syncing the cart off
-  // the committed order and dropping the idempotency key (duplicate mint
-  // on the next submit). Null returns inside the callback stay the only
+test('relaxed-revalidation dedupe surfaces infrastructure failures as unavailable, never swallows them', async () => {
+  // Behavioral (CODING_STANDARDS.md, 2026-12-12 audit): drive the compiled
+  // placeOrder callable through the relaxed-revalidation branch — strict
+  // validation throws (the committed custom item was marked out of stock
+  // after placement), the relaxed revalidation succeeds, and the dedupe
+  // transaction rejects. The callable must surface `unavailable` so the
+  // client keeps its pending order instead of syncing the cart off the
+  // committed order and dropping the idempotency key (duplicate mint on
+  // the next submit). Null returns inside the callback stay the only
   // "no match" signal.
-  const placeOrderSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/place_order.ts'), 'utf8');
-  assert.doesNotMatch(placeOrderSrc, /\.catch\(\(\) => null\)/);
-  assert.match(placeOrderSrc, /Relaxed-revalidation dedupe transaction failed/);
-  assert.match(placeOrderSrc, /throw new HttpsError\('unavailable', 'Order service temporarily unavailable/);
+  const { placeOrder, idempotentOrderDocId } = require('../lib/orders/place_order');
+  const firestoreMod = require('firebase-admin/firestore');
+  const securityMod = require('../lib/util/security');
+  const menuOverrides = require('../lib/menu/overrides');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origLoadMenuConfig = menuOverrides.loadMenuConfig;
+  const savedGcashEnv = process.env.LUNA_GCASH_ENABLED;
+  process.env.LUNA_GCASH_ENABLED = 'true'; // GCash order; keep the kill switch out of this test
+
+  const customItemId = 'custom_relaxed_dedupe_1';
+  const store = new Map();
+  const docRefFor = (col, id) => {
+    const key = `${col}/${id}`;
+    return {
+      id,
+      async get() {
+        const data = store.get(key);
+        return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+      },
+      async set(payload, opts) {
+        const prev = opts?.merge ? (store.get(key) || {}) : {};
+        store.set(key, { ...prev, ...payload });
+      },
+      async update(payload) {
+        const prev = store.get(key) || {};
+        store.set(key, { ...prev, ...payload });
+      },
+      async delete() { store.delete(key); },
+    };
+  };
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => docRefFor(name, id) };
+    },
+    async runTransaction(fn) {
+      // The relaxed dedupe transaction is the only transaction on this path
+      // (the early fast path misses because the stored name differs); make
+      // it fail like a Firestore contention/deadline exhaustion would.
+      throw Object.assign(new Error('transaction contention exhausted'), { code: 'aborted' });
+    },
+  };
+
+  // Runtime-generated (not a literal): a hardcoded UUID literal trips
+  // gitleaks' generic-api-key rule in the PR diff scan.
+  const idempotencyKey = require('node:crypto').randomUUID();
+  const committedDocId = idempotentOrderDocId(idempotencyKey);
+  // Committed under the OLD custom-item name. The retry presents the item
+  // under its NEW name WITHOUT menuItemId, so every early fingerprint
+  // (name-keyed and id-keyed alike) misses and control reaches strict live
+  // validation, which throws out-of-stock on the renamed item. The relaxed
+  // revalidation resolves the line by name to the same menuItemId and
+  // matches the stored order — the path under test.
+  store.set(`orders/${committedDocId}`, {
+    entryType: 'Kiosk',
+    type: 'Pickup',
+    paymentMethod: 'GCash',
+    customerName: 'Juan Dela Cruz',
+    customerPhone: '09171234567',
+    customerAddress: 'Pickup',
+    lat: null,
+    lng: null,
+    items: [{ name: 'Old Sisig Name', variant: '', price: 150, quantity: 1, menuItemId: customItemId }],
+    fees: [],
+    orderId: 'ORD-RELAXED-1',
+    totalAmount: 150,
+    status: 'Pending',
+    paymentStatus: 'AWAITING_PAYMENT',
+    statusToken: require('../lib/orders/order_status').generateStatusToken(),
+    timestamp: { toMillis: () => 1_700_000_000_000 },
+  });
+
+  firestoreMod.getFirestore = () => fakeDb;
+  securityMod.enforceFixedWindowRateLimit = async () => {};
+  menuOverrides.loadMenuConfig = async () => ({
+    items: {},
+    customItems: {
+      [customItemId]: {
+        id: customItemId,
+        name: 'New Sisig Name',
+        description: '',
+        price: 150,
+        sectionId: 'pulutan',
+        outOfStock: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      () => placeOrder.run({
+        data: {
+          type: 'Pickup',
+          paymentMethod: 'GCash',
+          customerName: 'Juan Dela Cruz',
+          customerPhone: '09171234567',
+          items: [{ name: 'New Sisig Name', price: 150, quantity: 1 }],
+          idempotencyKey,
+        },
+        auth: undefined,
+        rawRequest: { headers: {} },
+      }),
+      (err) => err && err.code === 'unavailable',
+      'a rejected relaxed-dedupe transaction must surface unavailable, not the validation error',
+    );
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    menuOverrides.loadMenuConfig = origLoadMenuConfig;
+    if (savedGcashEnv === undefined) delete process.env.LUNA_GCASH_ENABLED;
+    else process.env.LUNA_GCASH_ENABLED = savedGcashEnv;
+  }
 });
 
 test('scanOrdersForDate stops at the page cap instead of reading a whole busy day', async () => {
@@ -598,6 +716,48 @@ test('every process.env read in functions/src is declared via defineSecret or ex
   assert.match(webhookSrc, /const isPaidEvent = staleEvent\?\.type === 'checkout_session\.payment\.paid';/);
   assert.match(webhookSrc, /if \(isPaidEvent && staleSessionId\) \{/);
   assert.match(webhookSrc, /recordPaymentException\(getFirestore\(\), \{\s*sessionId: staleSessionId,/);
+});
+
+test('invalid PayMongo signatures trip an ops-visible error at a sustained rate (2026-12-12 audit)', () => {
+  // A wrong/unprovisioned PAYMONGO_WEBHOOK_SECRET makes every delivery 401
+  // with only a warn line — indistinguishable from forgery. The counter
+  // emits one error-level line naming the likely misconfiguration at the
+  // threshold, then resets; every verdict also emits the structured
+  // PAYMONGO_WEBHOOK_INVALID_SIGNATURE metric line (fleet-wide alert key).
+  const { logger } = require('firebase-functions');
+  const {
+    recordInvalidSignatureVerdict, resetInvalidSignatureCounter,
+    INVALID_SIG_THRESHOLD, INVALID_SIG_WINDOW_MS,
+  } = require('../lib/payments/webhook');
+  const origWarn = logger.warn;
+  const origError = logger.error;
+  const warns = [];
+  const errors = [];
+  logger.warn = (msg) => { warns.push(String(msg)); };
+  logger.error = (msg) => { errors.push(String(msg)); };
+  const now = 1_800_000_000_000;
+  try {
+    resetInvalidSignatureCounter();
+    for (let i = 0; i < INVALID_SIG_THRESHOLD - 1; i++) recordInvalidSignatureVerdict(now + i * 1000);
+    assert.equal(errors.length, 0, 'below threshold: no error line');
+    recordInvalidSignatureVerdict(now + INVALID_SIG_THRESHOLD * 1000);
+    assert.equal(errors.length, 1, 'at threshold: exactly one error line');
+    assert.match(errors[0], /PAYMONGO_WEBHOOK_SECRET is likely wrong or unprovisioned/);
+    assert.ok(warns.every((w) => w === 'PAYMONGO_WEBHOOK_INVALID_SIGNATURE'), 'every verdict emits the metric line');
+    // Counter reset after firing: the next burst needs a full threshold.
+    for (let i = 0; i < INVALID_SIG_THRESHOLD - 1; i++) recordInvalidSignatureVerdict(now + 60_000 + i * 1000);
+    assert.equal(errors.length, 1, 'reset after firing: no immediate re-fire');
+    // Verdicts older than the window do not accumulate toward the threshold.
+    resetInvalidSignatureCounter();
+    for (let i = 0; i < INVALID_SIG_THRESHOLD - 1; i++) {
+      recordInvalidSignatureVerdict(now + i * (INVALID_SIG_WINDOW_MS + 1000));
+    }
+    assert.equal(errors.length, 1, 'spaced-out verdicts never reach the threshold');
+  } finally {
+    logger.warn = origWarn;
+    logger.error = origError;
+    resetInvalidSignatureCounter();
+  }
 });
 
 test('only util/security.ts reads x-forwarded-for directly and secrets are centralized and bound', () => {

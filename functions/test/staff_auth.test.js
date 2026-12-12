@@ -483,6 +483,209 @@ describe('staff auth: scrypt PIN and password verification', () => {
     }
   });
 
+  test('a login_attempts write failure does not mask the generic auth failure (2026-12-12 audit)', async () => {
+    // recordLoginFailure is best-effort bookkeeping AFTER the verdict: a
+    // Firestore blip writing login_attempts must return the generic
+    // bad-credential result (PIN path also must not refund the reserved
+    // global slot via verifyPinLogin's throw path), never a 500.
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff } = require('../lib/auth/verify_staff');
+    // GENERIC_FAIL / GENERIC_PIN_FAIL are module-private; pin the literals
+    // (this also locks the user-facing copy).
+    const GENERIC_FAIL = 'Invalid username or password';
+    const GENERIC_PIN_FAIL = 'Invalid PIN. Please try again.';
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: await hashPasswordAsync('1234'),
+    });
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      return {
+        id,
+        _col: col,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+    };
+    const fakeDb = {
+      collection(name) {
+        return {
+          doc: (id) => docRef(name, id),
+          limit: () => ({
+            async get() {
+              return { empty: ![...store.keys()].some((k) => k.startsWith(`${name}/`)) };
+            },
+          }),
+          // fetchAllStaffAccountDocs (PIN scan fallback): one page with the
+          // stored accounts, then exhausted. Docs carry the fields the scan
+          // reads (id/ref/data) so verifyPinLoginReserved can match or miss.
+          select() {
+            const self = this;
+            void self;
+            return {
+              orderBy() {
+                return {
+                  limit(n) {
+                    return {
+                      async get() {
+                        const prefix = `${name}/`;
+                        const ids = [...store.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+                        const docs = ids.slice(0, n).map((id) => ({
+                          id,
+                          ref: docRef(name, id),
+                          data: () => ({ ...store.get(`${prefix}${id}`) }),
+                        }));
+                        return { empty: ids.length === 0, docs };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+      async runTransaction(fn) {
+        let touchedLoginAttempts = false;
+        return fn({
+          get: async (ref) => {
+            if (ref._col === 'login_attempts') touchedLoginAttempts = true;
+            return ref.get();
+          },
+          set: (ref, payload, opts) => {
+            if (ref._col === 'login_attempts') touchedLoginAttempts = true;
+            ref.set(payload, opts);
+          },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        }).then((result) => {
+          if (touchedLoginAttempts) throw Object.assign(new Error('unavailable'), { code: 'unavailable' });
+          return result;
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-custom-token' });
+    try {
+      const pwRes = await verifyStaff.run({
+        data: { username: 'admin', password: 'wrong-password' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.77' } },
+      });
+      assert.deepEqual(pwRes, { success: false, message: GENERIC_FAIL });
+      const pinRes = await verifyStaff.run({
+        data: { pin: '9999' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.78' } },
+      });
+      assert.deepEqual(pinRes, { success: false, message: GENERIC_PIN_FAIL });
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
+  test('updateStaffPin: a login_attempts write failure does not mask the decided verdict (review round 1, D2)', async () => {
+    // Same class as the login paths, in updateStaffPin: recordLoginFailure
+    // bookkeeping must not turn permission-denied (bad current password)
+    // into a 500. fakeDb rejects only transactions touching login_attempts.
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const origGetAuth = authMod.getAuth;
+    authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
+    const { updateStaffPin } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: await hashPasswordAsync('1234'),
+    });
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      return {
+        id,
+        _col: col,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+    };
+    const fakeDb = {
+      collection(name) {
+        return {
+          doc: (id) => docRef(name, id),
+          select: () => {
+            const q = {
+              orderBy: () => q,
+              limit: () => q,
+              startAfter: () => q,
+              async get() {
+                const docs = [...store.entries()]
+                  .filter(([k]) => k.startsWith(`${name}/`))
+                  .map(([k, v]) => ({ id: k.slice(name.length + 1), data: () => ({ ...v }) }));
+                return { docs, empty: docs.length === 0 };
+              },
+            };
+            return q;
+          },
+        };
+      },
+      async runTransaction(fn) {
+        let touchedLoginAttempts = false;
+        const result = await fn({
+          get: async (ref) => { if (ref._col === 'login_attempts') touchedLoginAttempts = true; return ref.get(); },
+          set: (ref, payload, opts) => { if (ref._col === 'login_attempts') touchedLoginAttempts = true; ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+        if (touchedLoginAttempts) throw Object.assign(new Error('unavailable'), { code: 'unavailable' });
+        return result;
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    try {
+      await assert.rejects(
+        updateStaffPin.run({
+          auth: { uid: 'staff_admin', token: { role: 'admin' } },
+          rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+          data: { currentPassword: 'wrong-password', newPin: '567890' },
+        }),
+        (err) => err && err.code === 'permission-denied' && err.message === 'Invalid current password',
+        'bad current password must surface permission-denied, not a 500 from the bookkeeping write',
+      );
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
   test('nextLoginFailureState resets expired lockouts instead of re-locking on a single miss', () => {
     const { nextLoginFailureState } = require('../lib/util/security');
     const now = 1_700_000_000_000;

@@ -264,6 +264,11 @@ test('ci-local gives only the e2e step the longer local timeout; explicit overri
   assert.equal(stepTimeoutMs(e2e, 0, { explicit: true }), 0);
   assert.equal(stepTimeoutMs(e2e, 5 * 60 * 1000, { explicit: true }), 5 * 60 * 1000);
   assert.equal(stepTimeoutMs({ run: 'npm run e2e:staff' }, DEFAULT), DEFAULT);
+  // Word-boundary regression (2026-12-12 audit): a suffixed invocation
+  // keeps the long budget instead of falling back to the 10-minute default
+  // and being killed locally while CI passes.
+  assert.equal(stepTimeoutMs({ run: 'npm run e2e -- order' }, DEFAULT), E2E_STEP_TIMEOUT_MS);
+  assert.equal(stepTimeoutMs({ run: 'npm run e2e -- --no-build staff' }, DEFAULT), E2E_STEP_TIMEOUT_MS);
 });
 
 test('e2e runner parses suite lists, flags, and rejects unknown suites', () => {

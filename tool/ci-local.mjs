@@ -99,7 +99,13 @@ export const E2E_STEP_TIMEOUT_MS = 45 * 60 * 1000;
  * own longer budget. `--timeout-ms=0` (no timeout) is never lowered. */
 export function stepTimeoutMs(step, fallbackMs, { explicit = false } = {}) {
   if (explicit) return fallbackMs;
-  return /^\s*npm\s+run\s+e2e\s*(?:$|[;&|])/.test(step.run ?? '') ? Math.max(fallbackMs, E2E_STEP_TIMEOUT_MS) : fallbackMs;
+  // Suffixed-invocation regression (2026-12-12 audit): `npm run e2e --
+  // order` must keep the long budget instead of falling back to the
+  // 10-minute default and being killed locally while CI passes. The
+  // terminator must be whitespace/end/separator — NOT a word boundary,
+  // which would also match `npm run e2e:staff` (single-suite steps keep
+  // the default budget by design).
+  return /^\s*npm\s+run\s+e2e(?:\s|$|[;&|])/.test(step.run ?? '') ? Math.max(fallbackMs, E2E_STEP_TIMEOUT_MS) : fallbackMs;
 }
 
 /** True for slow network-bound steps skipped during `npm run ci -- --fast`. */

@@ -505,7 +505,18 @@ async function verifyPinLoginReserved(
     logger.info('Staff PIN login failed: bad PIN');
     // Per-IP lockout is skipped when no IP was derivable (see verifyPinLogin):
     // the global budgets already counted this failure before verification.
-    if (pinRateKey) await recordLoginFailure(pinRateKey);
+    if (pinRateKey) {
+      try {
+        await recordLoginFailure(pinRateKey);
+      } catch (err) {
+        // Best-effort bookkeeping: a Firestore blip here must not mask the
+        // decided bad-PIN verdict with a 500 (or refund the correctly-counted
+        // global failure slot via verifyPinLogin's throw path). The global
+        // budget was already reserved before verification, so skipping the
+        // per-IP record loses nothing — log it so the degradation is visible.
+        logger.warn('Failed to record PIN login failure', err);
+      }
+    }
     // The global failure slot was already reserved before verification, so the
     // budget cannot be overrun by concurrent guesses.
     return { success: false, message: GENERIC_PIN_FAIL };
@@ -644,7 +655,17 @@ async function verifyPasswordLogin(
     'Too many failed login attempts for this account. Please try again later.',
   );
   const fail = async () => {
-    if (rateKey) await recordLoginFailure(rateKey);
+    if (rateKey) {
+      try {
+        await recordLoginFailure(rateKey);
+      } catch (err) {
+        // Best-effort bookkeeping: a Firestore blip here must not mask the
+        // decided bad-password verdict with a 500. The per-account global
+        // failure budget was already reserved before verification, so
+        // skipping the per-IP record loses nothing — log it instead.
+        logger.warn('Failed to record password login failure', err);
+      }
+    }
     return { success: false, message: GENERIC_FAIL };
   };
 
@@ -776,7 +797,14 @@ export const updateStaffPin = onCall(
   }
   const pwCheck = await verifyPasswordAsync(currentPassword, data.passwordHash);
   if (pwCheck === 'bad') {
-    await recordLoginFailure(updateRateKey);
+    // Best-effort bookkeeping (review round 1, D2): the verdict is already
+    // decided, so a login_attempts write failure must not mask it with a
+    // 500. The fixed-window budget was already reserved before this check.
+    try {
+      await recordLoginFailure(updateRateKey);
+    } catch (err) {
+      logger.warn('Failed to record updateStaffPin password failure', err);
+    }
     throw new HttpsError('permission-denied', 'Invalid current password');
   }
 
@@ -800,7 +828,11 @@ export const updateStaffPin = onCall(
       .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id })),
   );
   if (conflict) {
-    await recordLoginFailure(updateRateKey);
+    try {
+      await recordLoginFailure(updateRateKey);
+    } catch (err) {
+      logger.warn('Failed to record updateStaffPin conflict failure', err);
+    }
     throw new HttpsError('invalid-argument', 'Unable to set this PIN. Please choose a different PIN.');
   }
 
@@ -871,7 +903,11 @@ export const updateStaffPin = onCall(
     });
   } catch (err) {
     if (err instanceof HttpsError && err.code === 'invalid-argument') {
-      await recordLoginFailure(updateRateKey);
+      try {
+        await recordLoginFailure(updateRateKey);
+      } catch (recordErr) {
+        logger.warn('Failed to record updateStaffPin transaction failure', recordErr);
+      }
     }
     throw err;
   }
