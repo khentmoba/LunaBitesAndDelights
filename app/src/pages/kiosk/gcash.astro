@@ -103,6 +103,24 @@ import { isStaleCheckoutOrderError, parseCheckoutSessionResponse } from '../../k
 
 const pending = load<PendingPayment>(PENDING);
 
+/** Terminal verify codes (no paid session can exist): a retry will never
+ *  succeed, so cancel must not stay blocked on them (2026-12-12 audit).
+ *  `invalid-argument` = malformed client ids; `not-found` = the order doc
+ *  itself is missing (the server maps a lagging PayMongo session fetch to
+ *  `unavailable` and short-circuits already-PAID orders before its access
+ *  check — review round 1, D3). Everything else (`permission-denied`,
+ *  `unavailable`, `internal`, network) keeps blocking: converting a
+ *  possibly-paid order to Cash is the worse failure. */
+const TERMINAL_VERIFY_CODES = new Set(['not-found', 'invalid-argument']);
+
+/** Firebase callable error code, stripped of the `functions/` prefix
+ *  (mirrors errorCodeOf in receipt-status.ts). */
+function verifyErrorCodeOf(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const raw = (err as { code?: unknown }).code;
+  return typeof raw === 'string' ? raw.replace(/^functions\//, '') : '';
+}
+
 /** Proof for the checkout callables (P2-3): the status token minted at
  * placement. Pre-upgrade handoffs carry it only inside the receipt (the
  * top-level field is new), so fall back to that. */
@@ -175,8 +193,16 @@ async function cancelAfterVerify(p: PendingPayment) {
     }
     setVerifying(false);
     proceedToCancel();
-  } catch {
+  } catch (e) {
     setVerifying(false);
+    // Terminal codes will never succeed on retry (e.g. proof missing on a
+    // very old handoff): blocking Back/Cancel on them traps the shopper on
+    // this page for the handoff's 2h life. Transient failures keep the
+    // block so a possibly-paid order is never converted to Cash.
+    if (TERMINAL_VERIFY_CODES.has(verifyErrorCodeOf(e))) {
+      proceedToCancel();
+      return;
+    }
     setVerifyError('Unable to verify payment right now. Check your connection and try again.');
   }
 }

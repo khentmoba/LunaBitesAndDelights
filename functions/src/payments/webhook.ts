@@ -24,6 +24,41 @@ const MAX_SIG_AGE_SEC = 300;
 const WEBHOOK_RATE_WINDOW_MS = 60 * 1000;
 const WEBHOOK_RATE_MAX = 120;
 
+// Invalid-signature tripwire (2026-12-12 audit): a wrong/unprovisioned
+// PAYMONGO_WEBHOOK_SECRET makes every delivery 401 with only the per-request
+// warn below, indistinguishable from forgery — verified money (e.g. a
+// pre-switch AWAITING_PAYMENT session) silently stops settling. Mirror the
+// inconclusive-revocation counter in util/security.ts: count 'invalid'
+// verdicts per instance and emit ONE error-level line naming the likely
+// misconfiguration at a sustained rate (≥20 in 5 min), then reset. 401/500
+// semantics are unchanged.
+export const INVALID_SIG_WINDOW_MS = 5 * 60 * 1000;
+export const INVALID_SIG_THRESHOLD = 20;
+const invalidSigAt: number[] = [];
+
+/** Clears the invalid-signature counter (tests only). */
+export function resetInvalidSignatureCounter(): void {
+  invalidSigAt.length = 0;
+}
+
+export function recordInvalidSignatureVerdict(nowMs = Date.now()): void {
+  invalidSigAt.push(nowMs);
+  // Structured per-verdict line: the per-instance threshold below can stay
+  // silent fleet-wide under instance fan-out (10 instances splitting the
+  // rate), so every invalid verdict also emits a log-based metric line a
+  // fleet-wide alert can count. Message prefix is the aggregation key.
+  logger.warn('PAYMONGO_WEBHOOK_INVALID_SIGNATURE');
+  while (invalidSigAt.length && invalidSigAt[0] < nowMs - INVALID_SIG_WINDOW_MS) {
+    invalidSigAt.shift();
+  }
+  if (invalidSigAt.length >= INVALID_SIG_THRESHOLD) {
+    logger.error(
+      `PayMongo webhook: ${invalidSigAt.length} invalid signatures in the last ${INVALID_SIG_WINDOW_MS}ms; PAYMONGO_WEBHOOK_SECRET is likely wrong or unprovisioned (every delivery 401s and verified money cannot settle). Check Secret Manager.`,
+    );
+    invalidSigAt.length = 0;
+  }
+}
+
 /**
  * Extracts `{ type, sessionId }` from PayMongo's JSON:API webhook envelope
  * (`data.attributes.{type, data.id}`) as well as flat legacy payloads (`data.{type, data.id}`).
@@ -210,6 +245,11 @@ export const paymongoWebhook = onRequest(
             );
           } else {
             logger.warn('PayMongo webhook signature invalid or missing');
+            // Tripwire: a wrong/unprovisioned PAYMONGO_WEBHOOK_SECRET makes
+            // every delivery land here — count verdicts so a sustained rate
+            // errors loudly naming the likely misconfig instead of warn-only
+            // invisibility (2026-12-12 audit). 401 semantics unchanged.
+            recordInvalidSignatureVerdict();
           }
         }
         res.status(401).send('Invalid signature');

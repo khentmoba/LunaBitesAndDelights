@@ -456,6 +456,21 @@ test('GCash cancel keeps the placed order pending instead of claiming none was s
   const verifyBlock = gcashSrc.slice(gcashSrc.indexOf('async function cancelAfterVerify'), gcashSrc.indexOf('async function cancelAfterVerify') + 2000);
   assert.match(verifyBlock, /verifyCheckoutPayment/, 'cancel must confirm unpaid on the server before converting');
   assert.match(verifyBlock, /if \(res\.paid === true\)/, 'a paid session must take the receipt path, never the conversion');
+  // Terminal verify codes (2026-12-12 audit): not-found / permission-denied /
+  // invalid-argument will NEVER succeed on retry, so they must not trap the
+  // shopper on this page for the handoff's 2h life. Transient failures
+  // (unavailable/internal/network) keep blocking so a possibly-paid order is
+  // never converted to Cash.
+  // permission-denied is NOT terminal (round 1, D3): the server throws it
+  // before any session fetch when proof is missing, and a paid session can
+  // still exist. The server now short-circuits already-PAID orders before
+  // its access check and maps a lagging PayMongo fetch to `unavailable`,
+  // so only malformed-id `invalid-argument` and missing-order-doc
+  // `not-found` are safe to treat as "no paid session can exist".
+  assert.match(gcashSrc, /TERMINAL_VERIFY_CODES = new Set\(\['not-found', 'invalid-argument'\]\)/, 'terminal verify codes are enumerated (permission-denied excluded)');
+  assert.match(verifyBlock, /catch \(e\) \{[\s\S]{0,600}TERMINAL_VERIFY_CODES\.has\(verifyErrorCodeOf\(e\)\)/, 'terminal codes allow cancel instead of blocking forever');
+  assert.match(verifyBlock, /proceedToCancel\(\);\s*return;/, 'terminal-code branch proceeds to cancel');
+  assert.match(verifyBlock, /setVerifyError\('Unable to verify payment right now/, 'transient failures keep the block with a retry prompt');
   assert.match(gcashSrc, /delete rest\.idempotencyKey/, 'price/expiry bounce clears the stale key so the next submit mints a fresh order');
   const checkoutSrc = readSrc('../../app/src/pages/kiosk/checkout.astro');
   assert.doesNotMatch(checkoutSrc, /No order was saved/);

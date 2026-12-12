@@ -73,7 +73,7 @@ function newestMtimeMs(paths) {
   return newest;
 }
 
-function runCommand(cmd, args, { env = process.env, cwd = root, timeoutMs = 15 * 60 * 1000 } = {}) {
+export function runCommand(cmd, args, { env = process.env, cwd = root, timeoutMs = 15 * 60 * 1000, retries = 0 } = {}) {
   // Quote for cmd.exe: anything that could split or redirect the command
   // line under shell:true (spaces, quotes, and the cmd metacharacters).
   const quote = (a) => (/[\s"&|<>^%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
@@ -86,7 +86,19 @@ function runCommand(cmd, args, { env = process.env, cwd = root, timeoutMs = 15 *
     console.error(res.error);
     process.exit(1);
   }
-  if (res.status !== 0) process.exit(res.status ?? 1);
+  if (res.status !== 0) {
+    // Emulator port-race retry (2026-12-12 audit): with-java21 probes ports
+    // free, closes them, then hands them to the emulator — a concurrent
+    // worktree can claim one in between and the boot dies on a bind error.
+    // The caller opts in with `retries: 1`; the retry re-runs the whole
+    // command (including port allocation) once. stdio is inherited, so the
+    // failed boot's output is already above; only the retry gets new lines.
+    if (retries > 0) {
+      console.error(`Command exited ${res.status}; retrying once (emulator port allocation raced a concurrent run?): ${cmd} ${args.join(' ')}`);
+      return runCommand(cmd, args, { env, cwd, timeoutMs, retries: retries - 1 });
+    }
+    process.exit(res.status ?? 1);
+  }
 }
 
 function ensureBuilds(siteDir) {
@@ -232,7 +244,7 @@ async function main() {
     '--only',
     'auth,firestore,functions',
     innerCmd,
-  ]);
+  ], { retries: 1 });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
