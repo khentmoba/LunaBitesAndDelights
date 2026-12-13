@@ -381,14 +381,18 @@ export async function recordPaymentException(
   // between the read and the write cannot be overwritten by a stale snapshot.
   // A failed in-transaction read must NOT blind-stamp `status: 'OPEN'`: the
   // merge write would overwrite a stored RESOLVED that landed after the
-  // failed read (review rounds 1-2, D4/D6). Throw to abort the transaction
-  // instead: the exception propagates to the caller, whose webhook path
-  // returns 500 so PayMongo redelivers (and a verify poll re-runs settlement),
-  // and the redelivery re-reads cleanly. The non-transaction fake path below
-  // writes no status on read failure either — a missing status is
-  // normalized to OPEN by every reader and stamped later by the one-time
-  // backfill (backfillMissingOpenStatus), so leaving it absent on an
-  // unreadable row costs at most a scan-window read, never a resurrection.
+  // failed read (review rounds 1-2, D4/D6) — AND it must not write no status
+  // either: every status-less row forces the OPEN count's bounded
+  // missing-status scan (payment_exceptions.ts) until the one-time backfill
+  // stamps it, so a status-less write keeps the scan alive forever (audit
+  // P-2). Throw to abort the transaction instead: the exception propagates
+  // to the caller, whose webhook path returns 500 so PayMongo redelivers
+  // (and a verify poll re-runs settlement), and the redelivery re-reads
+  // cleanly and writes a stamped row. Every row this writer commits
+  // therefore carries a status, so the missing-status population can only
+  // shrink and the count scan becomes retireable once the backfill verifies
+  // clean (DEPLOYMENT_STATE §8 A3). The non-transaction fake path below
+  // keeps the same invariants.
   const withStatus = (priorStatus: string): Record<string, unknown> =>
     (priorStatus && priorStatus !== 'OPEN') ? record : { ...record, status: 'OPEN' };
   const abortOnReadFailure = (readFailed: boolean): void => {
@@ -408,22 +412,23 @@ export async function recordPaymentException(
       tx.set(ref, withStatus(priorStatus), { merge: true });
     });
     // A new (or re-seen) exception changes the population the memoized
-    // count scan reports — including the read-failure path above that
-    // writes no status — so drop the cached scan now.
+    // count scan reports, so drop the cached scan now.
     invalidateMissingStatusCount(db);
     return;
   }
   // Minimal fakes without runTransaction keep the previous direct write path.
-  // A failed read writes no status: readers normalize a missing status to
-  // OPEN and the backfill stamps it later, so an unreadable RESOLVED can
-  // never be resurrected here.
+  // A failed read retries the read once (outside a transaction there is no
+  // redelivery to rely on): it then either resolves the prior status — so a
+  // stored RESOLVED keeps its status and is never resurrected — or, on a
+  // second failure (a fake that cannot read at all), stamps OPEN on a
+  // never-read row. Either way the committed row carries a status (audit
+  // P-2): leaving it absent would keep the count's missing-status scan
+  // alive indefinitely.
   const existing = await ref.get().catch(() => null);
-  const readFailed = existing === null;
-  const priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
-  if (readFailed) {
-    await ref.set(record, { merge: true });
-    invalidateMissingStatusCount(db);
-    return;
+  let priorStatus = existing?.exists ? String(existing.data()?.status || '') : '';
+  if (existing === null) {
+    const retried = await ref.get().catch(() => null);
+    if (retried?.exists) priorStatus = String(retried.data()?.status || '');
   }
   await ref.set(withStatus(priorStatus), { merge: true });
   invalidateMissingStatusCount(db);

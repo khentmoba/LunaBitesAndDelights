@@ -716,6 +716,32 @@ test('GCash cancellation clears the pending handoff, not just the draft flag', (
   assert.match(src, /querySelectorAll\('\[data-cancel\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', \(\) => void cancelAfterVerify\(pending\)\)\)/);
 });
 
+test('GCash leave-without-paying escape clears only the handoff and never converts to Cash (audit B-3)', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
+  // The trapped case: verify refuses with permission-denied (PAID order whose
+  // handoff lost its status token) — Cancel/Back stay blocked (correctly,
+  // converting a possibly-paid order to Cash would duplicate settled money),
+  // so the page needs an escape that clears PENDING only and keeps the
+  // draft + idempotency anchors untouched.
+  assert.match(src, /data-leave/, 'a leave button exists');
+  const leave = src.slice(src.indexOf('function leaveWithoutPaying'), src.indexOf('function leaveWithoutPaying') + 700);
+  assert.match(leave, /save\(PENDING, null\)/, 'leave clears the GCash handoff so the page cannot re-open the abandoned session');
+  assert.match(leave, /popTo\('\/'\)/, 'leave returns to the storefront');
+  assert.doesNotMatch(leave, /gcashCancelled/, 'leave must NOT flag a cancellation (that is what converts GCash→Cash on checkout restore)');
+  assert.doesNotMatch(leave, /save\(DRAFT/, 'leave keeps the checkout draft + idempotency anchors exactly as-is');
+  // Wiring: only [data-leave] triggers it — never the [data-cancel] sweep, so
+  // setVerifying/paymentReview can never disable the escape.
+  assert.match(src, /querySelectorAll\('\[data-leave\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', leaveWithoutPaying\)\)/);
+  const verifySweep = src.slice(src.indexOf('document.querySelectorAll<HTMLButtonElement>(\'[data-cancel]\')'), src.indexOf('document.querySelectorAll<HTMLButtonElement>(\'[data-cancel]\')') + 300);
+  assert.doesNotMatch(verifySweep, /data-leave/, 'the verifying disable sweep must not include the escape');
+  // The button shows on every state a trapped shopper can land in: ready
+  // (the permission-denied verify refusal keeps them there — D1), error,
+  // and review — inside the page rather than above it.
+  assert.match(src, /data-ready[\s\S]*?data-leave/, 'ready state carries the escape (the trapped shopper stays on ready)');
+  assert.match(src, /data-error[\s\S]*?data-leave/, 'error state carries the escape');
+  assert.match(src, /data-review[\s\S]*?data-leave/, 'review state carries the escape');
+});
+
 test('GCash paid-but-unattached keeps the pending handoff instead of bouncing to checkout', () => {
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
   // Structural pin only: the behavior (distinct paidAmountMismatch outcome,

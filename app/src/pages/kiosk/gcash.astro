@@ -23,6 +23,7 @@ import { glyph } from '../../kiosk/icons';
         <h2 class="gc-head">Payment received — confirming</h2>
         <p class="gc-body" data-review-text>We received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.</p>
         <button type="button" class="btn-filled gc-icon-btn" data-review-home><span class="icon" aria-hidden="true">{glyph('check_circle_outline_rounded')}</span>BACK TO STORE</button>
+        <button type="button" class="gc-outlined" data-leave>Leave without paying</button>
       </div>
     </div>
 
@@ -33,6 +34,7 @@ import { glyph } from '../../kiosk/icons';
         <p class="gc-error__text" data-error-text></p>
         <button type="button" class="btn-filled gc-icon-btn" data-retry><span class="icon" aria-hidden="true">{glyph('refresh_rounded')}</span>RETRY CHECKOUT</button>
         <button type="button" class="btn-filled gc-icon-btn" data-cancel><span class="icon" aria-hidden="true">{glyph('arrow_back')}</span>GO BACK</button>
+        <button type="button" class="gc-outlined" data-leave>Leave without paying</button>
       </div>
     </div>
 
@@ -46,6 +48,7 @@ import { glyph } from '../../kiosk/icons';
         <p class="gc-verify-error" data-verify-error role="alert" hidden><span class="icon" aria-hidden="true">{glyph('error_outline_rounded')}</span><span data-verify-text></span></p>
         <button type="button" class="btn-filled gc-icon-btn" data-paid><span class="icon" aria-hidden="true" data-paid-icon>{glyph('check_circle_outline_rounded')}</span><span data-paid-label>I HAVE PAID — VIEW RECEIPT</span></button>
         <button type="button" class="gc-outlined" data-cancel data-cancel-pay>CANCEL PAYMENT</button>
+        <button type="button" class="gc-outlined" data-leave>Leave without paying</button>
       </div>
     </div>
   </main>
@@ -153,6 +156,22 @@ function proceedToCancel() {
   // going through checkout (which is what recreates it on a resubmit).
   save(PENDING, null);
   popTo('/kiosk/checkout/');
+}
+
+/** Visual escape that never converts (audit B-3): when the server verify
+ * refuses with `permission-denied` (a PAID order whose handoff lost its
+ * status token), proceeding down the cancel path would mint a Cash order
+ * next to settled money, so Cancel/Back stay blocked — but the shopper
+ * must still be able to leave. This clears only the PENDING handoff (so
+ * this page no longer re-opens the abandoned session) and keeps the
+ * checkout draft + idempotency anchors exactly as they are: a resubmit
+ * dedupes to the same order instead of minting a duplicate. The order
+ * itself stays PAID/AWAITING server-side. Deliberately outside the
+ * `paymentReview` lock and `setVerifying`'s disable sweep ([data-cancel]
+ * only): the shopper paid (or thinks they did) and walks away. */
+function leaveWithoutPaying() {
+  save(PENDING, null);
+  popTo('/');
 }
 
 /** Before cancelling, confirm with the server that the session is unpaid:
@@ -397,6 +416,7 @@ if (!validPending(pending)) {
   $('[data-summary]').textContent = `Order #${pending.orderId} · ${peso(pending.amount)}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.` +
     (storageBlocked ? '\n\nYour order can’t be saved on this device — screenshot this order number now. You won’t see a receipt screen after paying.' : '');
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => void cancelAfterVerify(pending)));
+  document.querySelectorAll('[data-leave]').forEach((b) => b.addEventListener('click', leaveWithoutPaying));
   $('[data-review-home]').addEventListener('click', () => location.replace('/'));
   $('[data-open]').addEventListener('click', openPayment);
   $('[data-retry-payment]').addEventListener('click', () => void start(pending));

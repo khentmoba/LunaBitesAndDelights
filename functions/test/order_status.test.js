@@ -10,6 +10,8 @@ const {
   orderStatusRateKey,
   STATUS_PROBE_RATE_MAX,
   probeMemCharge,
+  probeMemScopedKey,
+  PROBE_MEM_SCOPED_MAX,
   resetProbeMemCounts,
 } = require('../lib/orders/order_status');
 const { buildKdsMirrorWrite } = require('../lib/orders/kds');
@@ -186,6 +188,29 @@ test('probeMemCharge sheds a forged flood before any Firestore read (audit F2)',
   assert.equal(probeMemCharge('order_status_probe:198.51.100.9', now), true, 'the 513th charge in-window must trip');
   assert.equal(probeMemCharge('order_status_probe:198.51.100.10', now), false, 'a different source keeps its own bucket');
   assert.equal(probeMemCharge('order_status_probe:198.51.100.9', now + 60_001), false, 'the window resets after its TTL');
+  resetProbeMemCounts();
+});
+
+test('IP+docId scoped probe bucket mirrors the Firestore probe ceiling (audit B-2)', () => {
+  // One ORDER polled from one NAT: 512 polls in a minute (128+ receipt tabs)
+  // must not trip the scoped bucket, while a forged flood against that one
+  // order is still shed pre-read past the 2400 ceiling the Firestore probe
+  // limiter already enforces. The broad per-IP bucket keeps its 512 cap.
+  assert.equal(PROBE_MEM_SCOPED_MAX, STATUS_PROBE_RATE_MAX, 'scoped ceiling mirrors the Firestore probe limiter');
+  const scoped = probeMemScopedKey('198.51.100.9', 'docA');
+  assert.equal(scoped, 'order_status_probe:198.51.100.9:doc:docA');
+  assert.notEqual(probeMemScopedKey('198.51.100.9', 'docA'), probeMemScopedKey('198.51.100.9', 'docB'), 'different orders keep different scoped buckets');
+  assert.notEqual(probeMemScopedKey('198.51.100.9', 'docA'), probeMemScopedKey('198.51.100.10', 'docA'), 'different NATs keep different scoped buckets');
+  resetProbeMemCounts();
+  const now = 1_700_000_100_000;
+  for (let i = 0; i < 512; i++) {
+    assert.equal(probeMemCharge(scoped, now, PROBE_MEM_SCOPED_MAX), false, `scoped charge ${i + 1} must pass`);
+  }
+  assert.equal(probeMemCharge(scoped, now, PROBE_MEM_SCOPED_MAX), false, 'the 513th scoped charge passes: 512 was the broad per-IP cap, not the scoped ceiling');
+  // Default (broad) ceiling still trips at 513 on the same key shape.
+  resetProbeMemCounts();
+  for (let i = 0; i < 512; i++) probeMemCharge('order_status_probe:198.51.100.9', now);
+  assert.equal(probeMemCharge('order_status_probe:198.51.100.9', now), true, 'the broad per-IP bucket still trips at charge 513');
   resetProbeMemCounts();
 });
 
