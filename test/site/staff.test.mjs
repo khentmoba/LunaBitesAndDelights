@@ -2168,6 +2168,219 @@ test('watchInactivity survives showModal InvalidStateError and retries until the
   }
 });
 
+test('mountDashboard loadExceptions sequence guard drops stale responses (audit 2026-12-13)', async () => {
+  // Two overlapping payment-exception loads: the older response must not
+  // paint over the newer one. Drive both loads (initial mount + RETRY),
+  // resolve the NEWER promise first, then the older one — the DOM must
+  // keep showing the newer payload.
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/dashboard' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  const prevAdd = globalThis.addEventListener;
+  const prevRem = globalThis.removeEventListener;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+
+  const pending = [];
+  let analyticsCalls = 0;
+  globalThis.__dashExcStubs = {
+    callFn: (name) => {
+      if (name === 'getSalesAnalytics') {
+        analyticsCalls++;
+        return Promise.resolve({ success: true, totalRevenue: 500, orderCount: 2, averageOrderValue: 250, totalItemsSold: 4 });
+      }
+      if (name === 'getActiveOrders') return Promise.resolve({ success: true, orders: [] });
+      if (name === 'getPaymentExceptions') return new Promise((r) => { pending.push(r); });
+      return Promise.resolve({ success: true });
+    },
+    snack: () => {},
+  };
+
+  const nonce = `exc=${Date.now()}-${Math.random()}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') && specifier === './nav.ts') {
+        const resolved = nextResolve(specifier, context);
+        return { ...resolved, url: `${resolved.url}?${nonce}`, shortCircuit: true };
+      }
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') || context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://dash-exc-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://dash-exc-snack', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://dash-exc-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://dash-exc-firebase') return { format: 'module', source: 'export const callFn = (...a) => globalThis.__dashExcStubs.callFn(...a);', shortCircuit: true };
+      if (url === 'stub://dash-exc-snack') return { format: 'module', source: 'export const snack = (...a) => globalThis.__dashExcStubs.snack(...a);', shortCircuit: true };
+      if (url === 'stub://dash-exc-session') return { format: 'module', source: 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {};', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+
+  const excTile = (id, sessionId) => ({
+    id,
+    sessionId,
+    orderDocId: 'ord1',
+    referenceNumber: 'REF-1',
+    paidCentavos: 9900,
+    expectedCentavos: 9900,
+    reason: 'amount mismatch',
+    lastSeenAt: '2026-12-13T10:00:00.000Z',
+  });
+  try {
+    const { mountDashboard } = await import(`../../app/src/staff/dashboard.ts?${nonce}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountDashboard(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    // Mount fires fetchData -> loadExceptions (pending[0], older). Wait for it.
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(pending.length, 1, 'initial exceptions load in flight');
+    // RETRY: a second fetchData (analytics resolves instantly) -> second
+    // loadExceptions (pending[1], newer). Previously the `exceptionsLoading`
+    // guard silently no-oped this one; the seq guard lets it run and win.
+    root.querySelector('button[data-act="refresh"]')?.click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(pending.length, 2, 'second exceptions load issued after refresh');
+
+    // Newer response lands first...
+    pending[1]({ success: true, exceptions: [excTile('exc-new', 'sess-new')] });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(root.innerHTML, /sess-new/);
+    // ...then the older response lands. It must be dropped as stale.
+    pending[0]({ success: true, exceptions: [excTile('exc-old', 'sess-old')] });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(root.innerHTML, /sess-new/, 'stale exceptions response must not paint over the newer one');
+    assert.doesNotMatch(root.innerHTML, /sess-old/);
+    assert.ok(analyticsCalls >= 2, 'refresh re-fetched analytics');
+    dispose();
+  } finally {
+    hooks.disable?.();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRem;
+    dom.window.close();
+  }
+});
+
+test('watchInactivity caps the modal-busy retry loop instead of throwing every second forever (audit 2026-12-13)', async () => {
+  // Mirror the fake-clock harness in kiosk.test.mjs (real timers + query
+  // busted imports leak module state between staff tests). A fee/item
+  // sheet left open makes showModal() throw on every retry; the old code
+  // re-armed at 1s uncapped. Fire the scheduled retries on the fake clock
+  // and assert the attempt count stays bounded under the cap, then that
+  // the main idle timer is re-armed (single pending timeout, dialog shut).
+  const { JSDOM: JSDOM2 } = await import('jsdom');
+  const { watchInactivity } = await import('../../app/src/kiosk/inactivity.ts');
+  const dom = new JSDOM2('<!doctype html><html><body></body></html>', { url: 'http://localhost/kiosk/menu' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const prevClearInterval = globalThis.clearInterval;
+
+  const timeouts = new Map();
+  const intervals = new Map();
+  let nextId = 1;
+  dom.window.setTimeout = (fn) => {
+    const id = nextId++;
+    timeouts.set(id, fn);
+    return id;
+  };
+  dom.window.setInterval = (fn) => {
+    const id = nextId++;
+    intervals.set(id, fn);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    if (timeouts.delete(id)) return;
+    prevClearTimeout(id);
+  };
+  globalThis.clearInterval = (id) => {
+    if (intervals.delete(id)) return;
+    prevClearInterval(id);
+  };
+
+  let showModalCalls = 0;
+  const origCreate = dom.window.document.createElement.bind(dom.window.document);
+  dom.window.document.createElement = (tag, opts) => {
+    const el = origCreate(tag, opts);
+    if (tag.toLowerCase() === 'dialog') {
+      el.open = false;
+      el.showModal = () => {
+        showModalCalls++;
+        throw new Error('InvalidStateError: another dialog is open');
+      };
+      el.close = () => { el.open = false; };
+    }
+    return el;
+  };
+
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    watchInactivity(60_000);
+    assert.equal(timeouts.size, 1, 'initial idle timer armed');
+    // Fire the idle timeout -> warn throws -> retry #1 scheduled.
+    const [idleFn] = [...timeouts.values()];
+    timeouts.clear();
+    idleFn();
+    assert.equal(showModalCalls, 1);
+    assert.equal(timeouts.size, 1, 'retry #1 scheduled');
+    // Fire retries one by one, recording the pending delay each time.
+    // The harness setTimeout ignores delays, so assert on the attempt
+    // count instead: with the cap (5 retries) showModal is attempted
+    // exactly WARN_RETRY_MAX_ATTEMPTS+1 = 6 times (initial + 5 retries),
+    // then the watcher gives up and re-arms the MAIN idle timer — whose
+    // firing starts a fresh warn(0) cycle. Stop the loop at the first
+    // call beyond 6 (the fresh cycle's first attempt): the cap held iff
+    // the 7th call came from a new cycle, i.e. exactly one main timer
+    // was pending when it fired. Uncapped old code never re-arms the
+    // main timer, so it would sail past 6 with no main-timer boundary.
+    let guard = 0;
+    let prevCalls = showModalCalls;
+    let sawMainRearmBoundary = false;
+    while (timeouts.size > 0 && guard < 25) {
+      guard++;
+      const [fn] = [...timeouts.values()];
+      timeouts.clear();
+      fn();
+      if (showModalCalls === prevCalls + 1 && prevCalls >= 6) {
+        sawMainRearmBoundary = true;
+        break;
+      }
+      prevCalls = showModalCalls;
+    }
+    assert.equal(showModalCalls, 7, `capped cycle makes exactly 6 attempts, then the re-armed main timer fires once more (got ${showModalCalls})`);
+    assert.ok(sawMainRearmBoundary, 'after the cap the watcher re-arms the main idle timer instead of looping at 1Hz');
+    assert.ok(showModalCalls >= 3, 'retries must still attempt showModal while blocked');
+    const dialog = dom.window.document.querySelector('dialog.idle');
+    assert.equal(dialog.open, false, 'dialog never opened while blocked');
+    assert.equal(timeouts.size, 1, 'fresh cycle retry pending after the main-timer boundary');
+    dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+    assert.equal(timeouts.size, 0, 'pagehide clears the re-armed timer');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.clearTimeout = prevClearTimeout;
+    globalThis.clearInterval = prevClearInterval;
+    dom.window.close();
+  }
+});
+
 test('mountKds cleans up print slip host and body class on teardown before afterprint', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/kds',

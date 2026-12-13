@@ -19,22 +19,25 @@ const ALLOWED_STATUS_TRANSITIONS: Record<string, ReadonlySet<string>> = {
 const EPOCH_ISO = '1970-01-01T00:00:00.000Z';
 const MAX_ORDERS_LIMIT = 200;
 /**
- * Hard ceiling on documents one `getActiveOrders` call may scan. The query
- * filters closed and unpaid orders in memory (the composite index that would
- * let Firestore do it is production-gated), so this ceiling has to sit well
- * above a busy week's order count or older still-active orders silently drop
- * off the kitchen board.
+ * Hard ceiling on documents one `getActiveOrders` call may scan. The
+ * unordered fallback filters closed and unpaid orders in memory when the
+ * composite index is missing, so this ceiling has to sit well above a busy
+ * week's order count or older still-active orders silently drop off the
+ * kitchen board.
  */
 export const MAX_SCAN_DOCS = 2000;
 
 /**
  * How long a missing `(status, ts)` verdict is trusted before the ordered
- * fast path is retried. The index is declared in firestore.indexes.json but
- * prod-gated (DEPLOYMENT_STATE.md §8), so while it is missing every
- * `getActiveOrders(includeCompleted:false)` poll would otherwise pay a
- * FAILED_PRECONDITION attempt plus the 2,001-doc unordered read — ~10× the
- * indexed path — every 20s per polling tablet. 10 minutes bounds how long a
- * freshly deployed index stays unused on warm instances.
+ * fast path is retried. The index is declared in firestore.indexes.json and
+ * LIVE in production (verified 2026-12-11 via check:indexes-drift; see
+ * DEPLOYMENT_STATE.md §8 item 7). The missing-index verdict + unordered
+ * fallback below are retained as a safety net for environments where the
+ * index is absent (fresh projects, emulator-less deploys): while missing,
+ * every `getActiveOrders(includeCompleted:false)` poll would otherwise pay
+ * a FAILED_PRECONDITION attempt plus the 2,001-doc unordered read — ~10×
+ * the indexed path — every 20s per polling tablet. 10 minutes bounds how
+ * long a freshly deployed index stays unused on warm instances.
  */
 export const KDS_MISSING_INDEX_CACHE_MS = 10 * 60 * 1000;
 
@@ -408,11 +411,11 @@ export async function fetchActiveOrders(
   // (`includeCompleted: false`, kds-feed.ts — the dashboard's
   // includeCompleted:true calls never reach this path) stops reading after
   // the newest page instead of every active mirror (the unordered
-  // single-field form read up to MAX_SCAN_DOCS + 1 docs per poll). The index is declared
-  // but prod-gated (DEPLOYMENT_STATE.md §8: indexes deploy separately from
-  // the auto-deploying functions deploy), so a missing-index failure falls
-  // back to the pre-index unordered form below, which reads the full active
-  // window exactly as before.
+  // single-field form read up to MAX_SCAN_DOCS + 1 docs per poll). The index
+  // is LIVE in production (verified 2026-12-11 via check:indexes-drift; see
+  // DEPLOYMENT_STATE.md §8 item 7); the missing-index fallback below is a
+  // safety net for environments where it is absent (fresh projects), reading
+  // the full active window exactly as before.
   if (useMirror && !includeCompleted) {
     const fastPathLimit = maxDocs + 1;
     const fastPath = async (ordered: boolean) => {

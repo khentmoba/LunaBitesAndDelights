@@ -65,22 +65,49 @@ export function requiredSwBumps(changed) {
   return [...required];
 }
 
+/** Extracts the `const CACHE = '...'` version string from a worker source blob. */
+export function swCacheVersion(source) {
+  if (typeof source !== 'string') return null;
+  const match = source.match(/\bconst\s+CACHE\s*=\s*(?:'([^']*)'|"([^"]*)")/);
+  return match ? (match[1] ?? match[2] ?? null) : null;
+}
+
 /**
- * Guard verdict: asset changes require a same-diff bump in every worker
- * that serves the changed dirs. The staff worker precaches nothing under
- * app/public/staff today, but SWR-caches same-origin GETs through its own
- * CACHE, so that dir requires the staff bump.
+ * Guard verdict: asset changes require a same-diff *version* bump in every
+ * worker that serves the changed dirs. A touch of the worker file alone is
+ * not enough (a comment edit leaves `CACHE` serving stale bytes forever);
+ * when base/head CACHE versions are supplied, the head version must differ
+ * from the base version. Without version evidence the path check stays as
+ * the fast pre-filter (unit tests, stdin lists).
+ * The staff worker precaches nothing under app/public/staff today, but
+ * SWR-caches same-origin GETs through its own CACHE, so that dir requires
+ * the staff bump.
+ * `versions` maps worker path -> { base, head } CACHE strings (either may be
+ * null/missing when unavailable).
  */
-export function evaluateSwCacheBump(changed) {
+export function evaluateSwCacheBump(changed, versions = {}) {
   const required = requiredSwBumps(changed);
   if (required.length === 0) return { ok: true, reason: 'no worker-served asset changes' };
-  const missing = required.filter((w) => !changed.includes(w));
-  if (missing.length === 0) return { ok: true, reason: 'assets changed with a worker bump' };
+  const missing = required.filter((w) => {
+    if (!changed.includes(w)) return true;
+    const v = versions[w];
+    // No version evidence: fall back to the path-touch pre-filter.
+    if (!v || (v.base === undefined && v.head === undefined)) return false;
+    // A missing head CACHE cannot prove a bump. A missing base CACHE with a
+    // head CACHE is a worker created by this PR — no stale readers exist,
+    // so it passes (review-loop r1 D1). A null base with a present head
+    // version string is proven new; base === null only when git show at
+    // base found no CACHE (or no file).
+    if (v.head === null) return true;
+    if (v.base === null) return false;
+    return v.head === v.base;
+  });
+  if (missing.length === 0) return { ok: true, reason: 'assets changed with a worker CACHE bump' };
   return {
     ok: false,
     reason:
-      'Worker-served assets changed without a service-worker CACHE bump in the ' +
-      `worker(s) serving them. Bump CACHE in ${missing.join(' / ')} in this PR — ` +
+      'Worker-served assets changed without a service-worker CACHE version bump in the ' +
+      `worker(s) serving them. Change the CACHE constant in ${missing.join(' / ')} in this PR — ` +
       'otherwise returning tablets/phones keep serving the stale bytes from the old cache.',
   };
 }
@@ -98,6 +125,26 @@ function changedFromEnv() {
   return null;
 }
 
+/** { worker: { base, head } } CACHE versions for the git range, when available. */
+function workerCacheVersions() {
+  const base = process.env.BASE_SHA;
+  const head = process.env.HEAD_SHA;
+  if (!base || !head) return {};
+  const versions = {};
+  for (const worker of SW_FILES) {
+    let baseSrc = null;
+    let headSrc = null;
+    try {
+      baseSrc = execFileSync('git', ['show', `${base}:${worker}`], { encoding: 'utf8' });
+    } catch { /* worker did not exist at base (new file): treat as no base version */ }
+    try {
+      headSrc = execFileSync('git', ['show', `${head}:${worker}`], { encoding: 'utf8' });
+    } catch { /* worker deleted at head */ }
+    versions[worker] = { base: swCacheVersion(baseSrc), head: swCacheVersion(headSrc) };
+  }
+  return versions;
+}
+
 async function main() {
   let changed = changedFromEnv();
   if (changed === null) {
@@ -109,7 +156,7 @@ async function main() {
     console.log('SW cache-bump check: no changed files; nothing to guard.');
     return;
   }
-  const verdict = evaluateSwCacheBump(changed);
+  const verdict = evaluateSwCacheBump(changed, workerCacheVersions());
   if (!verdict.ok) {
     console.error(`SW cache-bump check FAILED: ${verdict.reason}`);
     console.error('Changed files:\n' + changed.map((f) => `  ${f}`).join('\n'));

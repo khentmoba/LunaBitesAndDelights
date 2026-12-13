@@ -26,9 +26,18 @@ export function isValidStaffUsername(username: string): boolean {
 }
 // New PINs must be 6-8 digits: a 4-digit PIN has only 10,000 possibilities,
 // and the binding global failure budget still allows ~1,920 guesses/day
-// across rotating IPs. Login keeps accepting legacy 4-digit PINs so existing
-// staff are not locked out; they upgrade on their next PIN change.
+// across rotating IPs. Login keeps accepting legacy 4-5-digit PINs for now
+// so existing staff are not locked out; they upgrade on their next PIN
+// change. A successful legacy-length login emits a loud warn (below) so
+// remaining legacy accounts stay visible ahead of a hard cutoff — the
+// cutoff itself is an owner-timed migration, sequenced in
+// DEPLOYMENT_STATE.md §8, not a code flip.
 export const NEW_PIN_RE = /^[0-9]{6,8}$/;
+
+/** True when a login PIN is legacy-length (<6 digits) and must still be accepted until the owner-timed cutoff. */
+export function isLegacyLengthPin(pin: string): boolean {
+  return pin.length < 6;
+}
 export const MAX_PASSWORD_LENGTH = 200;
 
 export function isValidPasswordInput(password: unknown): password is string {
@@ -609,6 +618,14 @@ async function verifyPinLoginReserved(
     createStaffToken(matchedUser.id, matchedUser.data.role),
   ]);
   logger.info(`Staff PIN login successful for ${matchedUser.id} as ${role}`);
+  if (isLegacyLengthPin(pin)) {
+    // Interim sunset visibility (audit 2026-12-13): legacy 4-5-digit PINs
+    // still log in (owner-timed cutoff pending, DEPLOYMENT_STATE.md §8),
+    // but every success is counted loudly so remaining legacy accounts are
+    // enumerable ahead of rejecting <6 digits at login. No account data
+    // beyond the matched user id already in the success line above.
+    logger.warn(`Staff PIN login used a legacy <6-digit PIN for ${matchedUser.id}; migrate to a 6-8 digit PIN before the cutoff`);
+  }
   return { success: true, username: accountName, role, customToken };
 }
 

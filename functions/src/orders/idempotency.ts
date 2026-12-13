@@ -26,3 +26,21 @@ export function parseIdempotencyKey(raw: unknown): string {
   }
   return key;
 }
+
+/**
+ * Non-staff placeOrder requires an idempotency key (audit 2026-12-13):
+ * without one, a timed-out client retry mints a second order because the
+ * no-key path has nothing to dedupe against. Every first-party client
+ * sends a key (app/src/kiosk/order.ts via checkout-submit.ts), and the
+ * staff POS path is exempt (staff ring up interactively; a keyless retry
+ * there is a double-tap the staffer can see). Throws `invalid-argument`
+ * so a keyless caller fails before the per-phone budget is charged
+ * (parseIdempotencyKey's budget rationale in place_order.ts).
+ */
+export function requireIdempotencyKey(raw: unknown, { isStaff }: { isStaff: boolean }): string {
+  const key = parseIdempotencyKey(raw);
+  if (!key && !isStaff) {
+    throw new HttpsError('invalid-argument', 'Missing idempotencyKey');
+  }
+  return key;
+}

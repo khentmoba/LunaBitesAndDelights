@@ -159,6 +159,72 @@ test('submitFeedback dedupes a retried note by idempotency key and rejects key r
   }
 });
 
+test('submitFeedback duplicate retry costs exactly one Firestore read (audit 2026-12-13)', async () => {
+  const firestoreMod = require('firebase-admin/firestore');
+  const { submitFeedback } = require('../lib/feedback/notes');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const store = new Map();
+  let reads = 0;
+  const docRef = (col, id) => ({
+    id,
+    async get() {
+      reads += 1;
+      const data = store.get(`${col}/${id}`);
+      return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+    },
+    async create(data) {
+      const key = `${col}/${id}`;
+      if (store.has(key)) {
+        const err = new Error('ALREADY_EXISTS');
+        err.code = 6;
+        throw err;
+      }
+      store.set(key, { ...data });
+    },
+    async update(data) {
+      const key = `${col}/${id}`;
+      store.set(key, { ...(store.get(key) || {}), ...data });
+    },
+  });
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => docRef(name, id ?? `rand-${store.size}`) };
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const authMod = require('firebase-admin/auth');
+  const origGetAuth = authMod.getAuth;
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_anna' }) });
+  const staffAuth = { uid: 'staff_anna', token: { role: 'staff' } };
+  const staffHeaders = { authorization: 'Bearer live-token' };
+  const payload = {
+    category: 'bug',
+    message: 'Checkout button lagged',
+    contact: 'Ana',
+    page: '/kiosk/checkout',
+    orderNumber: '',
+    viewport: '390x844',
+    website: '',
+    idempotencyKey: 'single-read-retry-key-001',
+  };
+  try {
+    await submitFeedback.run({ data: payload, auth: staffAuth, rawRequest: { headers: staffHeaders } });
+    assert.equal(store.size, 1);
+    const retryReadsBefore = reads;
+    const retry = await submitFeedback.run({
+      data: { ...payload, viewport: '844x390' },
+      auth: staffAuth,
+      rawRequest: { headers: staffHeaders },
+    });
+    assert.equal(retry.duplicate, true);
+    assert.equal(reads - retryReadsBefore, 1, 'duplicate retry must reuse the snapshot it already read, not re-read');
+    assert.equal(store.size, 1);
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = origGetAuth;
+  }
+});
+
 test('formatFeedbackTelegramMessage formats plain text safely with optional metadata', () => {
   const text = formatFeedbackTelegramMessage({
     category: 'bug',

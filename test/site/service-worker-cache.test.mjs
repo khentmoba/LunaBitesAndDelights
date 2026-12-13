@@ -4,14 +4,14 @@
 // against the compiled helper, per CODING_STANDARDS.md.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateSwCacheBump, touchesSw, touchesSwAssets } from '../../tool/check-sw-cache-bump.mjs';
+import { evaluateSwCacheBump, swCacheVersion, touchesSw, touchesSwAssets } from '../../tool/check-sw-cache-bump.mjs';
 
 // Fixtures reference real tracked files: file-refs.test.mjs requires every
 // path named in code/docs to exist.
 test('asset change without a worker bump fails with the remedy', () => {
   const verdict = evaluateSwCacheBump(['app/public/kiosk/images/burger_with_egg.webp']);
   assert.equal(verdict.ok, false);
-  assert.match(verdict.reason, /CACHE bump/);
+  assert.match(verdict.reason, /CACHE/);
 });
 
 test('asset change with the serving worker bump passes', () => {
@@ -62,4 +62,45 @@ test('staff public dir is guarded (SWR same-origin GETs)', () => {
   assert.equal(touchesSwAssets(['app/public/staff/manifest.webmanifest']), true);
   assert.equal(touchesSw(['app/public/staff/sw.js']), true);
   assert.equal(evaluateSwCacheBump(['app/public/staff/manifest.webmanifest']).ok, false);
+});
+
+test('swCacheVersion extracts the CACHE constant from a worker source blob', () => {
+  assert.equal(swCacheVersion("const CACHE = 'luna-kiosk-v5';"), 'luna-kiosk-v5');
+  assert.equal(swCacheVersion('const CACHE = "luna-staff-v7";'), 'luna-staff-v7');
+  assert.equal(swCacheVersion('// no cache here\n'), null);
+  assert.equal(swCacheVersion(null), null);
+  assert.equal(swCacheVersion(undefined), null);
+});
+
+test('a worker-file touch without a CACHE version change does not satisfy the guard', () => {
+  // The exact failure the guard exists to prevent (audit A9, 2026-12-13):
+  // editing a comment in kiosk-sw.js leaves `CACHE = 'luna-kiosk-v5'`
+  // serving stale fonts/images SWR forever.
+  const unchanged = evaluateSwCacheBump(
+    ['app/public/kiosk/images/burger_with_egg.webp', 'app/public/kiosk/kiosk-sw.js'],
+    { 'app/public/kiosk/kiosk-sw.js': { base: 'luna-kiosk-v5', head: 'luna-kiosk-v5' } },
+  );
+  assert.equal(unchanged.ok, false);
+  assert.match(unchanged.reason, /CACHE/);
+  assert.match(unchanged.reason, /kiosk-sw\.js/);
+
+  const bumped = evaluateSwCacheBump(
+    ['app/public/kiosk/images/burger_with_egg.webp', 'app/public/kiosk/kiosk-sw.js'],
+    { 'app/public/kiosk/kiosk-sw.js': { base: 'luna-kiosk-v5', head: 'luna-kiosk-v6' } },
+  );
+  assert.equal(bumped.ok, true);
+
+  // A missing head CACHE cannot prove a bump.
+  const missing = evaluateSwCacheBump(
+    ['app/public/kiosk/images/burger_with_egg.webp', 'app/public/kiosk/kiosk-sw.js'],
+    { 'app/public/kiosk/kiosk-sw.js': { base: 'luna-kiosk-v5', head: null } },
+  );
+  assert.equal(missing.ok, false);
+  // A worker created by this PR (no base CACHE) with a head CACHE passes:
+  // a brand-new cache has no stale readers (review-loop r1 D1).
+  const created = evaluateSwCacheBump(
+    ['app/public/kiosk/images/burger_with_egg.webp', 'app/public/kiosk/kiosk-sw.js'],
+    { 'app/public/kiosk/kiosk-sw.js': { base: null, head: 'luna-kiosk-v1' } },
+  );
+  assert.equal(created.ok, true);
 });

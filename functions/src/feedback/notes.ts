@@ -559,7 +559,10 @@ export const submitFeedback = onCall(
     // createCheckoutSession): malformed-payload floods and idempotency-key
     // probing must cost budget, not run free. A retry that dedupes against an
     // already-saved note refunds its slot below, so timed-out-but-saved
-    // submissions still cannot duplicate or crowd out a note.
+    // submissions still cannot duplicate or crowd out a note. The honeypot
+    // path below deliberately keeps its charge: a bot that trips the
+    // honeypot has spent budget for a guaranteed no-op, and refunding it
+    // would make honeypot probing free.
     const rateLimitKey = `feedback:${clientIp}`;
     let rateCharged = false;
     let reservedWindowStart: number | undefined;
@@ -596,9 +599,8 @@ export const submitFeedback = onCall(
       ? db.collection(FEEDBACK_COLLECTION).doc(feedbackIdempotencyDocId(idempotencyKey))
       : db.collection(FEEDBACK_COLLECTION).doc();
 
-    const duplicateResult = async (): Promise<{ success: true; id: string; telegramSent: boolean; duplicate: true }> => {
-      const snap = await docRef.get();
-      const data = snap.data();
+    const duplicateResult = async (snap?: FirebaseFirestore.DocumentSnapshot): Promise<{ success: true; id: string; telegramSent: boolean; duplicate: true }> => {
+      const data = (snap ?? (await docRef.get())).data();
       if (data?.idempotencyFingerprint !== fingerprint) {
         throw new HttpsError('invalid-argument', 'Idempotency key was already used for a different note');
       }
@@ -608,9 +610,11 @@ export const submitFeedback = onCall(
 
     // A retry of an already-saved note returns it untouched and refunds its
     // rate-limit slot (above), so a client timeout cannot duplicate the note.
+    // The snapshot already read here is passed into duplicateResult so the
+    // common timeout-retry costs one read, not two (audit 2026-12-13).
     if (idempotencyKey) {
       const existing = await docRef.get();
-      if (existing.exists) return duplicateResult();
+      if (existing.exists) return duplicateResult(existing);
     }
 
     try {
