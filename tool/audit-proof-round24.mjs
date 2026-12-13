@@ -97,6 +97,34 @@ const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(dom2.window.document.querySelector('[data-boot-error]'), null, 'no banner on a booted page');
   console.log('PASS #2 no banner when __lunaKioskBooted is set');
+
+  // Page-chunk resource failure fires the banner immediately (D5): a failed
+  // /_astro/ script (capture-phase error) shows it without waiting 8s, and a
+  // non-_astro script error does not.
+  const dom3 = new JSDOM('<!doctype html><html><body><main>x</main></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/kiosk/menu/',
+    runScripts: 'dangerously',
+  });
+  dom3.window.eval(src);
+  const fireScriptError = (srcAttr) => {
+    // Connected element: a detached target never propagates to the window
+    // capture listener. jsdom does not load external resources by default,
+    // so appending is inert; dispatching `error` on the script mimics the
+    // real resource-load failure the watchdog listens for.
+    const s = dom3.window.document.createElement('script');
+    s.setAttribute('src', srcAttr);
+    dom3.window.document.body.appendChild(s);
+    s.dispatchEvent(new dom3.window.Event('error', { bubbles: false, cancelable: true }));
+  };
+  fireScriptError('https://example.com/other.js');
+  assert.equal(dom3.window.document.querySelector('[data-boot-error]'), null, 'non-_astro script error ignored');
+  fireScriptError('/_astro/menu.abc123.js');
+  const b3 = dom3.window.document.querySelector('[data-boot-error]');
+  assert.ok(b3, 'failed /_astro chunk shows the banner immediately');
+  console.log('PASS #2 _astro chunk resource error shows banner immediately (D5)');
+  dom.window.close();
+  dom2.window.close();
+  dom3.window.close();
 }
 
 // --- #5: lease-contention retry executes (behavioral, drives the real loop) --
@@ -157,4 +185,6 @@ const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
 }
 
 console.log('\nAll round-24 behavioral proofs passed.');
+// jsdom windows keep timers alive (watchdog polls); exit explicitly.
+process.exit(0);
 

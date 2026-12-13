@@ -39,7 +39,7 @@ const {
   <link rel="preload" href={href} as="font" type="font/woff2" crossorigin>
 ))}
 {/* Classic script (CSP forbids inline): arms the failed-chunk banner before
-    any module loads; the boot module below sets __lunaKioskBooted. */}
+    any module loads; each page module signals readiness via kiosk/boot.ts. */}
 <script src="/kiosk/boot-watchdog.js" is:inline></script>
 <slot name="head" />
 <title>{title}</title>
@@ -49,10 +49,6 @@ const {
 <script>
   import { installRuntimeErrorLog } from '../kiosk/runtime-errors';
   installRuntimeErrorLog();
-  // Boots the page for the watchdog in <head>: the banner only fires when a
-  // hashed chunk fails to load, so the shopper gets a reload path instead of
-  // a silently dead checkout.
-  (window as unknown as { __lunaKioskBooted?: boolean }).__lunaKioskBooted = true;
 </script>
 </body>
 </html>

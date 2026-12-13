@@ -16,17 +16,23 @@ no-action items, noted at the end.
    fields already use. Two audit-cited shells already had `:focus-within`
    rings (staff login, KDS search) and are unchanged.
 2. **Kiosk boot watchdog** (`app/public/kiosk/boot-watchdog.js`,
-   `app/src/layouts/Kiosk.astro`, `firebase.json`): a classic script in
-   `<head>` (CSP `script-src 'self'` forbids the audit's suggested inline
-   attempt) arms an 8s timer; if the page module has not set
-   `window.__lunaKioskBooted`, a tappable "This page didn't load — Reload"
-   banner appears and the failure is recorded on the bounded
-   `luna.lastRuntimeError` trail the staff sign-in gate already surfaces.
-   The watchdog path joins the `no-cache` header block in `firebase.json`
-   alongside the other unhashed kiosk scripts. No service-worker CACHE bump
-   is needed: `/kiosk/boot-watchdog.js` is neither a navigation nor a
-   static asset for the kiosk worker (verified in `kiosk-sw.js`), so it is
-   always network-fetched.
+   `app/src/kiosk/boot.ts`, `firebase.json`): a classic script in `<head>`
+   (CSP `script-src 'self'` forbids the audit's suggested inline attempt)
+   arms an 8s timer; if the page has not signalled readiness by then, a
+   tappable "This page didn't load — Reload" banner appears and the failure
+   is recorded on the bounded `luna.lastRuntimeError` trail the staff
+   sign-in gate already surfaces. Readiness is signalled by `kiosk/boot.ts`,
+   imported first by every page module — not by the shared layout chunk
+   (review round 2, D5: Astro builds layout and page as separate chunks, so
+   a page-chunk-only failure must still trip the watchdog) — and the
+   watchdog itself captures `/_astro/` script resource errors in the
+   capture phase as a second signal (resource errors never reach the
+   tripwire's bubble-phase listener). The watchdog path joins the
+   `no-cache` header block in `firebase.json` alongside the other unhashed
+   kiosk scripts. No service-worker CACHE bump is needed:
+   `/kiosk/boot-watchdog.js` is neither a navigation nor a static asset for
+   the kiosk worker (verified in `kiosk-sw.js`), so it is always
+   network-fetched.
 3. **Geocode failures** (`app/src/kiosk/geo.ts`,
    `app/src/pages/kiosk/map.astro`): `reverseGeocode`/`searchAddress` now
    return discriminated results (`ok` / `no-results` / `unavailable`)
@@ -87,7 +93,9 @@ no-action items, noted at the end.
   coordinates) — discriminated by fresh coordinates per case so the cache
   cannot mask a wrong mapping; `searchAddress` 503 → `unavailable` vs
   empty → `ok`; watchdog shows the banner + trail entry after 8s without
-  boot and stays silent when `__lunaKioskBooted` is set;
+  boot and stays silent when `__lunaKioskBooted` is set; a failed
+  `/_astro/` script resource error shows the banner immediately while a
+  non-`/_astro/` error is ignored (D5);
   `startCheckoutWithLeaseRetry` drives a first `aborted` rejection into
   exactly one retry that returns the session, a second `aborted` propagates
   (bounded), non-`aborted` errors pass through, `retriesLeft: 0` disables

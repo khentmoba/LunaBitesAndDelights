@@ -114,6 +114,7 @@ body { overflow: hidden; }
 </style>
 
 <script>
+import '../../kiosk/boot';
 import { $, esc } from '../../kiosk/dom';
 import { DRAFT, load, normalizeDraft, save, type CheckoutDraft } from '../../kiosk/handoff';
 import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
