@@ -166,7 +166,10 @@ export function checkPaidSession(attrs: any, payments: any[] | null): PaidSessio
 }
 
 export const paymongoWebhook = onRequest(
-  { secrets: [paymongoSecret, paymongoWebhookSecret] },
+  // Parity with the sibling callables (120s): the settlement/exception
+  // transactions under contention plus the 10s PayMongo fetch must not
+  // trip the 60s platform default; a timeout here only yields a redelivery.
+  { secrets: [paymongoSecret, paymongoWebhookSecret], timeoutSeconds: 120 },
   async (req, res) => {
     if (req.method !== 'POST') {
       res.status(405).send('Method Not Allowed');

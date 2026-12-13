@@ -285,8 +285,11 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       // 1000 docs) on a cold instance.
       { timeoutSecs: 150, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
     );
-    exceptionsLoading = false;
+    // Clear the loading flag only when this call is still the latest: a
+    // superseded call must not flip the flag false before the newer call
+    // completes, or the painted RETRYING state clears early (audit P3).
     if (disposed || seq !== exceptionsSeq) return;
+    exceptionsLoading = false;
     if (!res.ok) {
       if (res.kind === 'auth') return;
       exceptionsError = res.message;

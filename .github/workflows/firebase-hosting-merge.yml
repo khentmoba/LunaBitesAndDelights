@@ -129,6 +129,29 @@ jobs:
           smoke deleteCustomMenuItem 'https://us-central1-lunaexpress.cloudfunctions.net/deleteCustomMenuItem' 401
           smoke updateStaffPin 'https://us-central1-lunaexpress.cloudfunctions.net/updateStaffPin' 401
 
+      # Scheduled/trigger functions have no HTTP endpoint to curl, so the
+      # HTTP smoke above cannot prove they deployed. A dropped secrets
+      # binding or export would deploy green while Telegram alerts / the KDS
+      # mirror silently go stale (audit P2) — assert all five are registered.
+      # Read-only listing; never prints secret values.
+      - name: Verify scheduled and trigger functions are deployed
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/service-account.json
+        run: |
+          listing=$(npx --no-install firebase-tools functions:list --project lunaexpress --json)
+          fail=0
+          for fn in dailySalesReport reconcileOrderNotifications reconcileFeedbackTelegram expireStaleUnpaidOrders onOrderWritten; do
+            # functions:list --json emits {status, result:[endpoints]} where each
+            # v2 endpoint carries "id": "<shortName>" and no "name" field.
+            if echo "$listing" | grep -q "\"id\": *\"$fn\""; then
+              echo "$fn deployed"
+            else
+              echo "MISSING scheduled/trigger function: $fn"
+              fail=1
+            fi
+          done
+          exit $fail
+
       # Metadata-only prod-config assertions (secret presence/enabled versions,
       # rules drift, composite indexes + TTL overrides, signing IAM, Auth
       # init, browser-key referrers). The webhook unsigned-probe above cannot
