@@ -7,6 +7,7 @@ import { snack } from '../kiosk/snackbar.ts';
 import { triggerTelegramSummary } from './nav.ts';
 import { logout } from './session.ts';
 import { ERROR, esc, go, icon, PLATE, showDialog, SUCCESS } from './ui.ts';
+import { phtDateLabel } from '../kiosk/order.ts';
 
 const ORANGE = '#FF9800';
 const PURPLE = '#9C27B0';
@@ -19,14 +20,11 @@ const consoleBtn = (act: string, ico: IconName, title: string, color: string) =>
 const actionItem = (act: string, ico: IconName, title: string, sub: string, color: string) =>
   `<button type="button" class="scon__item" data-act="${act}" style="--c:${color}"><span class="scon__circle">${icon(ico)}</span><span class="scon__text"><span class="scon__title">${esc(title)}</span><span class="scon__sub">${esc(sub)}</span></span>${icon('arrow_forward_ios_rounded', 'scon__arrow')}</button>`;
 
-/** YYYY-MM-DD for `date`, in Asia/Manila (the sales-day timezone). */
+/** YYYY-MM-DD for `date`, in Asia/Manila (the sales-day timezone). Delegates
+ *  to the kiosk order.ts helper (UTC+8 arithmetic) — never locale format(),
+ *  whose ISO ordering is an engine quirk older Safari does not honor (F9). */
 export function phtDateLabelOf(date: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Manila',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
+  return phtDateLabel(date);
 }
 
 /** Opens the console. `onLogout` runs after the staff session ends. */

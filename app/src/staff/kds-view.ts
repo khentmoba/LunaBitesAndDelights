@@ -117,7 +117,10 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   <div class="kcard__who">
     <span class="kcard__name">${esc(name)}</span>
     ${phone ? (phone.replace(/\D/g, '').length >= 7
-      ? `<a class="kcard__phone" href="tel:${esc(phone)}">${icon('phone_outlined')}<span>${esc(phone)}</span></a>`
+      // tel: href from digits/+ only: esc() stops HTML breakout but not
+      // spaces/semicolons (e.g. staff-entered "0917 123 4567;ext=9") dialing
+      // garbage. Display text stays verbatim (audit F6).
+      ? `<a class="kcard__phone" href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${icon('phone_outlined')}<span>${esc(phone)}</span></a>`
       : `<span class="kcard__phone">${icon('phone_outlined')}<span>${esc(phone)}</span></span>`) : ''}
   </div>
   ${

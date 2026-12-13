@@ -198,7 +198,12 @@ export function normalizeDraft(raw: unknown): CheckoutDraft | null {
     // idempotency key on retry — dropping it fails closed into the same
     // mismatch path, minus the truncation-collision risk.
     ...(typeof d.pendingCart === 'string' && d.pendingCart.length === CART_FINGERPRINT_LENGTH ? { pendingCart: d.pendingCart } : {}),
-    ...(typeof d.idempotencyKey === 'string' && d.idempotencyKey.length <= 128 ? { idempotencyKey: d.idempotencyKey } : {}),
+    // Keep only a server-shape key (placeOrder requires
+    // /^[A-Za-z0-9_-]{16,64}$/): a garbage key in a preserved draft would
+    // make every submit reuse it, fail invalid-argument, and loop forever
+    // (audit F3). Dropping is safe — the server never committed an order
+    // under an invalid key, so the next submit just mints a fresh one.
+    ...(typeof d.idempotencyKey === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(d.idempotencyKey) ? { idempotencyKey: d.idempotencyKey } : {}),
     ...(typeof d.gcashCancelled === 'boolean' ? { gcashCancelled: d.gcashCancelled } : {}),
     ...(Array.isArray(d.fees) ? { fees: normalizeFeeList(d.fees) } : {}),
   };

@@ -217,11 +217,13 @@ test('normalizeDraft repairs corrupt checkout drafts instead of wedging the map 
   // Fees are normalized, optionals preserved only when well-formed.
   const withFees = normalizeDraft({
     fees: [{ label: 'Delivery fee', amount: 50 }, { label: '', amount: 0 }, 'junk'],
-    pendingCart: '0123456789abcdef', idempotencyKey: 'key-1', gcashCancelled: true,
+    pendingCart: '0123456789abcdef', idempotencyKey: 'AbC_123-'.repeat(4), gcashCancelled: true,
   });
   assert.deepEqual(withFees.fees, [{ label: 'Delivery fee', amount: 50 }]);
   assert.equal(withFees.pendingCart, '0123456789abcdef');
-  assert.equal(withFees.idempotencyKey, 'key-1');
+  // A server-shape key (16-64 chars) is preserved; shorter/garbage keys are
+  // dropped (audit F3) so a corrupt draft cannot wedge checkout forever.
+  assert.equal(withFees.idempotencyKey, 'AbC_123-'.repeat(4));
   assert.equal(withFees.gcashCancelled, true);
 });
 

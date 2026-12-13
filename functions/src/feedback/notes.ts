@@ -503,12 +503,16 @@ export async function reconcileUndeliveredFeedback(
         logger.warn('reconcileUndeliveredFeedback failed to persist attempt state after retries; recording delivered chats only', {
           noteId: doc.id,
         });
-        await doc.ref.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }).catch((err: any) => {
-          logger.warn('reconcileUndeliveredFeedback failed to record delivered chats', {
-            noteId: doc.id,
-            error: String((err as any)?.message || err || 'unknown'),
-          });
-        });
+        // No single-shot: backoff it like the main patch (persistWithBackoff
+        // consumes nothing per call), or a blip spanning the main loop also
+        // loses the only duplicate-send guard.
+        const recorded = await persistWithBackoff(
+          () => doc.ref.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }),
+          opts.persistBackoffMs,
+        );
+        if (!recorded) {
+          logger.warn('reconcileUndeliveredFeedback failed to record delivered chats', { noteId: doc.id });
+        }
       }
       if (delivery.sent) sent += 1;
       else failed += 1;
@@ -640,12 +644,14 @@ export const submitFeedback = onCall(
           logger.warn('submitFeedback failed to persist telegramSent after retries; recording delivered chats only', {
             noteId: docRef.id,
           });
-          await docRef.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }).catch((err) => {
-            logger.warn('submitFeedback failed to record delivered chats', {
-              noteId: docRef.id,
-              error: String(err?.message || err || 'unknown'),
-            });
-          });
+          // No single-shot (see reconcile path): retry the duplicate-send
+          // guard write on the same schedule before giving up.
+          const recorded = await persistWithBackoff(
+            () => docRef.update({ telegramDeliveredChatIds: delivery.deliveredChatIds }),
+          );
+          if (!recorded) {
+            logger.warn('submitFeedback failed to record delivered chats', { noteId: docRef.id });
+          }
         }
       } else if (delivery.deliveredChatIds.length > 0) {
         // Partial transient delivery: record which chats already received

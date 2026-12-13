@@ -10,6 +10,53 @@ import { DASHBOARD_SHEET_LIMIT, orderSheetCountLabel } from '../../app/src/staff
 import { reportViewState } from '../../app/src/staff/reports.ts';
 import { kdsCardCacheKey, pruneKdsCardCache, renderKdsCard, renderKdsCardCached } from '../../app/src/staff/kds-view.ts';
 import { scrollKeyFor } from '../../app/src/staff/router.ts';
+import { normalizeDraft } from '../../app/src/kiosk/handoff.ts';
+import { phtDateLabel } from '../../app/src/kiosk/order.ts';
+
+test('F3: normalizeDraft drops a malformed stored idempotencyKey instead of wedging checkout forever', () => {
+  // Server placeOrder requires /^[A-Za-z0-9_-]{16,64}$/. A garbage key in a
+  // preserved draft (corrupted/hand-edited storage) was kept verbatim:
+  // every submit reused it, the server threw invalid-argument, and the
+  // client retried with clearPending:false — an infinite loop. Dropping
+  // is safe: the server never committed an order under an invalid key.
+  for (const bad of ['bad key!', 'short', 'x'.repeat(65), 'has/slash'.repeat(4), 'with space padding ']) {
+    const draft = normalizeDraft({ name: 'Juan', idempotencyKey: bad });
+    assert.equal(draft.idempotencyKey, undefined, `malformed key ${JSON.stringify(bad.slice(0, 16))} must be dropped`);
+  }
+  const good = 'AbC_123-'.repeat(4); // 32 chars, server shape
+  assert.match(good, /^[A-Za-z0-9_-]{16,64}$/);
+  const draft = normalizeDraft({ name: 'Juan', idempotencyKey: good });
+  assert.equal(draft.idempotencyKey, good, 'a server-shape key is preserved');
+});
+
+test('F6: KDS tel: href carries only digits/+ while the displayed phone stays verbatim', () => {
+  // Staff-entered phones are not server-validated (place_order exempts
+  // staff), so "0917 123 4567;ext=9" reached the tap-to-call href raw.
+  const ctx = { now: Date.now(), checked: new Set(), updating: new Set(), authHalted: false };
+  const html = renderKdsCard(
+    { id: 'ord_f6', orderNumber: 'LU-F6', customerName: 'Test', customerPhone: '0917 123 4567;ext=9', status: 'Pending', type: 'Walk-In', paymentStatus: 'NOT PAID', paymentMethod: 'Cash', total: 99, items: [] },
+    ctx,
+  );
+  assert.ok(html.includes('href="tel:091712345679"'), `tel href must be digits/+ only, got: ${html.match(/href="tel:[^"]*"/)?.[0] ?? '(no tel link)'}`);
+  assert.ok(html.includes('0917 123 4567;ext=9'), 'displayed phone text stays verbatim');
+});
+
+test('F9: the staff-console resend date uses UTC+8 arithmetic, not locale-dependent format()', () => {
+  // console.ts's phtDateLabelOf previously used format('en-CA') as
+  // YYYY-MM-DD; older Safari returns MM/DD/YYYY there, breaking the resend
+  // date input's max/clamp. It now delegates to kiosk/order.ts phtDateLabel
+  // (pure UTC+8 arithmetic, immune to Intl quirks) — poison Intl to prove
+  // the label never consults it.
+  const orig = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = class { format() { return '12/25/2026'; } formatToParts() { return []; } };
+  try {
+    // 2026-12-25 01:00 PHT = 2026-12-24 17:00 UTC.
+    assert.equal(phtDateLabel(new Date('2026-12-24T17:00:00.000Z')), '2026-12-25');
+    assert.equal(phtDateLabel(new Date('2026-12-24T15:59:59.000Z')), '2026-12-24');
+  } finally {
+    Intl.DateTimeFormat = orig;
+  }
+});
 
 test('A5: normalizeFeeList enforces the total fees cap even when individual lines are legal', () => {
   const raw = [
@@ -177,7 +224,10 @@ test('KDS card renders a POS placeholder phone (N/A) as plain text, not a tel: l
   assert.doesNotMatch(placeholder, /href="tel:/, 'N/A has no digits to dial');
   assert.match(placeholder, /N\/A/, 'the placeholder still shows as text');
   const dialable = renderKdsCard({ ...base, customerPhone: '0917 123 4567' }, ctx);
-  assert.match(dialable, /href="tel:0917 123 4567"/, 'a real number still links');
+  // Audit F6: the href is digits-only (raw spaces/semicolons dial garbage);
+  // the visible text keeps the staff-typed formatting.
+  assert.match(dialable, /href="tel:09171234567"/, 'a real number still links, digit-normalized');
+  assert.match(dialable, /<span>0917 123 4567<\/span>/, 'displayed phone stays verbatim');
 });
 
 test('GCash checkout sessions offer GCash only (no PayMaya recorded as GCash)', () => {

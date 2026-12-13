@@ -6,6 +6,7 @@ import { countOpenPaymentExceptions } from '../payments/payment_exceptions';
 import { sendToAll, escapeMd, isPermanentTelegramError } from '../telegram_api';
 import { phtDateLabel } from '../util';
 import { telegramToken, telegramChatIds } from '../secrets';
+import { persistDocWithBackoff } from '../orders/send_notification';
 import { logger } from 'firebase-functions';
 
 const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
@@ -258,16 +259,16 @@ export async function runDailySalesReport(
       : [];
     const mergedDelivered = Array.from(new Set([...deliveredChatIds, ...partialDelivered]));
     const permanent = isPermanentTelegramError(err);
-    await guardRef.set(
-      {
-        status: permanent ? 'failed_permanent' : 'failed',
-        deliveredChatIds: mergedDelivered,
-        lastError: String(err?.message || 'unknown').slice(0, 500),
-      },
-      { merge: true },
-    ).catch((e) => {
-      logger.warn(`Could not persist daily-report guard status for ${dateLabel}`, e);
+    // Backoff-retry (review D1 class): deliveredChatIds is the only
+    // duplicate-send guard for the chats that already got this report.
+    const recorded = await persistDocWithBackoff(guardRef, {
+      status: permanent ? 'failed_permanent' : 'failed',
+      deliveredChatIds: mergedDelivered,
+      lastError: String(err?.message || 'unknown').slice(0, 500),
     });
+    if (!recorded) {
+      logger.warn(`Could not persist daily-report guard status for ${dateLabel}`);
+    }
     if (permanent) {
       logger.warn(`Dropping permanent Telegram error for daily report ${dateLabel}`, err);
       return { sent: false, permanentFailure: true };
@@ -306,9 +307,23 @@ export async function runDailySalesReport(
     // Remember who got this report so a retry after the lease expires (on a
     // cold instance, where the in-memory shortcut above cannot help) skips
     // them instead of sending it a second time — mirrors manual_report.ts.
-    await guardRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
-      logger.warn(`Could not record delivered chats for daily report ${dateLabel}`, e);
-    });
+    // Same no-single-shot rule as send_notification.ts: this write is the
+    // only duplicate-send guard, so retry it on the persist schedule too.
+    let recordedDelivered = false;
+    for (let attempt = 0; attempt < persistBackoffMs.length && !recordedDelivered; attempt++) {
+      if (persistBackoffMs[attempt] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, persistBackoffMs[attempt]));
+      }
+      try {
+        await guardRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true });
+        recordedDelivered = true;
+      } catch {
+        // Fall through to the next backoff attempt.
+      }
+    }
+    if (!recordedDelivered) {
+      logger.warn(`Could not record delivered chats for daily report ${dateLabel}`);
+    }
   }
   return { sent: true };
 }

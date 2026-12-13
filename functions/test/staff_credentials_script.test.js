@@ -39,7 +39,9 @@ function fakeDb(accounts = {}) {
           const slice = sorted.slice(start, start + limitN);
           return {
             empty: slice.length === 0,
-            docs: slice.map(([id, data]) => ({ id, get: (field) => data[field] })),
+            // pinIndexScanCandidates (used by the script's findPinOwner
+            // since audit F4) reads doc.data(); keep get() for the old path.
+            docs: slice.map(([id, data]) => ({ id, get: (field) => data[field], data: () => data })),
           };
         },
       };
@@ -109,6 +111,82 @@ describe('reset-staff-credentials script', () => {
     assert.equal(db.writes.length, 0, 'nothing may be written when the PIN is rejected');
   });
 
+  test('refuses a PIN owned by a fingerprint-less legacy account via a stale index entry (audit F4)', async () => {
+    // Mirrors updateStaffPin's guard: account B holds PIN X as a legacy
+    // pinHash with no pinFingerprint, and the index doc for X points at B.
+    // The pre-scan (findPinOwner) cannot prove that index stale, so the
+    // reset transaction must refuse instead of stealing the index and
+    // letting two accounts share PIN X. Refs carry { collection, id } so
+    // the fake transaction can route staff_accounts vs staff_pin_index.
+    const { pinIndexDocId, staffPinPepperFromEnv } = require('../lib/auth/verify_staff');
+    const pinFp = pinIndexDocId('777711', staffPinPepperFromEnv());
+    const accounts = new Map([
+      ['admin', { pinHash: await hashPasswordAsync('111111'), role: 'admin' }],
+      ['legacyb', { pinHash: await hashPasswordAsync('777711') }],
+    ]);
+    const indexDocs = new Map([[pinFp, { staffDocId: 'legacyb' }]]);
+    const refFor = (collection, id) => ({ collection, id });
+    const docSnap = (store, id) => {
+      const data = store.get(id);
+      return { exists: data !== undefined, id, data: () => data, get: (f) => data?.[f] };
+    };
+    const db = {
+      collection(name) {
+        const store = name === 'staff_pin_index' ? indexDocs : accounts;
+        let limitN = Infinity;
+        let cursorId = null;
+        const query = {
+          select() { return query; },
+          orderBy() { return query; },
+          limit(n) { limitN = n; return query; },
+          startAfter(doc) { cursorId = doc.id; return query; },
+          async get() {
+            const sorted = [...store.entries()].sort(([a], [b]) => a.localeCompare(b));
+            const start = cursorId ? sorted.findIndex(([id]) => id === cursorId) + 1 : 0;
+            const slice = sorted.slice(start, start + limitN);
+            return {
+              empty: slice.length === 0,
+              docs: slice.map(([id, data]) => ({ id, data: () => data, get: (f) => data[f] })),
+            };
+          },
+        };
+        return {
+          ...query,
+          doc(id) {
+            return {
+              ...refFor(name, id),
+              async get() { return docSnap(store, id); },
+              async set(data, options) {
+                store.set(id, options?.merge ? { ...(store.get(id) || {}), ...data } : data);
+              },
+            };
+          },
+        };
+      },
+      async runTransaction(fn) {
+        return fn({
+          async get(ref) {
+            const store = ref.collection === 'staff_pin_index' ? indexDocs : accounts;
+            return docSnap(store, ref.id);
+          },
+          set(ref, data) {
+            const store = ref.collection === 'staff_pin_index' ? indexDocs : accounts;
+            store.set(ref.id, { ...(store.get(ref.id) || {}), ...data });
+          },
+          delete(ref) {
+            const store = ref.collection === 'staff_pin_index' ? indexDocs : accounts;
+            store.delete(ref.id);
+          },
+        });
+      },
+    };
+    assert.equal(await findPinOwner(db, '777711', 'admin'), 'legacyb', 'the fingerprint-narrowed scan still finds a fingerprint-less owner');
+    await assert.rejects(
+      resetStaffCredentials(db, { username: 'admin', pin: '777711' }),
+      /already used by staff account "legacyb"/,
+    );
+  });
+
   test('allows the account to keep its own PIN while rotating the password', async () => {
     const db = fakeDb({ admin: { pinHash: await hashPasswordAsync('052400'), role: 'admin' } });
     const result = await resetStaffCredentials(db, { username: 'admin', password: 'aFreshPassword1', pin: '052400' });
@@ -121,6 +199,29 @@ describe('reset-staff-credentials script', () => {
     assert.equal(write.options.merge, true);
     assert.ok(String(write.update.passwordHash).startsWith('scrypt$'));
     assert.ok(String(write.update.pinHash).startsWith('scrypt$'));
+  });
+
+  test('a fingerprinted different-PIN account does not block a reset (D4 round 2)', async () => {
+    // A stored pinFingerprint is the fingerprint of that account's OWN
+    // PIN. Comparing it against the target PIN's fingerprints over-fires:
+    // with >=2 fingerprinted accounts holding different PINs every reset
+    // would refuse (the round-1 D4 guard bug). Correct behavior: the
+    // other account is narrowed OUT (different fingerprint) and the reset
+    // proceeds. Fixtures use the current env pepper, so the cross-env
+    // case (pepper unset here, peppered fingerprints in prod) is verified
+    // by inspection: unset + any fingerprinted account -> full pinHash
+    // scan, which cannot miss an owner (review N2).
+    const { pinIndexDocId } = require('../lib/auth/verify_staff');
+    const otherPin = '222222';
+    const otherFp = pinIndexDocId(otherPin, process.env.STAFF_PIN_PEPPER || undefined);
+    const db = fakeDb({
+      admin: { pinHash: await hashPasswordAsync('111111'), pinFingerprint: pinIndexDocId('111111', process.env.STAFF_PIN_PEPPER || undefined) },
+      other: { pinHash: await hashPasswordAsync(otherPin), pinFingerprint: otherFp },
+    });
+    assert.equal(await findPinOwner(db, '333333', 'admin'), null, 'a fingerprinted different-PIN account must not be reported as the owner');
+    assert.equal(await findPinOwner(db, otherPin, 'admin'), 'other', 'the actual owner is still found among fingerprinted accounts');
+    const result = await resetStaffCredentials(db, { username: 'admin', pin: '333333' });
+    assert.equal(result.pinUpdated, true, 'reset succeeds with another fingerprinted account present');
   });
 
   test('rejects malformed usernames, roles and PINs before any write', async () => {

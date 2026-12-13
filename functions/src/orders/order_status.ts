@@ -41,6 +41,40 @@ export function probeRateKeyFor(docId: string): string {
 export const STATUS_DOC_KEY_PREFIX = 'order_status:doc:';
 
 /**
+ * Per-instance pre-read probe gate (audit F2). Bounded by a 60s TTL and a
+ * hard key cap (CODING_STANDARDS cache rule): forged-token floods are shed
+ * after PROBE_MEM_MAX reads per key per instance instead of paying a
+ * Firestore read + write per probe. Module-level so the counts persist
+ * across warm invocations on the same instance.
+ */
+const PROBE_MEM_WINDOW_MS = 60 * 1000;
+const PROBE_MEM_MAX = 512;
+const PROBE_MEM_MAX_KEYS = 4096;
+const probeMemCounts = new Map<string, { count: number; resetAt: number }>();
+
+/** Charges one probe slot; returns true when the window is exhausted. Pure except for the module map. */
+export function probeMemCharge(key: string, nowMs = Date.now()): boolean {
+  if (probeMemCounts.size >= PROBE_MEM_MAX_KEYS) {
+    for (const [k, v] of probeMemCounts) {
+      if (v.resetAt <= nowMs) probeMemCounts.delete(k);
+    }
+    if (probeMemCounts.size >= PROBE_MEM_MAX_KEYS) return true;
+  }
+  const entry = probeMemCounts.get(key);
+  if (!entry || entry.resetAt <= nowMs) {
+    probeMemCounts.set(key, { count: 1, resetAt: nowMs + PROBE_MEM_WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > PROBE_MEM_MAX;
+}
+
+/** Test hook: clears the per-instance probe gate. */
+export function resetProbeMemCounts(): void {
+  probeMemCounts.clear();
+}
+
+/**
  * Rate-limit bucket key for one token-valid poll against `docId` (pure,
  * testable). Retained for the retired write-charged accounting (audit
  * M3): token-valid polls no longer charge OR read this bucket — the
@@ -155,6 +189,24 @@ export const getOrderStatus = onCall(
       const key = probeIp ? probeRateKey(probeIp) : probeRateKeyFor(docId);
       await enforceFixedWindowRateLimit(key, STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
     };
+
+    // Pre-read in-memory gate (audit F2): charge the module-level
+    // per-instance token bucket BEFORE the order read so a same-key
+    // forged-token flood is shed without paying a Firestore read per
+    // probe. Legitimate receipt polls (4/min/tab) pass through untouched
+    // until the window trips; past that point new probes fail fast here
+    // and token-invalid probes never reach the write-charged Firestore
+    // probe limiter. Token-valid polls still pay zero Firestore writes
+    // once they pass. Tradeoff (review D3): the gate also charges
+    // token-valid polls, so >512 polls/min behind one IP on one instance
+    // (~128+ concurrent receipt tabs) get resource-exhausted for up to
+    // 60s — the receipt client backs off and recovers next window, and
+    // rotating-IP/docId floods still pay their read (bounded by instance
+    // concurrency), so this sheds same-key floods, not all floods.
+    const memKey = probeIp ? probeRateKey(probeIp) : probeRateKeyFor(docId);
+    if (probeMemCharge(memKey)) {
+      throw new HttpsError('resource-exhausted', 'Too many status checks. Please try again shortly.');
+    }
 
     // Verify the 192-bit status token first: token-invalid probes charge
     // the probe limiter (below) and never touch the success path; an

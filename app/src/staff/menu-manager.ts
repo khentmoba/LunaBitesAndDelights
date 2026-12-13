@@ -663,13 +663,15 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
 
   function renderList() {
     bannerEl.innerHTML = error ? `<p class="smenu__banner" role="alert">${esc(error)}</p>` : '';
-    // Snapshot the focused price input (if any) so a card swap can restore
-    // focus/caret instead of dropping the typist out of the field.
+    // Snapshot focus so a card swap can restore it instead of dropping to
+    // <body>: the price input (with caret) and Save/Reset/stock-toggle
+    // buttons alike (audit F7 — buttons were lost on every keyboard save).
     const doc = listEl.ownerDocument;
     const active = doc.activeElement as HTMLElement | null;
     let focusItemId: string | null = null;
     let focusVariant = '';
     let focusSel: number | null = null;
+    let focusButton: 'save' | 'reset' | 'toggle' | null = null;
     if (active && listEl.contains(active) && active.matches?.('[data-price-input]')) {
       const row = active.closest<HTMLElement>('[data-price-row]');
       if (row) {
@@ -677,6 +679,13 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         focusVariant = row.dataset.variant ?? '';
         focusSel = active instanceof HTMLInputElement ? active.selectionStart : null;
       }
+    } else if (active && listEl.contains(active) && active.matches?.('[data-save-price],[data-reset-price],[data-toggle-stock]')) {
+      const row = active.closest<HTMLElement>('[data-price-row]');
+      if (active.matches('[data-save-price]')) focusButton = 'save';
+      else if (active.matches('[data-reset-price]')) focusButton = 'reset';
+      else focusButton = 'toggle';
+      focusItemId = (active as HTMLElement).dataset.toggleStock ?? row?.dataset.itemId ?? null;
+      focusVariant = row?.dataset.variant ?? '';
     }
     const filtered = filterMenuCatalog(entries, overrides, mode, sectionFilter, searchQuery, customItems);
     if (!filtered.length) {
@@ -738,8 +747,17 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       const row = [...listEl.querySelectorAll<HTMLElement>('[data-price-row]')].find(
         (r) => r.dataset.itemId === focusItemId && (r.dataset.variant ?? '') === focusVariant,
       );
+      if (focusButton) {
+        const sel = focusButton === 'save' ? '[data-save-price]' : focusButton === 'reset' ? '[data-reset-price]' : '[data-toggle-stock]';
+        // Dataset comparison, not selector interpolation: an item id with a
+        // quote or bracket would throw SyntaxError in querySelector (D5).
+        const btn = (focusButton === 'toggle'
+          ? [...listEl.querySelectorAll<HTMLButtonElement>('[data-toggle-stock]')].find((el) => el.dataset.toggleStock === focusItemId) ?? null
+          : row?.querySelector<HTMLButtonElement>(sel)) ?? null;
+        if (btn && !btn.disabled) btn.focus();
+      }
       const input = row?.querySelector<HTMLInputElement>('[data-price-input]');
-      if (input && !input.disabled) {
+      if (!focusButton && input && !input.disabled) {
         input.focus();
         if (focusSel !== null) {
           try { input.setSelectionRange(focusSel, focusSel); } catch { /* caret restore is best-effort */ }

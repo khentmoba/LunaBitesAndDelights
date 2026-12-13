@@ -1690,10 +1690,12 @@ test('report retries, photo idempotency, cache TTLs and reconciler headroom are 
   assert.match(reportSrc, /previousPhtDateLabel\(scheduledReportDate\(event\.scheduleTime\)\)/);
 
   const notifSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
-  const photoPersists = notifSrc.match(/onPhotoSent\(\)\.catch/g) || [];
+  const photoPersists = notifSrc.match(/persistPhotoSent\(onPhotoSent/g) || [];
   // Exactly three persist sites: non-split photo, split photo, and the
   // partial-photo-error path (split mode) that persists photoSent so a
   // retry can send text only to chats already holding the summary photo.
+  // Review D1: each goes through the backoff-retrying persistPhotoSent
+  // helper (never a single-shot .catch), so the count is on helper calls.
   assert.strictEqual(photoPersists.length, 3, 'all three photo paths must persist photoSent');
   assert.match(notifSrc, /terminal && !hasOrderNotificationState\(notifData\)/);
 

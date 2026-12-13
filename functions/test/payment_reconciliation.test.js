@@ -2011,6 +2011,61 @@ test('isOrderAlreadyPaid detects a paid GCash order outside the session-reuse wi
   );
 });
 
+test('paymongoWebhook logs at error (not warn) for a verified-but-unparseable payload (audit F5)', async () => {
+  // F5: after HMAC verification, an unparseable envelope used to log warn
+  // and ack 200 — invisible to alerting. If PayMongo changes its envelope,
+  // verified paid events would drop silently. The handler must log at
+  // error (alertable) naming the top-level shape, while still acking 200
+  // (a retry cannot fix a shape mismatch).
+  const crypto = require('node:crypto');
+  const { paymongoWebhook } = require('../lib/payments/webhook');
+  const { paymongoWebhookSecret } = require('../lib/secrets');
+  const { logger } = require('firebase-functions');
+  const securityMod = require('../lib/util/security');
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  // A valid verdict consumes the fixed-window limiter before parsing; stub
+  // it so the unit test never touches real Firestore.
+  securityMod.enforceFixedWindowRateLimit = async () => {};
+  const origSecret = paymongoWebhookSecret.value;
+  const origError = logger.error;
+  const origWarn = logger.warn;
+  const errorLines = [];
+  const warnLines = [];
+  logger.error = (...args) => { errorLines.push(args.map(String).join(' ')); };
+  logger.warn = (...args) => { warnLines.push(args.map(String).join(' ')); };
+  const secret = 'whsec_test_secret';
+  const rawBody = JSON.stringify({ data: { attributes: { note: 'envelope without type/id' } } });
+  const t = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+  let statusCode = null;
+  const req = {
+    method: 'POST',
+    headers: { 'paymongo-signature': `t=${t},te=${sig}` },
+    rawBody: Buffer.from(rawBody),
+    body: JSON.parse(rawBody),
+    ip: '203.0.113.20',
+  };
+  const res = {
+    status(code) { statusCode = code; return this; },
+    send() { return this; },
+  };
+  try {
+    paymongoWebhookSecret.value = () => secret;
+    await paymongoWebhook(req, res);
+    assert.strictEqual(statusCode, 200, 'a shape mismatch still acks 200 (retry cannot fix it)');
+    assert.ok(
+      errorLines.some((l) => /unparseable envelope/.test(l)),
+      `expected an error-level unparseable-envelope log, got errors=${JSON.stringify(errorLines)} warns=${JSON.stringify(warnLines)}`,
+    );
+    assert.ok(!warnLines.some((l) => /Invalid webhook payload/.test(l)), 'must not fall back to the old warn-only line');
+  } finally {
+    paymongoWebhookSecret.value = origSecret;
+    logger.error = origError;
+    logger.warn = origWarn;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+  }
+});
+
 test('paymongoWebhook rejects invalid signatures before touching Firestore rate limits', async () => {
   const { paymongoWebhook } = require('../lib/payments/webhook');
   const { paymongoWebhookSecret } = require('../lib/secrets');

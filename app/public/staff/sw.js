@@ -127,6 +127,12 @@ self.addEventListener('fetch', (event) => {
       .catch(() =>
         matchCache(req)
           .then((hit) => hit ?? (req.mode === 'navigate' ? matchCache(req, { ignoreSearch: true }) : undefined))
+          // Offline deep-link (e.g. /staff/kds/) whose page was evicted from
+          // the nav cache: fall back to the cached /staff/ shell, which
+          // boots the same gate+router, instead of a browser error page
+          // (audit F11, mirrors kiosk-sw.js OFFLINE_FALLBACKS).
+          .then((hit) => hit ?? matchCache('/staff/'))
+          .then((hit) => hit ?? matchCache('/staff/index.html'))
           .then((hit) => hit ?? Response.error()),
       ),
   );

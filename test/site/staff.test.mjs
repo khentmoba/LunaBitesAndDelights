@@ -2654,6 +2654,112 @@ export const staffErrorMessage = (_e, _p, offline) => offline;`,
   }
 });
 
+test('dashboard paints RETRYING…/disabled on the exceptions RETRY button while a load is in flight (F8/D2)', async () => {
+  // F8 claimed a busy state; review D2 found loadExceptions set the flag
+  // but never rendered before the await, so the paint never showed. This
+  // test holds getPaymentExceptions pending and asserts the button is
+  // disabled with RETRYING… mid-flight — it fails without the render().
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/dashboard',
+  });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevAdd = globalThis.addEventListener;
+  const prevRemove = globalThis.removeEventListener;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+
+  let resolveExceptions;
+  let excCalls = 0;
+  globalThis.__dashRetryStubs = {
+    callFn: async (name) => {
+      if (name === 'getSalesAnalytics') return { success: true, totalRevenue: 100, orderCount: 1, averageOrderValue: 100, totalItemsSold: 1 };
+      if (name === 'getActiveOrders') return { success: true, orders: [] };
+      if (name === 'getPaymentExceptions') {
+        excCalls++;
+        if (excCalls === 1) throw new Error('transient exceptions failure');
+        return new Promise((r) => { resolveExceptions = r; });
+      }
+      return { success: true };
+    },
+  };
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../kiosk/firebase.ts') return { url: 'stub://dash-retry-firebase', shortCircuit: true };
+      if (specifier === './session.ts') return { url: 'stub://dash-retry-session', shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://dash-retry-firebase') {
+        return { format: 'module', source: 'export const callFn = (...args) => globalThis.__dashRetryStubs.callFn(...args);', shortCircuit: true };
+      }
+      if (url === 'stub://dash-retry-session') {
+        return {
+          format: 'module',
+          source: `export const fnError = () => null;
+export const isAuthCode = () => false;
+export const isAuthErrorText = () => false;
+export const logout = async () => {};
+export const staffErrorMessage = (_e, _p, offline) => offline;`,
+          shortCircuit: true,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { mountDashboard } = await import(`../../app/src/staff/dashboard.ts?retry=${Date.now()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountDashboard(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    try {
+      // First exceptions load fails -> the error banner with RETRY appears.
+      await new Promise((r) => setTimeout(r, 30));
+      const retryBtn = root.querySelector('button[data-act="retry-exceptions"]');
+      assert.ok(retryBtn, 'RETRY button appears after the failed exceptions load');
+      assert.equal(retryBtn.disabled, false, 'RETRY starts enabled');
+
+      // Tap RETRY: the second load hangs pending. Mid-flight the button
+      // must already paint disabled + RETRYING… (the D2 regression).
+      retryBtn.click();
+      await new Promise((r) => setTimeout(r, 10));
+      const busyBtn = root.querySelector('button[data-act="retry-exceptions"]');
+      assert.ok(busyBtn, 'RETRY button still mounted mid-flight');
+      assert.equal(busyBtn.disabled, true, 'RETRY is disabled while the load is in flight');
+      assert.match(busyBtn.textContent, /RETRYING/, 'RETRY paints its busy label mid-flight');
+
+      // Settle: the button re-enables (or disappears with the banner).
+      resolveExceptions({ success: true, exceptions: [] });
+      await new Promise((r) => setTimeout(r, 20));
+      const settledBtn = root.querySelector('button[data-act="retry-exceptions"]');
+      if (settledBtn) assert.equal(settledBtn.disabled, false, 'RETRY re-enables after the load settles');
+    } finally {
+      dispose();
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__dashRetryStubs;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRemove;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    dom.window.close();
+  }
+});
+
 test('watchStaff recovers a deferred offline session automatically when online fires', async () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     url: 'https://lunabitesanddelights.web.app/staff/kds',

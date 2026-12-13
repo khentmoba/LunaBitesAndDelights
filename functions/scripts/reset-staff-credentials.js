@@ -11,8 +11,8 @@
 // Auth: GOOGLE_APPLICATION_CREDENTIALS (service account) or gcloud ADC.
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
-const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { pinIndexDocId, staffPinPepperFromEnv, fetchAllStaffAccountDocs, NEW_PIN_RE, isValidStaffUsername } = require('../lib/auth/verify_staff');
+const { hashPasswordAsync } = require('../lib/util/security');
+const { pinIndexDocId, pinIndexScanCandidates, findMatchingPinAccount, staffPinPepperFromEnv, fetchAllStaffAccountDocs, NEW_PIN_RE, isValidStaffUsername } = require('../lib/auth/verify_staff');
 
 const PIN_INDEX_COLLECTION = 'staff_pin_index';
 
@@ -29,15 +29,38 @@ const PIN_RE = NEW_PIN_RE;
 async function findPinOwner(db, pin, exceptUsername) {
   // Page through every staff account (bounded at 500, mirroring PIN login):
   // a single `.limit(50)` page could miss the account past the first 50
-  // already using this PIN and set a duplicate.
-  const docs = await fetchAllStaffAccountDocs(db, ['pinHash']);
-  for (const doc of docs) {
-    if (doc.id === exceptUsername) continue;
-    const hash = doc.get('pinHash');
-    if (typeof hash !== 'string' || hash.length === 0) continue;
-    if ((await verifyPasswordAsync(pin, hash)) !== 'bad') return doc.id;
-  }
-  return null;
+  // already using this PIN and set a duplicate. Narrow by fingerprint like
+  // updateStaffPin (audit F4): fingerprinted docs with a different stored
+  // fingerprint provably cannot hold this PIN, so only fingerprint-matching
+  // (peppered or legacy) or never-fingerprinted accounts pay a scrypt
+  // verify — and those run at bounded concurrency instead of serially.
+  const pepper = staffPinPepperFromEnv();
+  const pinFp = pinIndexDocId(pin, pepper);
+  const legacyPinFp = pepper ? pinIndexDocId(pin) : pinFp;
+  const docs = await fetchAllStaffAccountDocs(db, ['pinHash', 'pinFingerprint']);
+  // Env-coupling rule (review D4 round 2): a stored pinFingerprint is the
+  // fingerprint of that account's OWN PIN, so comparing it against the
+  // target PIN's fingerprints cannot detect a pepper mismatch — different
+  // PINs legitimately differ. Narrowing is sound only when this process
+  // computes the same family production does: with the pepper set we
+  // compute peppered + legacy fingerprints. Without it, a peppered
+  // deployment's owners would fall outside the candidate set, so fall
+  // back to verifying every pinHash (the pre-F4 sound scan; an ops
+  // script can afford the serial-equivalent cost at bounded concurrency).
+  const anyFingerprinted = docs.some((doc) => {
+    const fp = doc.data().pinFingerprint;
+    return typeof fp === 'string' && fp.length > 0;
+  });
+  const useNarrowing = Boolean(pepper) || !anyFingerprinted;
+  const candidates = useNarrowing
+    ? pinIndexScanCandidates(docs, pinFp, legacyPinFp)
+      .filter((entry) => entry.id !== exceptUsername)
+      .map((entry) => ({ id: entry.id, pinHash: entry.payload.data.pinHash, payload: entry.id }))
+    : docs
+      .filter((doc) => doc.id !== exceptUsername)
+      .map((doc) => ({ id: doc.id, pinHash: doc.data().pinHash, payload: doc.id }));
+  const hit = await findMatchingPinAccount(pin, candidates);
+  return hit ? hit.entry.id : null;
 }
 
 const KNOWN_FLAGS = new Set(['--username', '--role']);
@@ -123,6 +146,14 @@ async function resetStaffCredentials(db, { username: rawUsername, role, password
             const ownerData = ownerSnap.data() || {};
             const ownerFp = typeof ownerData.pinFingerprint === 'string' ? ownerData.pinFingerprint : '';
             if (ownerFp === newPinFp) {
+              throw new Error(`PIN is already used by staff account "${ownerId}"; choose a different PIN`);
+            }
+            // Mirror updateStaffPin's guard (audit F4): a fingerprint-less
+            // owner with a pinHash cannot be proven stale, so refuse rather
+            // than steal the index and silently let two accounts share a
+            // PIN. The owner clears it by logging in with PIN once (which
+            // backfills the fingerprint) or by changing PIN.
+            if (!ownerFp && ownerData.pinHash) {
               throw new Error(`PIN is already used by staff account "${ownerId}"; choose a different PIN`);
             }
           }
