@@ -9,7 +9,7 @@
 // without a bump serves the old bytes on returning devices until background
 // revalidation lands. Reviewers: flag a fonts/images/img change with no
 // CACHE bump.
-const CACHE = 'luna-staff-v6';
+const CACHE = 'luna-staff-v7';
 const MAX_ASTRO_ENTRIES = 40;
 const MAX_NAVIGATION_ENTRIES = 8;
 const MAX_ASSET_ENTRIES = 40;

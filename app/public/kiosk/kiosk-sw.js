@@ -6,13 +6,13 @@
 // activate (they can never be reached by sw.js again once this registration
 // replaces it).
 //
-// CACHE DISCIPLINE (A9): bump CACHE (v4 -> v5 -> ...) in the same PR that
+// CACHE DISCIPLINE (A9): bump CACHE (v5 -> v6 -> ...) in the same PR that
 // changes anything under /kiosk/fonts/, /kiosk/images/, or /img/. Those paths
 // are unhashed and served stale-while-revalidate, so a deploy that changes a
 // font or menu image without a bump serves the old bytes on returning devices
 // until background revalidation lands. Reviewers: flag a fonts/images/img
 // change with no CACHE bump.
-const CACHE = 'luna-kiosk-v4';
+const CACHE = 'luna-kiosk-v5';
 const MAX_ASSET_ENTRIES = 260;
 const MAX_NAV_ENTRIES = 12;
 /** Offline fallback shells: an evicted page recovers to the splash instead of Response.error(). */
