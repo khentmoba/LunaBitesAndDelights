@@ -18,6 +18,14 @@ export function probeRateKey(ip: string): string {
   return `${STATUS_PROBE_KEY_PREFIX}${ip || 'unknown'}`;
 }
 
+/** Narrow probe bucket keyed by IP+docId: one NAT address AND one order, so
+ * its only legitimate traffic is receipt polls for a single order. Used only
+ * as the in-memory gate key (see PROBE_MEM_SCOPED_MAX) when an IP is
+ * derivable — the Firestore probe limiter stays keyed per IP. (pure, testable) */
+export function probeMemScopedKey(ip: string, docId: string): string {
+  return `${STATUS_PROBE_KEY_PREFIX}${ip || 'unknown'}:doc:${docId || 'unknown'}`;
+}
+
 /**
  * Probe bucket for a request whose client IP could not be derived. Keyed by
  * the (shape-valid) docId instead of the shared 'unknown' fallback so one
@@ -43,10 +51,19 @@ export function probeRateKeyFor(docId: string): string {
 const PROBE_MEM_WINDOW_MS = 60 * 1000;
 const PROBE_MEM_MAX = 512;
 const PROBE_MEM_MAX_KEYS = 4096;
+/** Ceiling for the narrow IP+docId bucket: its key spans only one carrier
+ * NAT (one IP) AND one order, so its only legitimate traffic is the handful
+ * of tabs polling one receipt (~4/min each). Sized to mirror the Firestore
+ * probe limiter's 2400/min ceiling, where forged single-doc probes are
+ * already capped, so the in-memory gate can never 429 legitimate receipt
+ * polls behind one NAT (audit B-2). */
+export const PROBE_MEM_SCOPED_MAX = STATUS_PROBE_RATE_MAX;
 const probeMemCounts = new Map<string, { count: number; resetAt: number }>();
 
-/** Charges one probe slot; returns true when the window is exhausted. Pure except for the module map. */
-export function probeMemCharge(key: string, nowMs = Date.now()): boolean {
+/** Charges one probe slot; returns true when the window is exhausted. Pure except for the module map.
+ * `limit` defaults to PROBE_MEM_MAX; callers pass a higher scoped ceiling
+ * for narrowly-keyed buckets (see PROBE_MEM_SCOPED_MAX). */
+export function probeMemCharge(key: string, nowMs = Date.now(), limit: number = PROBE_MEM_MAX): boolean {
   if (probeMemCounts.size >= PROBE_MEM_MAX_KEYS) {
     for (const [k, v] of probeMemCounts) {
       if (v.resetAt <= nowMs) probeMemCounts.delete(k);
@@ -59,7 +76,7 @@ export function probeMemCharge(key: string, nowMs = Date.now()): boolean {
     return false;
   }
   entry.count += 1;
-  return entry.count > PROBE_MEM_MAX;
+  return entry.count > limit;
 }
 
 /** Test hook: clears the per-instance probe gate. */
@@ -190,14 +207,18 @@ export const getOrderStatus = onCall(
     // until the window trips; past that point new probes fail fast here
     // and token-invalid probes never reach the write-charged Firestore
     // probe limiter. Token-valid polls still pay zero Firestore writes
-    // once they pass. Tradeoff (review D3): the gate also charges
-    // token-valid polls, so >512 polls/min behind one IP on one instance
-    // (~128+ concurrent receipt tabs) get resource-exhausted for up to
-    // 60s — the receipt client backs off and recovers next window, and
-    // rotating-IP/docId floods still pay their read (bounded by instance
+    // once they pass. Keying (audit B-2): a receipt page always knows its
+    // docId (validated above), so with a derivable IP the gate key narrows
+    // to IP+docId (one NAT, one order) with the 2400 ceiling the Firestore
+    // per-IP limiter already enforces post-read, so >512 polls/min behind
+    // one carrier NAT can no longer 429 legitimate receipt tabs. The old
+    // broad per-IP 512 path is retired for every IP-present probe. A forged
+    // single-doc flood is still shed pre-read at that same 2400 bound, and
+    // cross-doc floods still pay their read (bounded by instance
     // concurrency), so this sheds same-key floods, not all floods.
-    const memKey = probeIp ? probeRateKey(probeIp) : probeRateKeyFor(docId);
-    if (probeMemCharge(memKey)) {
+    const memKey = probeIp ? probeMemScopedKey(probeIp, docId) : probeRateKeyFor(docId);
+    const memLimit = probeIp ? PROBE_MEM_SCOPED_MAX : PROBE_MEM_MAX;
+    if (probeMemCharge(memKey, Date.now(), memLimit)) {
       throw new HttpsError('resource-exhausted', 'Too many status checks. Please try again shortly.');
     }
 

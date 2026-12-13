@@ -440,16 +440,18 @@ test('D2: a different paid payment on an already-paid order is refused, not repo
   }
 });
 
-test('D6: a resolved exception keeps its status, and a failed read writes no status', async () => {
-  // Review rounds 1-2 (D4/D6/D7): the read-failure path writes NO status.
-  // Stamping `status: 'OPEN'` without knowing the stored value would
-  // resurrect a RESOLVED exception that landed after the failed read;
-  // readers normalize a missing status to OPEN and the one-time backfill
-  // stamps it later, so leaving it absent is safe. The production
-  // transaction path throws instead of writing at all (webhook 500 ->
-  // PayMongo redelivery re-reads cleanly); this minimal fake has no
-  // transaction, so it exercises the no-stamp direct-write branch.
+test('D6: a resolved exception keeps its status, and a failed read retries then always stamps (audit P-2)', async () => {
+  // Review rounds 1-2 (D4/D6/D7) + audit P-2: stamping `status: 'OPEN'`
+  // WITHOUT knowing the stored value would resurrect a RESOLVED exception,
+  // but writing NO status keeps the OPEN count's bounded missing-status
+  // scan alive forever. The fake path now retries the read once: a
+  // RESOLVED seen on either read keeps its (absent) status key; only a
+  // doubly-unreadable row is stamped OPEN. The production transaction path
+  // still throws instead of writing at all (webhook 500 -> PayMongo
+  // redelivery re-reads cleanly); this minimal fake has no transaction, so
+  // it exercises the retry-then-stamp direct-write branch.
   const writes = [];
+  let getImpl = async () => ({ exists: true, data: () => ({ status: 'RESOLVED' }) });
   const dbFor = (get) => ({
     collection() {
       return {
@@ -469,13 +471,29 @@ test('D6: a resolved exception keeps its status, and a failed read writes no sta
   );
   assert.equal('status' in writes[0], false, 'a resolved exception must not reopen');
 
+  // Transient failure, retry succeeds and sees RESOLVED: still no reopen.
+  writes.length = 0;
+  let transientCalls = 0;
+  await recordPaymentException(
+    dbFor(async () => {
+      transientCalls += 1;
+      if (transientCalls === 1) throw new Error('transient read failure');
+      return { exists: true, data: () => ({ status: 'RESOLVED' }) };
+    }),
+    { sessionId: 'cs_read_retry_resolved', reason: 'amount_mismatch', source: 'webhook' },
+  );
+  assert.equal(writes.length, 1);
+  assert.equal('status' in writes[0], false, 'a RESOLVED seen on retry is never resurrected');
+
+  // Permanently unreadable: the row is stamped OPEN rather than left
+  // status-less (which would keep the count scan alive — audit P-2).
   writes.length = 0;
   await recordPaymentException(
     dbFor(async () => { throw new Error('transient read failure'); }),
     { sessionId: 'cs_read_fail', reason: 'amount_mismatch', source: 'webhook' },
   );
   assert.equal(writes.length, 1);
-  assert.equal('status' in writes[0], false, 'a failed read must not write any status (never resurrect RESOLVED)');
+  assert.equal(writes[0].status, 'OPEN', 'a doubly-unreadable row is stamped OPEN, never left status-less');
 });
 
 test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsMirrorDoc refreshes ts on late paidAt', async () => {
@@ -1324,6 +1342,54 @@ test('recordPaymentException runs read-modify-write in a transaction when availa
   assert.equal(writes.length, 1);
   assert.equal('status' in writes[0].payload, false, 'transactional read sees RESOLVED and must not reopen it');
   assert.deepEqual(writes[0].opts, { merge: true });
+});
+
+test('recordPaymentException always stamps a status on the non-transactional path (audit P-2)', async () => {
+  // The fake path previously wrote NO status when the prior read failed, so
+  // every such row kept the OPEN count's bounded missing-status scan alive.
+  // The writer must now retry the read once and always commit a row carrying
+  // a status: RESOLVED preserved when the retry sees it, OPEN otherwise.
+  const makeFakeDb = (readImpl, writes) => ({
+    collection(col) {
+      return {
+        doc: (id) => ({
+          id: `${col}/${id}`,
+          get: readImpl,
+          set: async (payload, opts) => { writes.push({ payload, opts }); },
+        }),
+      };
+    },
+  });
+  // (a) Read fails once, retry sees RESOLVED → status stays absent (terminal,
+  // never resurrected) and the write still happens exactly once.
+  {
+    const writes = [];
+    let calls = 0;
+    const fakeDb = makeFakeDb(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('transient read failure');
+      return { exists: true, data: () => ({ status: 'RESOLVED' }) };
+    }, writes);
+    await recordPaymentException(fakeDb, { sessionId: 'cs_retry_resolved', reason: 'amount_mismatch', source: 'webhook' });
+    assert.equal(calls, 2, 'a failed read retries once');
+    assert.equal(writes.length, 1);
+    assert.equal('status' in writes[0].payload, false, 'a RESOLVED seen on retry is never reopened');
+  }
+  // (b) Read fails twice (unreadable fake) → the row is still stamped OPEN.
+  {
+    const writes = [];
+    const fakeDb = makeFakeDb(async () => { throw new Error('read unavailable'); }, writes);
+    await recordPaymentException(fakeDb, { sessionId: 'cs_retry_unreadable', reason: 'amount_mismatch', source: 'webhook' });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].payload.status, 'OPEN', 'an unreadable row is stamped OPEN, never left status-less');
+  }
+  // (c) Read succeeds with OPEN → stamped OPEN (unchanged behavior).
+  {
+    const writes = [];
+    const fakeDb = makeFakeDb(async () => ({ exists: true, data: () => ({ status: 'OPEN' }) }), writes);
+    await recordPaymentException(fakeDb, { sessionId: 'cs_retry_open', reason: 'amount_mismatch', source: 'webhook' });
+    assert.equal(writes[0].payload.status, 'OPEN');
+  }
 });
 
 test('lifetime report fails loud past the bounded daily-stats scan instead of truncating silently', () => {

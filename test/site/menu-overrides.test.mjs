@@ -366,6 +366,20 @@ test('built storefront and full menu pages hide out-of-stock rows and update pri
       '₱198',
       `${rel}: c3 price must update to ₱198`,
     );
+    // B-1 (2026-12-14 audit): out-of-stock items must also leave the Menu
+    // JSON-LD, not just the visible rows — otherwise rich results keep
+    // advertising unavailable items.
+    if (rel === 'build/app/menu/index.html') {
+      const ld = [...document.querySelectorAll('script[type="application/ld+json"]')]
+        .map((n) => n.textContent)
+        .find((t) => t.includes('"@type":"Menu"'));
+      assert.ok(ld, 'menu page must carry Menu JSON-LD');
+      const data = JSON.parse(ld);
+      const names = (data.hasMenuSection || []).flatMap((s) => (s.hasMenuItem || []).map((i) => i.name));
+      assert.ok(!names.includes('Choco Oreo Ice Cream'), 'out-of-stock e6 must be dropped from Menu JSON-LD');
+      assert.ok(!names.includes('Vanilla Cheese Ice Cream'), 'out-of-stock e7 must be dropped from Menu JSON-LD');
+      assert.ok(names.includes('Shawarma Wrap'), 'in-stock items stay in Menu JSON-LD');
+    }
   }
 });
 
