@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const {
   contributionOf, dayDeltas, daysFromOrders, emptyDay, applyToDay,
   dayFromDoc, lifetimeReportFromDays, salesAnalyticsFromDay, incrementPayload, statsItemKey,
+  fallbackScanCircuitOpen, tripFallbackScanCircuit, scanOrdersForDate,
 } = require('../lib/reporting/daily_stats');
 const { itemKey, emptyChannel, addToChannel, isCountableOrder } = require('../lib/util');
 
@@ -487,4 +488,42 @@ test('Others order type aggregates into the others channel bucket', () => {
   assert.deepStrictEqual(day.channel.pickup, { revenue: 0, count: 0 });
   const analytics = salesAnalyticsFromDay(dateLabel, day);
   assert.deepStrictEqual(analytics.breakdown.others, { revenue: 149, count: 1 });
+});
+
+test('M6: fallback-scan circuit breaker trips and short-circuits the next scan', async () => {
+  // A fresh db handle: the breaker is keyed per-db (WeakMap).
+  const db = {
+    collection() {
+      let sawSelect = false;
+      const q = {
+        orderBy() { return q; },
+        select() { sawSelect = true; return q; },
+        limit() { return q; },
+        startAfter() { return q; },
+        async get() {
+          // Full 1000-doc page every time: the scan would page to the
+          // 20-page ceiling before throwing failed-precondition.
+          return { size: 1000, docs: Array.from({ length: 1000 }, (_, i) => ({ data: () => ({ dateLabel: '2026-11-24' }) })) };
+        },
+      };
+      return q;
+    },
+  };
+  assert.equal(fallbackScanCircuitOpen(db), false, 'breaker starts closed');
+  await assert.rejects(
+    scanOrdersForDate(db, '2026-11-24'),
+    (err) => err.code === 'failed-precondition',
+    'the oversized fallback scan fails loud at the page ceiling',
+  );
+  assert.equal(fallbackScanCircuitOpen(db), true, 'the ceiling throw trips the breaker');
+  await assert.rejects(
+    scanOrdersForDate(db, '2026-11-24'),
+    (err) => err.code === 'failed-precondition',
+    'the next call short-circuits on the breaker instead of re-scanning',
+  );
+  // A different db handle is unaffected (per-db keying).
+  assert.equal(fallbackScanCircuitOpen({}), false);
+  // Tripping is idempotent and the window is bounded.
+  tripFallbackScanCircuit(db, Date.now());
+  assert.equal(fallbackScanCircuitOpen(db, Date.now() + 11 * 60 * 1000), false, 'breaker expires after its window');
 });

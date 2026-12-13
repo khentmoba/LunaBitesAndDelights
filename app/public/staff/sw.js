@@ -9,7 +9,7 @@
 // without a bump serves the old bytes on returning devices until background
 // revalidation lands. Reviewers: flag a fonts/images/img change with no
 // CACHE bump.
-const CACHE = 'luna-staff-v7';
+const CACHE = 'luna-staff-v8';
 const MAX_ASTRO_ENTRIES = 40;
 const MAX_NAVIGATION_ENTRIES = 8;
 const MAX_ASSET_ENTRIES = 40;
@@ -29,31 +29,71 @@ function isNavigationCacheUrl(url) {
   return pathname === '/staff' || pathname.startsWith('/staff/');
 }
 
+// M5: approximate per-class entry counts in worker memory so the common path
+// (put well under the cap) skips the O(n) cache.keys() enumeration per write.
+// Counts seed lazily from one enumeration on first use; hard caps backstop.
+let astroCount = null;
+let navCount = null;
+let assetCount = null;
+
+async function seedCounts(cache) {
+  if (astroCount !== null && navCount !== null && assetCount !== null) return;
+  const keys = await cache.keys();
+  let astro = 0;
+  let nav = 0;
+  let assets = 0;
+  for (const k of keys) {
+    const pathname = new URL(k.url).pathname;
+    if (pathname.startsWith('/_astro/')) astro++;
+    else if (isNavigationCacheUrl(k.url)) nav++;
+    else if (isFontAssetPath(pathname)) assets++;
+  }
+  if (astroCount === null) astroCount = astro;
+  if (navCount === null) navCount = nav;
+  if (assetCount === null) assetCount = assets;
+}
+
 async function cacheAndPrune(req, res) {
   const cache = await caches.open(CACHE);
+  const existed = await cache.match(req, { ignoreSearch: true });
   await cache.put(req, res);
   const pathname = new URL(req.url).pathname;
+  if (!existed) {
+    if (astroCount !== null) astroCount++;
+    if (navCount !== null) navCount++;
+    if (assetCount !== null) assetCount++;
+  }
+  await seedCounts(cache);
   if (pathname.startsWith('/_astro/')) {
+    if (astroCount !== null && astroCount <= MAX_ASTRO_ENTRIES) return;
     const keys = await cache.keys();
     const astroKeys = keys.filter((k) => new URL(k.url).pathname.startsWith('/_astro/'));
+    astroCount = astroKeys.length;
     if (astroKeys.length > MAX_ASTRO_ENTRIES) {
       await Promise.all(astroKeys.slice(0, astroKeys.length - MAX_ASTRO_ENTRIES).map((k) => cache.delete(k)));
+      astroCount = MAX_ASTRO_ENTRIES;
     }
   } else if (req.mode === 'navigate') {
+    if (navCount !== null && navCount <= MAX_NAVIGATION_ENTRIES) return;
     const keys = await cache.keys();
     // Cache.keys() returns cloned Requests whose mode is never 'navigate'.
     const navigationKeys = keys.filter((key) => isNavigationCacheUrl(key.url));
+    navCount = navigationKeys.length;
     if (navigationKeys.length > MAX_NAVIGATION_ENTRIES) {
       await Promise.all(navigationKeys.slice(0, navigationKeys.length - MAX_NAVIGATION_ENTRIES).map((key) => cache.delete(key)));
+      navCount = MAX_NAVIGATION_ENTRIES;
     }
   } else if (isFontAssetPath(pathname)) {
     // Unhashed fonts/logos are written through this same helper; without a
     // prune they accumulate to the browser quota and can evict the whole
     // offline shell on a long-lived kitchen tablet (mirrors kiosk-sw.js).
+    if (assetCount !== null && assetCount <= MAX_ASSET_ENTRIES) return;
     const keys = await cache.keys();
     const assetKeys = keys.filter((k) => isFontAssetPath(new URL(k.url).pathname));
+    assetCount = assetKeys.length;
     if (assetKeys.length > MAX_ASSET_ENTRIES) {
       await Promise.all(assetKeys.slice(0, assetKeys.length - MAX_ASSET_ENTRIES).map((k) => cache.delete(k)));
+      assetCount = MAX_ASSET_ENTRIES;
     }
   }
 }

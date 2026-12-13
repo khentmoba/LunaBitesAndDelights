@@ -29,13 +29,13 @@ test('P1-1: payment success/cancel pages offer a guarded receipt return path', (
 
 test('P3-3: splash blanks an abandoned checkout draft alongside the receipt', () => {
   const splash = read('../../app/src/pages/kiosk/index.astro');
-  assert.match(splash, /import \{ DRAFT, RECEIPT, blankDraftForNextShopper, load, save \}/, 'splash imports the blanking helper');
+  assert.match(splash, /import \{ DRAFT, PENDING, RECEIPT, blankDraftForNextShopper, load, save \}/, 'splash imports the blanking helper and PENDING');
   assert.match(
     splash,
-    /if \(!\(document as Document & \{ prerendering\?: boolean \}\)\.prerendering\) \{\s*\n\s*save\(RECEIPT, null\);\s*\n\s*const blanked = blankDraftForNextShopper\(load\(DRAFT\)\);\s*\n\s*if \(blanked\) save\(DRAFT, blanked\);\s*\n\}/,
-    'a fresh splash session clears RECEIPT and blanks DRAFT under the same prerender guard',
+    /if \(!\(document as Document & \{ prerendering\?: boolean \}\)\.prerendering\) \{\s*\n\s*save\(RECEIPT, null\);\s*\n\s*save\(PENDING, null\);\s*\n\s*const blanked = blankDraftForNextShopper\(load\(DRAFT\)\);\s*\n\s*if \(blanked\) save\(DRAFT, blanked\);\s*\n\}/,
+    'a fresh splash session clears RECEIPT and PENDING, and blanks DRAFT, under the same prerender guard',
   );
-  assert.match(splash, /PENDING stays durable/, 'the GCash handoff intentionally survives the splash clear');
+  assert.match(splash, /PENDING is cleared at this same\s*\/\/ boundary \(M3\)/, 'the GCash handoff is cleared at the new-customer boundary instead of surviving to the next shopper (M3)');
   assert.doesNotMatch(splash, /save\(DRAFT, null\)/, 'the splash must not wipe the draft: submitted-state anchors would be lost (review D1)');
 });
 
@@ -67,7 +67,7 @@ test('P3-3/D1: blankDraftForNextShopper blanks PII but keeps dedupe anchors', as
 
 test('P3-1: staff service worker prunes cached fonts/logos and bumps its cache', () => {
   const sw = read('../../app/public/staff/sw.js');
-  assert.match(sw, /const CACHE = 'luna-staff-v7';/, 'staff cache bumped so returning tablets pick up the prune');
+  assert.match(sw, /const CACHE = 'luna-staff-v8';/, 'staff cache bumped so returning tablets pick up the prune');
   assert.match(sw, /const MAX_ASSET_ENTRIES = 40;/, 'font/logo cache is age-bounded');
   assert.match(sw, /function isFontAssetPath\(pathname\)/, 'font/logo path predicate is shared');
   assert.match(sw, /\} else if \(isFontAssetPath\(pathname\)\) \{/, 'cacheAndPrune prunes the font/logo branch, not only _astro/navigations');

@@ -311,6 +311,7 @@ import { applyRadioTabindex, wireRadioGroup } from '../../kiosk/radio-group';
 import {
   customItemToMenuItem,
   effectiveMenuItem,
+  fetchCustomItemPhotos,
   fetchMenuConfig,
   fetchPublicMenuConfig,
   type MenuConfigData,
@@ -480,6 +481,11 @@ function fetchLiveConfig(opts: { bypassCache?: boolean } = {}): Promise<MenuConf
       .catch((error: unknown): FullFetchResult => ({ full: null, error }));
     return fullFetch;
   };
+  // M4: masked photo fetch — only the thumbnails this paint lacks, never the
+  // whole ~900 KB doc. Falls back to the full doc only if the masked read
+  // returns nothing for ids the slim doc says have photos.
+  const startMaskedPhotos = (ids: readonly string[]): Promise<Record<string, string>> =>
+    fetchCustomItemPhotos(fetch, ids);
   return fetchPublicMenuConfig(fetch, { throwOnError: true, ...(opts.bypassCache ? { bypassCache: true } : {}) }).then(async (config) => {
     $<HTMLElement>('[data-config-warn]').hidden = true;
     if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
@@ -502,9 +508,24 @@ function fetchLiveConfig(opts: { bypassCache?: boolean } = {}): Promise<MenuConf
           // mirrored bytes are the only photo source needed.
           full = { items: {}, customItems: mirrored.customItems };
         } else {
-          const settled = await startFullFetch();
-          if (settled.error) throw settled.error;
-          full = settled.full ?? { items: {}, customItems: {} };
+          // M4: try the field-masked read first (only the photos this paint
+          // lacks); the full ~900 KB doc is the fallback only when the mask
+          // yields nothing for ids the slim doc says have photos.
+          const missingIds = Object.entries(config.customItems)
+            .filter(([, c]) => c.hasImage && !c.imageDataUrl)
+            .map(([id]) => id);
+          const masked = await startMaskedPhotos(missingIds);
+          const maskedCustom: Record<string, { imageDataUrl?: string }> = {};
+          for (const id of missingIds) {
+            if (masked[id]) maskedCustom[id] = { imageDataUrl: masked[id] };
+          }
+          if (Object.keys(maskedCustom).length >= missingIds.length) {
+            full = { items: {}, customItems: maskedCustom as MenuConfigData['customItems'] };
+          } else {
+            const settled = await startFullFetch();
+            if (settled.error) throw settled.error;
+            full = settled.full ?? { items: {}, customItems: {} };
+          }
         }
         const withPhotos: MenuConfigData = { items: config.items, customItems: {} };
         for (const [id, slim] of Object.entries(config.customItems)) {

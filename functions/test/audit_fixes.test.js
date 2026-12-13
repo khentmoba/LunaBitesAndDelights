@@ -561,12 +561,13 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   assert.equal(res.truncated, false);
 
   // Truncated fast path (>MAX_SCAN_DOCS active docs): the unordered
-  // status-in subset must NOT be served; the ts-ordered paged scan takes
-  // over instead, so still-active tickets beyond the cap are not dropped.
-  // This scenario simulates the missing-index window: the ordered fast path
-  // fails with a missing-index error, so the fake's status query serves the
-  // whole unordered overflow window (limit ignored, as an unordered scan
-  // would) and the scan-budget truncation fallthrough takes over.
+  // status-in subset is served newest-first ON THE SAME PAGE with
+  // truncated=true (L2) instead of a second ts-ordered page — the missing-
+  // index fee stays one page per poll, the banner/backoff engage, and the
+  // freshest ticket is never hidden. This scenario simulates the
+  // missing-index window: the ordered fast path fails with a missing-index
+  // error, so the fake's status query serves the whole unordered overflow
+  // window (limit ignored, as an unordered scan would).
   const { MAX_SCAN_DOCS } = require('../lib/orders/kds');
   const overflowDocs = Array.from({ length: MAX_SCAN_DOCS + 1 }, (_, i) => ({
     id: `ord_overflow_${i}`,
@@ -624,10 +625,11 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
     useMirror: true,
     nowMs: Date.parse('2026-11-25T00:00:00.000Z'),
   });
+  assert.equal(fallthrough.truncated, true, 'truncated unordered subset reports truncated so the board banner and poll backoff engage');
   assert.deepEqual(
     fallthrough.orders.map((o) => o.id),
-    ['ord_latest'],
-    'truncated fast path must fall through to the ts-ordered scan, not serve the unordered subset',
+    ['ord_overflow_0', 'ord_overflow_1', 'ord_overflow_2', 'ord_overflow_3', 'ord_overflow_4'],
+    'truncated unordered subset is served newest-first on the same page (no second scan page) with the freshest ticket visible',
   );
 
   // Ordered fast path sentinel: Firestore never returns more docs than its

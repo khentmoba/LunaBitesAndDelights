@@ -142,6 +142,45 @@ export async function reverseGeocode(lat: number, lng: number, signal?: AbortSig
   }
 }
 
+/**
+ * Google Maps Geocoder fallback (M2): used only when the map page already
+ * loaded the Maps JS API and Nominatim reported `unavailable` — a free-tier
+ * Nominatim rate-limit (429/5xx/offline) must not dead-end checkout when the
+ * page has a working Google geocoder. Returns the same discriminated shape
+ * as `reverseGeocode`; never fabricates an address from raw coordinates.
+ */
+export async function reverseGeocodeGoogle(
+  geocoder: { geocode: (req: { location: { lat: number; lng: number } }) => Promise<{ results: Array<{ formatted_address?: string; address_components?: Array<{ long_name?: string; types?: string[] }> }> }> },
+  lat: number,
+  lng: number,
+  signal?: AbortSignal,
+): Promise<ReverseGeocodeResult> {
+  if (signal?.aborted) return { status: 'unavailable' };
+  const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+  const cached = cacheGet(reverseCache, cacheKey);
+  if (cached) return { status: 'ok', full: cached.full, short: cached.short };
+  try {
+    const response = await geocoder.geocode({ location: { lat, lng } });
+    if (signal?.aborted) return { status: 'unavailable' };
+    const first = response?.results?.[0] ?? (Array.isArray(response) ? response[0] : undefined);
+    const full = sliceCodeUnits(first?.formatted_address ?? '', 300);
+    if (!full) return { status: 'no-results' };
+    const pick = (type: string): string => {
+      for (const c of first?.address_components ?? []) {
+        if (c?.types?.includes(type) && typeof c.long_name === 'string' && c.long_name) return c.long_name;
+      }
+      return '';
+    };
+    const parts = [pick('route'), pick('sublocality') || pick('locality'), pick('administrative_area_level_1')].filter(Boolean);
+    const short = sliceCodeUnits(parts.join(', ') || full, 300);
+    const result = { status: 'ok' as const, full, short };
+    cacheSet(reverseCache, cacheKey, { full: result.full, short: result.short });
+    return result;
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 /** Search outcome: `ok` with places (possibly empty for "no such street"),
  *  `unavailable` when the lookup itself failed. Letting callers tell the two
  *  apart stops a 429/offline blip reading as "your street doesn't exist". */

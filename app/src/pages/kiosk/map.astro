@@ -117,7 +117,7 @@ body { overflow: hidden; }
 import '../../kiosk/boot';
 import { $, esc } from '../../kiosk/dom';
 import { DRAFT, load, normalizeDraft, save, type CheckoutDraft } from '../../kiosk/handoff';
-import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
+import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, reverseGeocodeGoogle, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { STORE, deliveryDistance, sliceCodeUnits } from '../../kiosk/order';
@@ -149,6 +149,8 @@ let searchAbort: AbortController | null = null;
 const mapEl = $('[data-map]');
 const notice = $('[data-notice]');
 let map: google.maps.Map | null = null;
+/** Google Geocoder, created once the Maps JS API loads; Nominatim fallback only (M2). */
+let googleGeocoder: InstanceType<typeof google.maps.Geocoder> | null = null;
 let degraded = false;
 /** Set while a programmatic move settles, so the map's idle event is not
  *  mistaken for the shopper dragging it. */
@@ -214,6 +216,7 @@ if (!mapsKey) {
       // Ignore the first paint's own center changes until its initial idle settles:
       // only a shopper move should unlock Confirm.
       moveGuard.beginProgrammaticMove();
+      try { googleGeocoder = new maps.Geocoder(); } catch { googleGeocoder = null; }
       map = new maps.Map(mapEl, {
         center: { lat, lng },
         zoom: 17,
@@ -301,7 +304,14 @@ function moveTo(la: number, ln: number) {
 async function fetchAddress(la: number, ln: number): Promise<boolean> {
   reverseAbort?.abort();
   const ac = (reverseAbort = new AbortController());
-  const a = await reverseGeocode(la, ln, ac.signal);
+  let a = await reverseGeocode(la, ln, ac.signal);
+  // M2: Nominatim `unavailable` (429/5xx/offline) must not dead-end checkout
+  // when this page already loaded the Google Maps JS API — fall back to its
+  // Geocoder before giving up. `no-results` stays a hard no (the service
+  // answered; the pin simply has no street).
+  if (a.status === 'unavailable' && googleGeocoder) {
+    a = await reverseGeocodeGoogle(googleGeocoder, la, ln, ac.signal);
+  }
   if (ac.signal.aborted) return false;
   if (a.status === 'ok') {
     address = a.full;

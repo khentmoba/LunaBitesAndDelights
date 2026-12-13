@@ -5,7 +5,8 @@ import { phtDateLabel } from '../util';
 import { requireStaffAsync } from '../util/security';
 import {
   DayStats, FALLBACK_ORDER_FIELDS, applyToDay, contributionOf, dayFromDoc, emptyDay,
-  isDailyStatsBackfilled, lifetimeReportFromDays, STATS_META_DOC,
+  fallbackScanCircuitOpen, isDailyStatsBackfilled, lifetimeReportFromDays, STATS_META_DOC,
+  tripFallbackScanCircuit,
 } from './daily_stats';
 
 export { STATS_META_DOC };
@@ -97,6 +98,12 @@ export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (req
       // pages under the 120s callable timeout) + in-memory derived-date
       // filter covers every stored shape; the dailyStats backfill (a
       // distinct, prod-gated deploy) retires this fallback entirely.
+      if (fallbackScanCircuitOpen(db)) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.',
+        );
+      }
       const ordersRef = db.collection('orders');
       // Project only the fields contributionOf reads (see daily_stats.ts
       // FALLBACK_ORDER_FIELDS): the pre-backfill scan must not pull full
@@ -108,6 +115,7 @@ export const getLifetimeSalesReport = onCall({ timeoutSeconds: 120 }, async (req
       let pages = 0;
       for (;;) {
         if (pages >= MAX_FALLBACK_PAGES) {
+          tripFallbackScanCircuit(db);
           throw new HttpsError(
             'failed-precondition',
             'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.',

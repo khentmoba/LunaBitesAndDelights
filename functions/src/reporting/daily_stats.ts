@@ -1,5 +1,6 @@
 import { FieldPath, FieldValue, Firestore, Query, QueryDocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { logger } from 'firebase-functions';
 import { itemKey, isCountableOrder, finiteNumber, phtDateLabel, ChannelBucket } from '../util';
 
 export const STATS_META_DOC = 'stats_meta/dailyStats';
@@ -63,6 +64,12 @@ export async function scanOrdersForDate(
   db: Firestore,
   dateLabel: string,
 ): Promise<QueryDocumentSnapshot[]> {
+  if (fallbackScanCircuitOpen(db)) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.',
+    );
+  }
   const base: Query = db.collection('orders').orderBy(FieldPath.documentId()).select(...FALLBACK_ORDER_FIELDS);
   const docs: QueryDocumentSnapshot[] = [];
   let lastDoc: QueryDocumentSnapshot | null = null;
@@ -77,6 +84,7 @@ export async function scanOrdersForDate(
     if (snap.size < FALLBACK_PAGE_SIZE) return docs;
     lastDoc = snap.docs[snap.docs.length - 1];
   }
+  tripFallbackScanCircuit(db);
   throw new HttpsError(
     'failed-precondition',
     'Order history exceeds fallback scan limit. Run backfill-derived-views to enable dailyStats.',
@@ -84,6 +92,32 @@ export async function scanOrdersForDate(
 }
 
 export const BACKFILL_NEGATIVE_CACHE_TTL_MS = 30_000;
+/**
+ * M6: after a pre-backfill fallback scan hits the page ceiling and throws
+ * `failed-precondition`, cache that verdict per-db for this window so the
+ * next dashboard/analytics mount fails loud immediately instead of paying
+ * another up-to-20,000-read scan first (a deleted/reset marker re-exposed
+ * the full scan on every call; the 30s negative cache above only skips the
+ * metadata read). Mirrors the KDS missing-index breaker.
+ */
+export const FALLBACK_SCAN_CIRCUIT_MS = 10 * 60 * 1000;
+const fallbackCircuitUntilByDb = new WeakMap<object, number>();
+
+/** True while a fallback-scan `failed-precondition` verdict is circuit-broken for `db`. */
+export function fallbackScanCircuitOpen(db: object, nowMs = Date.now()): boolean {
+  return (fallbackCircuitUntilByDb.get(db) ?? 0) > nowMs;
+}
+
+/** Opens the fallback-scan circuit breaker for `db` (called where the scan throws). */
+export function tripFallbackScanCircuit(db: object, nowMs = Date.now()): void {
+  fallbackCircuitUntilByDb.set(db, nowMs + FALLBACK_SCAN_CIRCUIT_MS);
+  logger.error(
+    'Pre-backfill fallback scan exceeded its page ceiling; circuit-breaking it for 10 minutes instead of re-scanning on every report call. Run backfill-derived-views to enable dailyStats (DEPLOYMENT_STATE.md §8).',
+  );
+}
+
+// No reset helper: the breaker is WeakMap-keyed per db, so tests use fresh
+// db handles (there is no iteration to clear — see the sibling caches).
 
 /**
  * Caches `stats_meta/dailyStats.backfilledAt` for a bounded TTL (5m once true,

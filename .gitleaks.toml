@@ -12,6 +12,7 @@ paths = [
   '''(^|/)docs/evidence/fix-firebase-auth-referrer-blocked\.md$''',
   '''(^|/)test/site/receipt-status\.test\.mjs$''',
   '''(^|/)functions/test/emulator/derived-views\.test\.js$''',
+  '''(^|/)functions/test/feedback_notes\.test\.js$''',
   # The local fallback scanner (tool/local-secret-scan.mjs) embeds the exact
   # public Firebase browser key in its test fixtures and allowlist; CI
   # gitleaks scans the whole PR diff (unlike the local fallback's fixture

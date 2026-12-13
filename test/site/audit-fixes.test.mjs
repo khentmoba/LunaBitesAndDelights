@@ -344,6 +344,7 @@ test('kiosk service worker does not count fonts/images against the navigation bu
   seed('https://example.test/kiosk/fonts/bricolage.woff2');
   const cache = {
     put: async (req) => { store.set(req.url, true); },
+    match: async (req) => (store.has(req.url) ? { url: req.url } : undefined),
     keys: async () => [...store.keys()].map((url) => ({ url })),
     delete: async (k) => { store.delete(k.url); },
   };

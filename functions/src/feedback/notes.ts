@@ -25,6 +25,8 @@ export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
 
 export const FEEDBACK_RATE_WINDOW_MS = 10 * 60 * 1000;
 export const FEEDBACK_RATE_MAX = 5;
+/** Shared ceiling for all no-IP-derivable callers (D2): bounds a key-rotating flood while staying far above legitimate no-IP note volume. */
+export const FEEDBACK_NOIP_CEILING_MAX = 60;
 export const FEEDBACK_MIN_MESSAGE = 3;
 export const FEEDBACK_MAX_MESSAGE = 500;
 export const FEEDBACK_MAX_LIST_LIMIT = 200;
@@ -58,6 +60,11 @@ export const FEEDBACK_TELEGRAM_PERSIST_BACKOFF_MS: readonly number[] = [0, 250, 
  * never deletes a note staff has not finished with; re-opening clears it.
  */
 export const FEEDBACK_RESOLVED_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+
+/** Short hash of a rate-bucket scope so raw client identifiers never land in bucket keys. */
+export function hashRateKeyPart(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
 
 /**
  * Retries an update with backoff (same schedule the order-notification
@@ -553,7 +560,17 @@ export const submitFeedback = onCall(
     // sweep, review D1): a write callable's only staff privilege must not
     // ride unverified claims through an Auth outage.
     if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
-    const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+    const rawClientIp = clientIpFromRequest(request.rawRequest);
+    // M7: when no IP is derivable, scope the bucket by the request's own
+    // idempotency key (already mandatory-shaped when present) so one
+    // mis-proxied source cannot exhaust the shared 'unknown' bucket for
+    // every no-IP caller; fall back to 'unknown' only when there is no key.
+    const idempotencyKeyForRate = parseFeedbackIdempotencyKey(
+      (request.data as Record<string, unknown> | undefined)?.idempotencyKey,
+    );
+    const clientIp = rawClientIp || (idempotencyKeyForRate
+      ? `noip:${hashRateKeyPart(idempotencyKeyForRate)}`
+      : 'unknown');
 
     // Charge before validating or reading Firestore (mirrors placeOrder /
     // createCheckoutSession): malformed-payload floods and idempotency-key
@@ -564,9 +581,26 @@ export const submitFeedback = onCall(
     // honeypot has spent budget for a guaranteed no-op, and refunding it
     // would make honeypot probing free.
     const rateLimitKey = `feedback:${clientIp}`;
+    // D2: a no-IP bucket keyed on the client-minted idempotency key opens a
+    // fresh bucket per distinct submission, and rotating keys is free for an
+    // attacker (kiosk feedback mints a key per distinct note), so the scoped
+    // bucket alone removes the flood brake. Charge a shared no-IP ceiling
+    // alongside it, sized so legitimate no-IP traffic (one note per shopper
+    // per 10 min) plus retries never trip it while a flood is still capped.
+    const noIpCeilingKey = !rawClientIp ? `feedback:noip-ceiling` : null;
     let rateCharged = false;
     let reservedWindowStart: number | undefined;
+    let ceilingCharged = false;
+    let ceilingWindowStart: number | undefined;
     if (!isStaff) {
+      if (noIpCeilingKey) {
+        ceilingWindowStart = await enforceFixedWindowRateLimit(
+          noIpCeilingKey,
+          FEEDBACK_NOIP_CEILING_MAX,
+          FEEDBACK_RATE_WINDOW_MS,
+        );
+        ceilingCharged = true;
+      }
       reservedWindowStart = await enforceFixedWindowRateLimit(
         rateLimitKey,
         FEEDBACK_RATE_MAX,
@@ -582,6 +616,12 @@ export const submitFeedback = onCall(
       await releaseWindowSlot(rateLimitKey, FEEDBACK_RATE_WINDOW_MS, reservedWindowStart as number).catch((e) => {
         logger.warn(`Feedback rate-slot refund failed for ${rateLimitKey}; shared-IP callers may see a spurious lockout until the window lapses`, e);
       });
+      if (ceilingCharged && noIpCeilingKey) {
+        ceilingCharged = false;
+        await releaseWindowSlot(noIpCeilingKey, FEEDBACK_RATE_WINDOW_MS, ceilingWindowStart as number).catch((e) => {
+          logger.warn(`Feedback no-IP ceiling refund failed; callers may see a spurious lockout until the window lapses`, e);
+        });
+      }
     };
 
     const validated = validateFeedbackInput(request.data);

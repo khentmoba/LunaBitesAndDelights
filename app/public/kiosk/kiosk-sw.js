@@ -12,7 +12,7 @@
 // font or menu image without a bump serves the old bytes on returning devices
 // until background revalidation lands. Reviewers: flag a fonts/images/img
 // change with no CACHE bump.
-const CACHE = 'luna-kiosk-v5';
+const CACHE = 'luna-kiosk-v6';
 const MAX_ASSET_ENTRIES = 260;
 const MAX_NAV_ENTRIES = 12;
 /** Offline fallback shells: an evicted page recovers to the splash instead of Response.error(). */
@@ -76,20 +76,65 @@ function isCacheableResponse(res) {
   return res.type === 'basic' && res.status === 200 && !res.redirected;
 }
 
+// M5: approximate per-class entry counts kept in worker memory so the common
+// path (put well under the cap) skips the O(n) cache.keys() enumeration +
+// URL parse per write — browsing ~100 menu images made every SWR revalidation
+// re-enumerate the whole cache. Counts seed lazily from one enumeration on
+// first use; the hard caps below stay the backstop when a count crosses.
+let navCount = null;
+let assetCount = null;
+
+async function seedCounts(cache) {
+  if (navCount !== null && assetCount !== null) return;
+  const keys = await cache.keys();
+  let nav = 0;
+  let assets = 0;
+  for (const k of keys) {
+    const pathname = new URL(k.url).pathname;
+    if (isKioskNav(pathname)) nav++;
+    else if (isStaticAsset(pathname)) assets++;
+  }
+  if (navCount === null) navCount = nav;
+  if (assetCount === null) assetCount = assets;
+}
+
+async function pruneNavIfNeeded(cache) {
+  if (navCount !== null && navCount <= MAX_NAV_ENTRIES) return;
+  const keys = await cache.keys();
+  const navKeys = keys.filter((k) => isKioskNav(new URL(k.url).pathname));
+  navCount = navKeys.length;
+  if (navKeys.length > MAX_NAV_ENTRIES) {
+    const excess = navKeys.length - MAX_NAV_ENTRIES;
+    await Promise.all(navKeys.slice(0, excess).map((k) => cache.delete(k)));
+    navCount = MAX_NAV_ENTRIES;
+  }
+}
+
+async function pruneAssetsIfNeeded(cache) {
+  if (assetCount !== null && assetCount <= MAX_ASSET_ENTRIES) return;
+  const keys = await cache.keys();
+  const assetKeys = keys.filter((k) => isStaticAsset(new URL(k.url).pathname));
+  assetCount = assetKeys.length;
+  if (assetKeys.length > MAX_ASSET_ENTRIES) {
+    const excess = assetKeys.length - MAX_ASSET_ENTRIES;
+    await Promise.all(assetKeys.slice(0, excess).map((k) => cache.delete(k)));
+    assetCount = MAX_ASSET_ENTRIES;
+  }
+}
+
 async function cacheAndPrune(req, res, isNav) {
   const cache = await caches.open(CACHE);
+  const existed = await cache.match(req, { ignoreSearch: true });
   await cache.put(req, res);
-  const keys = await cache.keys();
+  if (!existed) {
+    if (navCount !== null) navCount++;
+    if (assetCount !== null) assetCount++;
+  }
+  await seedCounts(cache);
   if (isNav) {
-    const navKeys = keys.filter((k) => isKioskNav(new URL(k.url).pathname));
-    if (navKeys.length > MAX_NAV_ENTRIES) {
-      await Promise.all(navKeys.slice(0, navKeys.length - MAX_NAV_ENTRIES).map((k) => cache.delete(k)));
-    }
+    await pruneNavIfNeeded(cache);
   } else {
-    const assetKeys = keys.filter((k) => isStaticAsset(new URL(k.url).pathname));
-    if (assetKeys.length > MAX_ASSET_ENTRIES) {
-      await Promise.all(assetKeys.slice(0, assetKeys.length - MAX_ASSET_ENTRIES).map((k) => cache.delete(k)));
-    }
+    await pruneAssetsIfNeeded(cache);
   }
 }
 

@@ -28,6 +28,8 @@ const PLACE_ORDER_RATE_WINDOW_MS = 5 * 60 * 1000;
  *  distinct customers share carrier-NAT / office / school IPs at lunch rush,
  *  and the per-phone budget below is what actually throttles a person. */
 const PLACE_ORDER_IP_RATE_MAX = 100;
+/** Shared ceiling for all no-IP-derivable callers (D2): bounds a key-rotating flood while staying far above legitimate no-IP order volume. */
+const PLACE_ORDER_NOIP_CEILING_MAX = 300;
 /** Per-IP+phone budget once the phone is validated: throttles one person
  *  reordering in a loop without locking out neighbours on the same IP. */
 const PLACE_ORDER_PHONE_RATE_MAX = 10;
@@ -498,7 +500,18 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   // a demoted/deleted staffer's live token must not keep POS privileges until
   // expiry. Anonymous/customer callers never reach this (no Auth call).
   if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
-  const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+  const rawClientIp = clientIpFromRequest(request.rawRequest);
+  // M7: with no derivable IP the per-IP brake and the IP+phone budget key off
+  // 'unknown' — one mis-proxied source exhausts the shared buckets for every
+  // no-IP caller. Scope the brake by the request's idempotency-key class
+  // (hashed, so it never lands in a bucket key raw) when present; the phone
+  // budget still binds per phone via phonePlaceRateKey below.
+  const noIpKey = typeof d.idempotencyKey === 'string' && d.idempotencyKey.trim().length > 0
+    ? d.idempotencyKey.trim()
+    : '';
+  const clientIp = rawClientIp || (noIpKey
+    ? `noip:${crypto.createHash('sha256').update(noIpKey).digest('hex').slice(0, 16)}`
+    : 'unknown');
   const ipRateLimitKey = `orders:place:ip:${clientIp}`;
   // Refund bookkeeping: every charge made below is recorded here (with the
   // windowStart it landed in) and released by refundRateSlot() when this call
@@ -506,6 +519,21 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   const chargedSlots: { key: string; windowStart: number }[] = [];
   let rateCharged = false;
   if (!isStaff) {
+    // D2: the no-IP brake above keys on the client-minted idempotency key,
+    // which the kiosk mints fresh per distinct submission (checkout-submit.ts)
+    // and an attacker rotates for free, so per-key buckets alone remove the
+    // flood brake. Charge a shared no-IP ceiling alongside, sized far above
+    // legitimate no-IP order volume yet far below an unbounded flood.
+    if (!rawClientIp) {
+      const ceilingKey = 'orders:place:noip-ceiling';
+      const ceilingWindowStart = await enforceFixedWindowRateLimit(
+        ceilingKey,
+        PLACE_ORDER_NOIP_CEILING_MAX,
+        PLACE_ORDER_RATE_WINDOW_MS,
+        'Too many orders submitted. Please wait a few minutes.',
+      );
+      chargedSlots.push({ key: ceilingKey, windowStart: ceilingWindowStart });
+    }
     // Pre-validation per-IP flood brake (raised ceiling — see the constant).
     const ipWindowStart = await enforceFixedWindowRateLimit(
       ipRateLimitKey,
