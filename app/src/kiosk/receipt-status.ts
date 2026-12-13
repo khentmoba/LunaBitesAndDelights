@@ -107,11 +107,14 @@ function errorCodeOf(err: unknown): string {
 
 async function defaultFetchStatus(docId: string, statusToken: string): Promise<OrderStatusResponse> {
   const { callFn } = await import('./firebase.ts');
-  // 60s, above the 15s default that made slow instances increment the
-  // consecutive-error counter and paint "could not reach the kitchen" while
-  // the server was merely slow. Still short of the 120s server timeout (and
-  // the 150s fleet convention) so Refresh is never wedged that long.
-  return callFn<OrderStatusResponse>('getOrderStatus', { docId, statusToken }, 60);
+  // 150s, the fleet convention: outlives the 120s server timeout so a slow
+  // cold instance resolves instead of incrementing the consecutive-error
+  // counter and painting "could not reach the kitchen" while the server was
+  // merely slow. Refresh stays safe: poll() below is single-flight (a fetch
+  // already in progress short-circuits re-entry from timer, Refresh, and
+  // visibility alike) and the button disables while refreshing, so a wedged
+  // fetch cannot stack polls or charge the rate bucket more than once.
+  return callFn<OrderStatusResponse>('getOrderStatus', { docId, statusToken }, 150);
 }
 
 /**
@@ -236,6 +239,12 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
 
   async function poll() {
     if (disposed || stopped) return;
+    // Single-flight: timer, Refresh, and visibilitychange all funnel here.
+    // A hide/show during a pending fetch must not launch a second
+    // getOrderStatus (it would run server-side and charge the rate bucket
+    // even though the seq guard discards its paint); the in-flight poll's
+    // finally already schedules the next one.
+    if (refreshing) return;
     const seq = ++fetchSeq;
     refreshing = true;
     errorText = '';

@@ -10,7 +10,7 @@ import {
   kdsSnapshotSignature,
   mapsDirectionsUrl,
   minutesSince,
-  numText,
+  pesoText,
   orderTimeOf,
   qtyOf,
   type KdsOrder,
@@ -50,7 +50,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   const method = o.paymentMethod ?? 'Cash';
   const status = o.status ?? 'Pending';
   const ts = orderTimeOf(o);
-  const total = numText(o.total ?? 0);
+  const total = pesoText(o.total ?? 0);
   const lower = type.toLowerCase();
   const delivery = lower.includes('delivery');
   const pickup = lower.includes('pickup');
@@ -96,7 +96,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   const closed = isClosedKdsStatus(status);
   const feeLines = fees.length
     ? `<ul class="kcard__fees" aria-label="Fees added to this order">${fees
-        .map((f) => `<li class="kfee"><span class="kfee__name">${esc(f.label)}</span><span class="kfee__amt">+₱${f.amount}</span></li>`)
+        .map((f) => `<li class="kfee"><span class="kfee__name">${esc(f.label)}</span><span class="kfee__amt">+${pesoText(f.amount)}</span></li>`)
         .join('')}</ul>`
     : '';
 
@@ -112,7 +112,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   </div>
   <div class="kcard__pills">
     <span class="kpill kpill--${delivery ? 'delivery' : pickup ? 'pickup' : others ? 'others' : 'walkin'}">${icon(delivery ? 'motorcycle_outlined' : pickup ? 'storefront_outlined' : others ? 'receipt_long_outlined' : 'shopping_bag_outlined')}<span>${esc(type.toUpperCase())}</span></span>
-    <span class="kpill kpill--${paid ? 'paid' : 'collect'}">${esc(paid ? `PAID (${method})` : `COLLECT ₱${total}`)}</span>
+    <span class="kpill kpill--${paid ? 'paid' : 'collect'}">${esc(paid ? `PAID (${method})` : `COLLECT ${total}`)}</span>
   </div>
   <div class="kcard__who">
     <span class="kcard__name">${esc(name)}</span>
@@ -131,7 +131,7 @@ export function renderKdsCard(o: KdsOrder, ctx: KdsCardRenderCtx): string {
   <div class="kcard__items">${items}</div>
   ${feeLines}
   <div class="kcard__total">
-    <span class="kcard__sum"><span class="kcard__tlabel">${delivery && !feesSum ? 'FOOD TOTAL: ' : 'TOTAL: '}</span><span class="kcard__tval">₱${esc(total)}</span></span>
+    <span class="kcard__sum"><span class="kcard__tlabel">${delivery && !feesSum ? 'FOOD TOTAL: ' : 'TOTAL: '}</span><span class="kcard__tval">${esc(total)}</span></span>
     <div class="kcard__acts">
       ${closed ? '' : `<button type="button" class="kcard__alert" data-retry-alert="${esc(id)}"${locked ? ' disabled' : ''} title="Retry the Telegram order alert" aria-label="Retry Telegram alert for order #${esc(num)}">${icon('telegram_rounded')}<span>ALERT</span></button>`}
       ${closed ? '' : `<button type="button" class="kcard__fee${feesSum ? ' is-set' : ''}" data-fee="${esc(id)}"${locked ? ' disabled' : ''} title="Add or edit fees" aria-label="Add or edit fees for order #${esc(num)}">${icon('payments_rounded')}<span>${feesSum ? 'FEES' : 'FEE'}</span></button>`}

@@ -556,8 +556,9 @@ export const submitFeedback = onCall(
     // submissions still cannot duplicate or crowd out a note.
     const rateLimitKey = `feedback:${clientIp}`;
     let rateCharged = false;
+    let reservedWindowStart: number | undefined;
     if (!isStaff) {
-      await enforceFixedWindowRateLimit(
+      reservedWindowStart = await enforceFixedWindowRateLimit(
         rateLimitKey,
         FEEDBACK_RATE_MAX,
         FEEDBACK_RATE_WINDOW_MS,
@@ -568,7 +569,8 @@ export const submitFeedback = onCall(
     const refundRateSlot = async (): Promise<void> => {
       if (!rateCharged) return;
       rateCharged = false;
-      await releaseWindowSlot(rateLimitKey, FEEDBACK_RATE_WINDOW_MS).catch((e) => {
+      // rateCharged implies the charge above ran and stamped the window.
+      await releaseWindowSlot(rateLimitKey, FEEDBACK_RATE_WINDOW_MS, reservedWindowStart as number).catch((e) => {
         logger.warn(`Feedback rate-slot refund failed for ${rateLimitKey}; shared-IP callers may see a spurious lockout until the window lapses`, e);
       });
     };

@@ -500,19 +500,20 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   if (isStaff) await verifySessionNotRevoked(request);
   const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
   const ipRateLimitKey = `orders:place:ip:${clientIp}`;
-  // Refund bookkeeping: every charge made below is recorded here and released
-  // by refundRateSlot() when this call turns out to be an idempotent retry.
-  const chargedKeys: string[] = [];
+  // Refund bookkeeping: every charge made below is recorded here (with the
+  // windowStart it landed in) and released by refundRateSlot() when this call
+  // turns out to be an idempotent retry.
+  const chargedSlots: { key: string; windowStart: number }[] = [];
   let rateCharged = false;
   if (!isStaff) {
     // Pre-validation per-IP flood brake (raised ceiling — see the constant).
-    await enforceFixedWindowRateLimit(
+    const ipWindowStart = await enforceFixedWindowRateLimit(
       ipRateLimitKey,
       PLACE_ORDER_IP_RATE_MAX,
       PLACE_ORDER_RATE_WINDOW_MS,
       'Too many orders submitted from this connection. Please wait a few minutes.',
     );
-    chargedKeys.push(ipRateLimitKey);
+    chargedSlots.push({ key: ipRateLimitKey, windowStart: ipWindowStart });
     rateCharged = true;
   }
   // An idempotent retry of an already-committed order is not a new order: refund
@@ -522,12 +523,12 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
     if (!rateCharged) return;
     rateCharged = false;
     // Window-scoped: a retry deduped in a later window refunds nothing.
-    for (const key of chargedKeys) {
-      await releaseWindowSlot(key, PLACE_ORDER_RATE_WINDOW_MS).catch((e) => {
-        logger.warn(`Rate-slot refund failed for ${key}; shared-IP callers may see a spurious lockout until the window lapses`, e);
+    for (const slot of chargedSlots) {
+      await releaseWindowSlot(slot.key, PLACE_ORDER_RATE_WINDOW_MS, slot.windowStart).catch((e) => {
+        logger.warn(`Rate-slot refund failed for ${slot.key}; shared-IP callers may see a spurious lockout until the window lapses`, e);
       });
     }
-    chargedKeys.length = 0;
+    chargedSlots.length = 0;
   };
 
   const type = cleanStr(d.type, 16, 'type');
@@ -587,13 +588,13 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   // from a different network.
   if (!isStaff) {
     const phoneRateLimitKey = phonePlaceRateKey(clientIp, customerPhone);
-    await enforceFixedWindowRateLimit(
+    const phoneWindowStart = await enforceFixedWindowRateLimit(
       phoneRateLimitKey,
       PLACE_ORDER_PHONE_RATE_MAX,
       PLACE_ORDER_RATE_WINDOW_MS,
       'Too many orders submitted from this number. Please wait a few minutes.',
     );
-    chargedKeys.push(phoneRateLimitKey);
+    chargedSlots.push({ key: phoneRateLimitKey, windowStart: phoneWindowStart });
   }
 
   // The server always mints the display number: a client-supplied one (the

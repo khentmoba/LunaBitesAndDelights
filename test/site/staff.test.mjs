@@ -201,6 +201,12 @@ test('malformed quantities and totals never render as NaN or 0x on the board', (
   assert.equal(kds.numText('263'), '263');
   assert.equal(kds.numText(263), '263');
   assert.equal(kds.numText(2.5), '2.5');
+  // Amounts paint grouped (pesoText), the same whole-peso formatting the
+  // kiosk's peso() applies — never a raw ₱20000 against the price column.
+  assert.equal(kds.pesoText(263), '₱263');
+  assert.equal(kds.pesoText(20000), '₱20,000');
+  assert.equal(kds.pesoText(2.5), '₱2', 'fractional totals truncate to whole pesos like kiosk peso()');
+  assert.equal(kds.pesoText(NaN), '₱0');
   // The rider dispatch note takes the same guarded quantity.
   const note = kds.dispatchNote({ ...orders[0], items: [{ name: 'Burger', quantity: NaN }] });
   assert.match(note, /• 1x Burger/);
@@ -222,6 +228,11 @@ test('the dispatch note prices the fees and drops the rider-confirms line once t
   const withoutFee = kds.dispatchNote({ ...orders[0], total: 185 });
   assert.match(withoutFee, /💰 Food Total: ₱185/);
   assert.match(withoutFee, /Confirmed by rider upon delivery/);
+
+  // Large totals and fees carry thousands grouping in the rider note too.
+  const big = kds.dispatchNote({ ...orders[0], total: 20000, fees: [{ label: 'Delivery fee', amount: 1000 }] });
+  assert.match(big, /➕ Delivery fee: ₱1,000/);
+  assert.match(big, /💰 Total: ₱20,000/);
 });
 
 test('live orders win over polled ones by default, and polledWins lets manual sync override stale cache', () => {  const merged = kds.mergeKdsOrders([{ ...orders[0], status: 'Preparing' }], orders);
@@ -408,7 +419,7 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
   const activateWaits = [];
   activateHandler({ waitUntil(p) { activateWaits.push(p); } });
   await Promise.all(activateWaits);
-  assert.deepEqual(deletedCaches, ['luna-staff-v5'], 'activate should purge previous staff cache versions');
+  assert.deepEqual(deletedCaches, ['luna-staff-v5', 'luna-staff-v6'], 'activate should purge previous staff cache versions');
 
   // Seed non-navigation assets that must never be evicted by navigation pruning.
   store.set('https://lunabitesanddelights.web.app/_astro/app.js', { ok: true });

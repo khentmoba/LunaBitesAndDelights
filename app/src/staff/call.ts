@@ -11,6 +11,7 @@ export type StaffCallFailure =
 export type StaffCallResult<T> = { ok: true; data: T } | StaffCallFailure;
 
 export interface StaffCallOptions {
+  /** Per-call deadline in seconds; inherits callFn's 150 s default (the 120 s server-timeout outlive) when omitted. */
   timeoutSecs?: number;
   prefix?: string;
   offline?: string;
@@ -28,6 +29,8 @@ export interface StaffCallOptions {
 
 export interface StaffCallDeps {
   invoke?: <T = Record<string, unknown>>(name: string, params?: object, timeoutSecs?: number) => Promise<T>;
+  /** Default deadline handed to invoke when an options object omits it (150 s = callFn's default). */
+  defaultTimeoutSecs?: number;
   onAuthExpired?: () => void | Promise<void>;
 }
 
@@ -75,7 +78,7 @@ export function createStaffCaller(deps: StaffCallDeps = {}): StaffCaller {
     options: StaffCallOptions = {},
   ): Promise<StaffCallResult<T>> {
     try {
-      const data = await invoke<T>(name, params, options.timeoutSecs);
+      const data = await invoke<T>(name, params, options.timeoutSecs ?? deps.defaultTimeoutSecs);
       return { ok: true, data };
     } catch (err) {
       return classifyStaffError(err, options, onAuthExpired);

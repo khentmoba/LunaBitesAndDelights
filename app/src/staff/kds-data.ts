@@ -301,6 +301,15 @@ export const numText = (v: unknown): string => {
   return Number.isFinite(n) ? String(n) : '0';
 };
 
+/**
+ * Whole-peso display with thousands grouping — the same formatting the
+ * kiosk's peso() applies everywhere a ₱ amount is painted. KDS amounts flow
+ * through here too (fees, COLLECT pill, slip total) so a ₱20,000 charge
+ * never reads as ₱20000 against DESIGN.md's one-price-column rule.
+ * Non-finite input coerces to ₱0 via numText's guard.
+ */
+export const pesoText = (v: unknown): string => `₱${Math.trunc(Number(numText(v))).toLocaleString('en-PH')}`;
+
 export const mapsDirectionsUrl = (lat: number, lng: number): string =>
   `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
 
@@ -309,12 +318,12 @@ export function dispatchNote(o: KdsOrder): string {
   const num = o.orderNumber ?? o.id;
   const phone = (o.customerPhone ?? '').trim();
   const addr = (o.customerAddress ?? '').trim();
-  const total = numText(totalOf(o));
+  const total = pesoText(totalOf(o));
   const method = o.paymentMethod ?? 'Cash';
   const paid = (o.paymentStatus ?? '').toUpperCase() === 'PAID';
   const items = (o.items ?? []).map((i) => `  • ${qtyOf(i)}x ${i.name}${i.variant ? ` (${i.variant})` : ''}`).join('\n');
   const fees = feesOf(o);
-  const feeLines = fees.map((f) => `➕ ${f.label}: ₱${f.amount}`);
+  const feeLines = fees.map((f) => `➕ ${f.label}: ${pesoText(f.amount)}`);
   const maps = o.lat != null && o.lng != null ? mapsDirectionsUrl(o.lat, o.lng) : '';
   // A delivery fee staff already priced replaces the rider-confirms line.
   const riderConfirms = !fees.some((f) => f.label.toLowerCase().includes('delivery'));
@@ -329,7 +338,7 @@ export function dispatchNote(o: KdsOrder): string {
     items,
     '',
     ...(feeLines.length ? ['💵 *Fees:*', ...feeLines, ''] : []),
-    `💰 ${fees.length ? 'Total' : 'Food Total'}: ₱${total} (${paid ? `PAID (${method})` : `COLLECT ₱${total}`})`,
+    `💰 ${fees.length ? 'Total' : 'Food Total'}: ${total} (${paid ? `PAID (${method})` : `COLLECT ${total}`})`,
     ...(riderConfirms ? ['🚚 Delivery fee: Confirmed by rider upon delivery'] : []),
   ].join('\n');
 }
