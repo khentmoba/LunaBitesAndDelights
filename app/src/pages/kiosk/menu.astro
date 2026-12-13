@@ -465,7 +465,7 @@ function writePhotosMirror(idsKey: string, customItems: MenuConfigData['customIt
 // card taps / storefront picks refuse to proceed on it. A null result is not
 // permanent: the next tap/pick retries the fetch (liveConfigOrRetry) so a
 // transient failure recovers in place instead of requiring a reload.
-function fetchLiveConfig(): Promise<MenuConfigData | null> {
+function fetchLiveConfig(opts: { bypassCache?: boolean } = {}): Promise<MenuConfigData | null> {
   // Slim public doc (no base64 photos): prices and stock paint fast. Custom-
   // item photos still come from the full doc. The full-doc fetch starts only
   // when the slim doc shows a photo this device lacks (P1): fetching it
@@ -480,7 +480,7 @@ function fetchLiveConfig(): Promise<MenuConfigData | null> {
       .catch((error: unknown): FullFetchResult => ({ full: null, error }));
     return fullFetch;
   };
-  return fetchPublicMenuConfig(fetch, { throwOnError: true }).then(async (config) => {
+  return fetchPublicMenuConfig(fetch, { throwOnError: true, ...(opts.bypassCache ? { bypassCache: true } : {}) }).then(async (config) => {
     $<HTMLElement>('[data-config-warn]').hidden = true;
     if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
       applyOverridesToMenu(config);
@@ -546,6 +546,24 @@ let overridesReady = fetchLiveConfig();
 let overridesRetry: Promise<MenuConfigData | null> | null = null;
 let overridesSettled = false;
 void overridesReady.then(() => { overridesSettled = true; });
+
+// B2: the live config is fetched once per document, so a menu left open (or
+// restored from bfcache after menu→cart→checkout→back) keeps stale prices
+// and out-of-stock state indefinitely — taps then open the item sheet at a
+// stale price and checkout rejects into the cart-wipe recovery. Refresh on
+// bfcache restore and tab-visible, throttled, bypassing the slim cache so
+// the refresh is actually fresh. `applyOverridesToMenu` already removes
+// `[data-custom-card]` nodes before rebuilding, so re-running is safe.
+let lastLiveFetchAt = 0;
+const refreshLiveConfig = () => {
+  const now = Date.now();
+  if (now - lastLiveFetchAt < 30_000) return;
+  lastLiveFetchAt = now;
+  overridesReady = fetchLiveConfig({ bypassCache: true });
+  void overridesReady.then((c) => { overridesSettled = c !== null; });
+};
+window.addEventListener('pageshow', (e) => { if (e.persisted) refreshLiveConfig(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLiveConfig(); });
 
 async function liveConfigOrRetry(): Promise<MenuConfigData | null> {
   let config = await overridesReady;

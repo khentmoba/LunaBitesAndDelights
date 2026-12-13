@@ -575,7 +575,7 @@ test('kds delayed badge keeps INK contrast on elapsed-time ticks and dashboard h
   const gateSrc = readFileSync(join(root, 'app/src/staff/gate.ts'), 'utf8');
   assert.match(kdsSrc, /board\.querySelector<HTMLButtonElement>\([^\n]*data-tab=\"\$\{next\}\"[^\n]*\)\?\.focus\(\)/);
   assert.match(kdsSrc, /event\.key === 'ArrowRight'[\s\S]*event\.key === 'ArrowLeft'[\s\S]*event\.key === 'Home'[\s\S]*event\.key === 'End'/);
-  assert.match(gateSrc, /leaveScreen\(\);\s*disposeLogin = mountLogin\(root\) \?\? null;/);
+  assert.match(gateSrc, /leaveScreen\(wasScreen\);\s*disposeLogin = mountLogin\(root\) \?\? null;/);
 });
 
 test('createStaffCaller classifies auth, rejected, and offline failures through one seam', async () => {
@@ -1842,11 +1842,105 @@ test('gate leaveScreen clears the POS cart and checkout draft on forced expiry (
     gate(root);
     assert.equal(cart.totalCount(), 1, 'mounting the gate must not clear an in-progress cart');
 
+    // Establish the screen first: only a real screen→login transition
+    // (forced expiry) drops the customer handoffs (B1).
+    emit({ username: 'admin', role: 'admin' });
     emit(null);
     assert.equal(cart.totalCount(), 0, 'forced expiry must clear the cart');
     assert.equal(dom.window.sessionStorage.getItem(DRAFT), null, 'forced expiry must clear the checkout draft');
     assert.equal(dom.window.localStorage.getItem(PENDING), null, 'forced expiry must clear the pending handoff (durable store)');
     assert.equal(dom.window.sessionStorage.getItem(PENDING), null, 'forced expiry must clear any legacy session pending copy');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__gateStubs;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.sessionStorage = prev.sessionStorage;
+    if (prev.localStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prev.localStorage;
+    globalThis.CustomEvent = prev.CustomEvent;
+    dom.window.close();
+  }
+});
+
+test('gate cold signed-out arrival keeps a customer receipt and pending handoff (B1)', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'https://lunabitesanddelights.web.app/staff/',
+  });
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    sessionStorage: globalThis.sessionStorage,
+    localStorage: globalThis.localStorage,
+    CustomEvent: globalThis.CustomEvent,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  const log = [];
+  let emit = () => {};
+  globalThis.__gateStubs = {
+    log,
+    cached: () => null,
+    watch(fn) { emit = fn; return () => {}; },
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (!context.parentURL?.includes('app/src/staff/gate.ts')) return nextResolve(specifier, context);
+      const map = {
+        '../kiosk/staff-hint.ts': 'stub://b1-hint',
+        './cache.ts': 'stub://b1-cache',
+        './login.ts': 'stub://b1-login',
+        './nav.ts': 'stub://b1-nav',
+        './router.ts': 'stub://b1-router',
+        './session.ts': 'stub://b1-session',
+        './ui.ts': 'stub://b1-ui',
+      };
+      return map[specifier] ? { url: map[specifier], shortCircuit: true } : nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://b1-hint') return stub(url, 'export const hasStoredStaffUser = () => Promise.resolve(false);');
+      if (url === 'stub://b1-cache') return stub(url, 'export const clearStaffCaches = () => globalThis.__gateStubs.log.push("clear");');
+      if (url === 'stub://b1-login') return stub(url, 'export const mountLogin = () => { globalThis.__gateStubs.log.push("login"); return () => {}; };');
+      if (url === 'stub://b1-nav') return stub(url, 'export const syncStaffRole = () => {};');
+      if (url === 'stub://b1-router') {
+        return stub(url, 'export const startRouter = () => globalThis.__gateStubs.log.push("start"); export const stopRouter = () => globalThis.__gateStubs.log.push("stop");');
+      }
+      if (url === 'stub://b1-session') {
+        return stub(url, 'export const cachedStaff = () => globalThis.__gateStubs.cached(); export const currentStaff = () => globalThis.__gateStubs.cached(); export const watchStaff = (fn) => { globalThis.__gateStubs.watch(fn); return () => {}; };');
+      }
+      if (url === 'stub://b1-ui') return stub(url, 'export const closeAllDialogs = () => {};');
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    const { cart } = await import('../../app/src/kiosk/cart.ts');
+    const { DRAFT, PENDING, RECEIPT, save } = await import('../../app/src/kiosk/handoff.ts');
+    cart.add({ id: 'x2', name: 'Customer Item', emoji: '', imageUrl: '', variant: '', price: 60, quantity: 1 });
+    save(DRAFT, { name: 'Customer', phone: '09170000001' });
+    save(PENDING, { orderId: 'customer-pending' });
+    save(RECEIPT, { orderNumber: 'LU-CUSTOMER-1' });
+    assert.equal(cart.totalCount(), 1);
+    assert.ok(dom.window.localStorage.getItem(PENDING));
+    assert.ok(dom.window.localStorage.getItem(RECEIPT));
+
+    const { gate } = await import(`../../app/src/staff/gate.ts?b1=${Date.now()}`);
+    const root = dom.window.document.getElementById('root');
+    gate(root);
+    // The stored-user hint resolves first and paints login from `shown === null`.
+    await new Promise((r) => setTimeout(r, 20));
+    emit(null);
+    // D6: a cold arrival still clears the previous operator's POS cart,
+    // checkout draft and staff caches — only the customer's durable
+    // receipt/GCash handoffs survive (B1).
+    assert.equal(cart.totalCount(), 0, 'cold arrival must clear a leftover POS cart');
+    assert.equal(dom.window.sessionStorage.getItem(DRAFT), null, 'cold arrival must clear a leftover checkout draft');
+    assert.ok(dom.window.localStorage.getItem(PENDING), 'cold arrival must keep the GCash pending handoff');
+    assert.ok(dom.window.localStorage.getItem(RECEIPT), 'cold arrival must keep the durable receipt');
   } finally {
     hooks.deregister();
     delete globalThis.__gateStubs;

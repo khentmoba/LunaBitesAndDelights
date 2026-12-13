@@ -1076,6 +1076,56 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     }
   });
 
+  test('P1: reconciler scans project only the fields the candidate checks and payment message need', async () => {
+    const { reconcileMissedOrderNotifications, reconcileMissedPaymentNotifications, runOrderNotificationReconciliation } = require('../lib/orders/send_notification');
+    const nowMs = 1_700_000_000_000;
+
+    const orderScanFields = ['timestamp', 'paidAt', 'status', 'paymentMethod', 'paymentStatus', 'entryType', 'telegramSent', 'orderId'];
+    const paymentScanFields = [...orderScanFields, 'customerName', 'verifiedTotal', 'totalAmount', 'type'];
+
+    const makeRecordingDb = () => {
+      const selects = [];
+      const q = {
+        where() { return q; },
+        orderBy() { return q; },
+        startAfter() { return q; },
+        limit() { return q; },
+        select(...fields) { selects.push(fields); return q; },
+        async get() { return { docs: [] }; },
+      };
+      return {
+        selects,
+        db: {
+          collection(name) {
+            assert.equal(name, 'orders');
+            return q;
+          },
+          async getAll() { return []; },
+        },
+      };
+    };
+
+    const ordersRun = makeRecordingDb();
+    await reconcileMissedOrderNotifications(ordersRun.db, { nowMs, paidDocs: null });
+    assert.ok(ordersRun.selects.length >= 2, 'orders reconciler projects both scans');
+    assert.deepEqual(ordersRun.selects[0], orderScanFields, 'orders timestamp scan uses the minimal projection (deliver re-reads fresh)');
+    assert.deepEqual(ordersRun.selects[1], paymentScanFields, 'orders paidAt scan uses the payment projection');
+
+    const paymentsRun = makeRecordingDb();
+    await reconcileMissedPaymentNotifications(paymentsRun.db, { nowMs, paidDocs: null });
+    assert.ok(paymentsRun.selects.length >= 1, 'payments reconciler projects its scan');
+    assert.deepEqual(paymentsRun.selects[0], paymentScanFields, 'payments scan covers formatPaymentConfirmedMessage fields');
+
+    const sharedRun = makeRecordingDb();
+    await runOrderNotificationReconciliation(sharedRun.db, {
+      nowMs,
+      runOrders: async () => ({ checked: 0, retried: 0, sent: 0, failed: 0 }),
+      runPayments: async () => ({ checked: 0, retried: 0, sent: 0, failed: 0 }),
+    });
+    assert.ok(sharedRun.selects.length >= 1, 'shared paidDocs scan is projected');
+    assert.deepEqual(sharedRun.selects[0], paymentScanFields, 'shared paidDocs scan feeds the snapshot-delivered payment message, so it needs the full payment projection');
+  });
+
   test('reconcileMissedPaymentNotifications skips fresh payments within minAgeMs and reuses supplied paidDocs', async () => {
     const { reconcileMissedPaymentNotifications } = require('../lib/orders/send_notification');
     process.env.TELEGRAM_TOKEN = 'test-token';
@@ -1195,12 +1245,17 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
               id,
               collection: name,
               async set(data) { notifDocs.set(id, { ...(notifDocs.get(id) || {}), ...data }); },
+              async get() {
+                const found = allDocsDesc.find((d) => d.id === id);
+                return { exists: !!found, data: () => (found ? found.data() : undefined) };
+              },
             };
           },
           where() { return q; },
           orderBy() { return q; },
           startAfter(doc) { q._cursor = doc; return q; },
           limit(n) { q._limit = n; return q; },
+          select() { return q; },
           async get() {
             const start = q._cursor ? allDocsDesc.indexOf(q._cursor) + 1 : 0;
             return { docs: allDocsDesc.slice(start, start + q._limit) };
@@ -1253,6 +1308,7 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
           where() { return this; },
           orderBy() { return this; },
           limit() { return this; },
+          select() { return this; },
           async get() {
             queryCount++;
             return { docs: sharedDocs };
@@ -1299,6 +1355,7 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
           where() { return this; },
           orderBy() { return this; },
           limit() { return this; },
+          select() { return this; },
           async get() { return { docs: sharedDocs }; },
         };
       },
@@ -1542,6 +1599,7 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
           where() { return q; },
           orderBy() { return q; },
           limit() { return q; },
+          select() { return q; },
           async get() { return { docs: [orderDoc] }; },
         };
         return q;
@@ -1596,11 +1654,15 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
               async set(data) {
                 notifDocs.set(id, { ...(notifDocs.get(id) || {}), ...data });
               },
+              async get() {
+                return { exists: id === orderDoc.id, data: () => (id === orderDoc.id ? orderDoc.data() : undefined) };
+              },
             };
           },
           where() { return q; },
           orderBy() { return q; },
           limit() { return q; },
+          select() { return q; },
           async get() { return { docs: [orderDoc] }; },
         };
         return q;
@@ -1670,6 +1732,7 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
           where() { return q; },
           orderBy() { return q; },
           limit() { return q; },
+          select() { return q; },
           async get() { return { docs: [orderDoc] }; },
         };
         return q;
@@ -1740,11 +1803,16 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
               async set(data) {
                 notifDocs.set(id, { ...(notifDocs.get(id) || {}), ...data });
               },
+              async get() {
+                const found = orderDocs.find((d) => d.id === id);
+                return { exists: !!found, data: () => (found ? found.data() : undefined) };
+              },
             };
           },
           where() { return q; },
           orderBy() { return q; },
           limit() { return q; },
+          select() { return q; },
           async get() { return { docs: orderDocs }; },
         };
         return q;

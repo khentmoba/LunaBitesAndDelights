@@ -210,7 +210,10 @@ export function mountReceiptStatus(root: HTMLElement, opts: ReceiptStatusOptions
           : baseMeta;
 
     refreshBtn.disabled = refreshing || stopped;
-    refreshBtn.hidden = isTerminalOrderStatus(currentStatus);
+    // A stopped-but-non-terminal tracker (not-found / invalid-argument)
+    // must not leave a dead Refresh button visible: it is disabled and
+    // onRefresh no-ops while stopped (B4).
+    refreshBtn.hidden = stopped || isTerminalOrderStatus(currentStatus);
   }
 
   let consecutiveErrors = 0;

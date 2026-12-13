@@ -23,8 +23,25 @@ const { cart, peso } = await import('../../app/src/kiosk/cart.ts');
 const order = await import('../../app/src/kiosk/order.ts');
 const { isPaymentUrl, isStaleCheckoutOrderError } = await import('../../app/src/kiosk/payment-host.ts');
 const { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, createMapMoveGuard } = await import('../../app/src/kiosk/geo.ts');
-const { validReceipt, validPending, normalizeDraft, load: loadHandoff, save: saveHandoff, RECEIPT: RECEIPT_KEY, PENDING: PENDING_KEY, DRAFT: DRAFT_KEY, DURABLE_TTL_MS } = await import('../../app/src/kiosk/handoff.ts');
+const { validReceipt, validPending, normalizeDraft, load: loadHandoff, save: saveHandoff, storageWorks, RECEIPT: RECEIPT_KEY, PENDING: PENDING_KEY, DRAFT: DRAFT_KEY, DURABLE_TTL_MS } = await import('../../app/src/kiosk/handoff.ts');
 const fees = await import('../../app/src/kiosk/fees.ts');
+
+test('R1: storageWorks detects blocked sessionStorage', () => {
+  assert.equal(storageWorks(), true, 'working storage probes true');
+  assert.equal(store.has('luna.probe'), false, 'probe cleans up after itself');
+
+  const working = globalThis.sessionStorage;
+  try {
+    globalThis.sessionStorage = {
+      getItem: () => null,
+      setItem: () => { throw new Error('blocked'); },
+      removeItem: () => {},
+    };
+    assert.equal(storageWorks(), false, 'throwing storage probes false');
+  } finally {
+    globalThis.sessionStorage = working;
+  }
+});
 
 test('receipt/pending hand-offs durably persist in localStorage with a 2h expiry (F9)', () => {
   localStore.clear();

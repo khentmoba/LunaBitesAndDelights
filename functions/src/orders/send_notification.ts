@@ -654,8 +654,26 @@ type OrderScanQuery = {
   orderBy(field: string, direction?: string): OrderScanQuery;
   startAfter(doc: FirebaseFirestore.QueryDocumentSnapshot): OrderScanQuery;
   limit(n: number): OrderScanQuery;
+  select(...fields: string[]): OrderScanQuery;
   get(): Promise<{ docs: FirebaseFirestore.QueryDocumentSnapshot[] }>;
 };
+
+// P1: every-5-minutes reconciler scans read only the fields the candidate
+// checks and the snapshot-delivered payment message actually use, instead
+// of full order docs (items, PII, coords) capped at 1,000 scanned docs per
+// sweep. The orders pass re-reads each candidate fresh before delivering
+// (see the deliver callback in reconcileMissedOrderNotifications), so its
+// minimal list is safe; the payments pass sends from the scan snapshot, so
+// its list must cover formatPaymentConfirmedMessage plus the candidate
+// check. Mirrors the SUMMARY_* selects in kds.ts.
+const ORDER_SCAN_FIELDS = [
+  'timestamp', 'paidAt', 'status', 'paymentMethod', 'paymentStatus',
+  'entryType', 'telegramSent', 'orderId',
+] as const;
+const PAYMENT_SCAN_FIELDS = [
+  ...ORDER_SCAN_FIELDS,
+  'customerName', 'verifiedTotal', 'totalAmount', 'type',
+] as const;
 
 /**
  * Pages a timestamp/paidAt desc query with a cursor until `collect` matched
@@ -867,7 +885,8 @@ export async function reconcileMissedOrderNotifications(
     scanRecentOrdersPaged(
       db.collection('orders')
         .where('timestamp', '>=', Timestamp.fromMillis(cutoffMs))
-        .orderBy('timestamp', 'desc') as OrderScanQuery,
+        .orderBy('timestamp', 'desc')
+        .select(...ORDER_SCAN_FIELDS) as OrderScanQuery,
       limit,
       RECONCILE_SCAN_MAX_DOCS,
       isOrderCandidate,
@@ -877,7 +896,8 @@ export async function reconcileMissedOrderNotifications(
       : scanRecentOrdersPaged(
           db.collection('orders')
             .where('paidAt', '>=', new Date(cutoffMs).toISOString())
-            .orderBy('paidAt', 'desc') as OrderScanQuery,
+            .orderBy('paidAt', 'desc')
+            .select(...PAYMENT_SCAN_FIELDS) as OrderScanQuery,
           limit,
           RECONCILE_SCAN_MAX_DOCS,
           isOrderCandidate,
@@ -918,7 +938,12 @@ export async function reconcileMissedOrderNotifications(
         }
         fresh = snap.data()!;
       } catch (err) {
-        logger.warn(`Could not re-read order ${orderDocId} before reconciliation alert; using scan snapshot`, err);
+        // D3: the scan snapshot is now a field projection (P1) — delivering
+        // from it would send a garbled empty-items/₱0 alert and mark it
+        // permanently sent. Skip instead; the next 5-minute sweep retries
+        // with a fresh read.
+        logger.warn(`Could not re-read order ${orderDocId} before reconciliation alert; deferring to next sweep`, err);
+        return { sent: false };
       }
       if (fresh.status === 'Cancelled' || fresh.status === 'Completed') {
         logger.info(`Skipping reconciliation alert for ${orderDocId}: order is already ${fresh.status}`);
@@ -978,7 +1003,8 @@ export async function reconcileMissedPaymentNotifications(
     : await scanRecentOrdersPaged(
         db.collection('orders')
           .where('paidAt', '>=', cutoff)
-          .orderBy('paidAt', 'desc') as OrderScanQuery,
+          .orderBy('paidAt', 'desc')
+          .select(...PAYMENT_SCAN_FIELDS) as OrderScanQuery,
         limit,
         RECONCILE_SCAN_MAX_DOCS,
         isPaymentCandidate,
@@ -1015,7 +1041,8 @@ export async function runOrderNotificationReconciliation(
   const paidSnap = { docs: await scanRecentOrdersPaged(
     db.collection('orders')
       .where('paidAt', '>=', new Date(nowMs - RECONCILE_LOOKBACK_MS).toISOString())
-      .orderBy('paidAt', 'desc') as OrderScanQuery,
+      .orderBy('paidAt', 'desc')
+      .select(...PAYMENT_SCAN_FIELDS) as OrderScanQuery,
     RECONCILE_BATCH_LIMIT,
     RECONCILE_SCAN_MAX_DOCS,
     () => true,
