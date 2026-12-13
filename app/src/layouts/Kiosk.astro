@@ -38,6 +38,9 @@ const {
 {fonts.map((href) => (
   <link rel="preload" href={href} as="font" type="font/woff2" crossorigin>
 ))}
+{/* Classic script (CSP forbids inline): arms the failed-chunk banner before
+    any module loads; each page module signals readiness via kiosk/boot.ts. */}
+<script src="/kiosk/boot-watchdog.js" is:inline></script>
 <slot name="head" />
 <title>{title}</title>
 </head>

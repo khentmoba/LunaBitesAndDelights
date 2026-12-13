@@ -92,14 +92,15 @@ body { overflow: hidden; }
 </style>
 
 <script>
-import { cart } from '../../kiosk/cart';
+import '../../kiosk/boot';
+import { cart, peso } from '../../kiosk/cart';
 import { $ } from '../../kiosk/dom';
 import { callFn } from '../../kiosk/firebase';
 import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type CheckoutDraft, type PendingPayment } from '../../kiosk/handoff';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { verifyPaymentErrorMessage } from '../../kiosk/order';
-import { isStaleCheckoutOrderError, parseCheckoutSessionResponse } from '../../kiosk/payment-host';
+import { checkoutErrorCodeOf, isStaleCheckoutOrderError, parseCheckoutSessionResponse, startCheckoutWithLeaseRetry } from '../../kiosk/payment-host';
 
 const pending = load<PendingPayment>(PENDING);
 
@@ -113,13 +114,8 @@ const pending = load<PendingPayment>(PENDING);
  *  possibly-paid order to Cash is the worse failure. */
 const TERMINAL_VERIFY_CODES = new Set(['not-found', 'invalid-argument']);
 
-/** Firebase callable error code, stripped of the `functions/` prefix
- *  (mirrors errorCodeOf in receipt-status.ts). */
-function verifyErrorCodeOf(err: unknown): string {
-  if (!err || typeof err !== 'object') return '';
-  const raw = (err as { code?: unknown }).code;
-  return typeof raw === 'string' ? raw.replace(/^functions\//, '') : '';
-}
+/** Firebase callable error code, stripped of the `functions/` prefix. */
+const verifyErrorCodeOf = checkoutErrorCodeOf;
 
 /** Proof for the checkout callables (P2-3): the status token minted at
  * placement. Pre-upgrade handoffs carry it only inside the receipt (the
@@ -130,6 +126,10 @@ let checkoutUrl: string | null = null;
 let sessionId: string | null = null;
 let verifying = false;
 let starting = false;
+/** Lease-contention auto-retries left for this page load (see `start`): one
+ *  wait-and-reuse is enough; a second `aborted` falls through to the error
+ *  state with its manual RETRY. */
+let leaseRetriesLeft = 1;
 /** Paid-but-unattached review state: cancel/back would discard the pending
  * handoff the shop needs to reconcile the payment, so they no-op. */
 let paymentReview = false;
@@ -256,20 +256,26 @@ async function start(p: PendingPayment) {
     // 150s: the server timeout is 120s, so the client outlives it; worst
     // case is cold start + order/config reads + a stored-session re-check
     // (10s) then the PayMongo POST (10s) sequentially, under the server budget.
-    const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
-      orderDocId: p.orderDocId,
-      orderId: p.orderId,
-      // Server requires proof tied to this order (P2-3): the status token
-      // minted at placement, preferred over the printed display number.
-      ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
-      amount: p.amount,
-      // No client `items`: the server re-prices authoritatively from the
-      // persisted order (create_checkout.ts) and deliberately ignores any
-      // client items — sending them only bloats the call and invites a
-      // future maintainer to trust them.
-      customerName: p.customerName,
-      customerPhone: p.customerPhone,
-    }, 150);
+    const data = await startCheckoutWithLeaseRetry(
+      () => callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
+        orderDocId: p.orderDocId,
+        orderId: p.orderId,
+        // Server requires proof tied to this order (P2-3): the status token
+        // minted at placement, preferred over the printed display number.
+        ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
+        amount: p.amount,
+        // No client `items`: the server re-prices authoritatively from the
+        // persisted order (create_checkout.ts) and deliberately ignores any
+        // client items — sending them only bloats the call and invites a
+        // future maintainer to trust them.
+        customerName: p.customerName,
+        customerPhone: p.customerPhone,
+      }, 150),
+      {
+        retriesLeft: leaseRetriesLeft,
+        onRetry: () => { leaseRetriesLeft -= 1; },
+      },
+    );
     if (data.alreadyPaid === true) {
       cart.clear();
       save(DRAFT, null);
@@ -288,7 +294,7 @@ async function start(p: PendingPayment) {
         b.disabled = true;
       });
       sessionId = typeof data.checkoutSessionId === 'string' ? data.checkoutSessionId : null;
-      $('[data-review-text]').textContent = `Order #${p.orderId} · ₱${p.amount}\nWe received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.`;
+      $('[data-review-text]').textContent = `Order #${p.orderId} · ${peso(p.amount)}\nWe received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.`;
       show('review');
       return;
     }
@@ -382,7 +388,7 @@ if (!validPending(pending)) {
   save(PENDING, null);
   location.replace('/kiosk/checkout/');
 } else {
-  $('[data-summary]').textContent = `Order #${pending.orderId} · ₱${pending.amount}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
+  $('[data-summary]').textContent = `Order #${pending.orderId} · ${peso(pending.amount)}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => void cancelAfterVerify(pending)));
   $('[data-review-home]').addEventListener('click', () => location.replace('/'));
   $('[data-open]').addEventListener('click', openPayment);

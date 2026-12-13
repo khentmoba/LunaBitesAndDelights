@@ -44,6 +44,7 @@ import { glyph } from '../../kiosk/icons';
         </div>
         <p class="mp-card__address" data-address>Move the map to pin your location</p>
         <p class="mp-card__hint" data-pin-hint hidden>Move the map or use your current location to confirm this address.</p>
+        <p class="mp-card__hint" data-geo-status role="status" hidden></p>
         <button type="button" class="btn-filled mp-card__confirm" data-confirm disabled>CONFIRM LOCATION</button>
       </section>
     </div>
@@ -78,6 +79,7 @@ body { overflow: hidden; }
 .mp-results .icon { flex: none; font-size: 20px; color: var(--pink-ink); }
 .mp-results span:last-child { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--ink-soft); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mp-results button:hover { background: rgb(42 15 30 / .04); }
+.mp-results__status { padding: 10px 16px; font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--ink-soft); }
 
 .mp-map { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--blush-light); }
 .mp-map__canvas { position: absolute; inset: 0; background: var(--pink-wash); }
@@ -112,6 +114,7 @@ body { overflow: hidden; }
 </style>
 
 <script>
+import '../../kiosk/boot';
 import { $, esc } from '../../kiosk/dom';
 import { DRAFT, load, normalizeDraft, save, type CheckoutDraft } from '../../kiosk/handoff';
 import { LOCATION_UNAVAILABLE_MESSAGE, LOCATION_UNAVAILABLE_SEARCH_MESSAGE, currentPosition, createMapMoveGuard, disposePendingLookups, mapViewportDiffers, mapsKey, reverseGeocode, searchAddress, shortAddress, type Place } from '../../kiosk/geo';
@@ -136,6 +139,10 @@ let results: Place[] = [];
 let searchTimer = 0;
 let addressTimer = 0;
 let userInteracted = false;
+/** Why the pinned address is not confirmed yet ('' = nothing to say). Set when
+ *  a reverse lookup is unavailable or the service has no address for the pin,
+ *  so the card never promotes raw coordinates into the order's address text. */
+let geoStatus = '';
 let reverseAbort: AbortController | null = null;
 let searchAbort: AbortController | null = null;
 
@@ -261,6 +268,9 @@ function render() {
   line.classList.toggle('has-address', has);
   const needsPin = has && !draft?.pinned && !userInteracted;
   $('[data-pin-hint]').hidden = !needsPin;
+  const statusEl = $('[data-geo-status]');
+  statusEl.hidden = !geoStatus;
+  if (geoStatus) statusEl.textContent = geoStatus;
   for (const b of document.querySelectorAll<HTMLButtonElement>('[data-confirm]')) {
     b.disabled = address.length === 0 || loading || needsPin;
   }
@@ -293,16 +303,31 @@ async function fetchAddress(la: number, ln: number): Promise<boolean> {
   const ac = (reverseAbort = new AbortController());
   const a = await reverseGeocode(la, ln, ac.signal);
   if (ac.signal.aborted) return false;
-  if (a.full || a.short) {
-    address = a.full || a.short;
-    addressShort = a.short || a.full;
+  if (a.status === 'ok') {
+    address = a.full;
+    addressShort = a.short;
+    geoStatus = '';
+    resolvedLat = la;
+    resolvedLng = ln;
   } else {
-    const coords = `${la.toFixed(6)}, ${ln.toFixed(6)}`;
-    address = coords;
-    addressShort = coords;
+    // No usable address for this pin: keep the coordinates in resolvedLat/Lng
+    // (so confirm() knows the pin, not the text, is what needs resolving) but
+    // never write raw "lat, lng" as the address — that string used to reach
+    // the KDS card and the Telegram alert as the rider-facing address.
+    address = '';
+    addressShort = '';
+    resolvedLat = la;
+    resolvedLng = ln;
+    geoStatus =
+      a.status === 'unavailable'
+        ? 'Address lookup is unavailable right now. Move the pin or search your street, then try again.'
+        : 'No street address found for this pin. Search your street instead.';
+    render();
+    // Failure is not success: confirm() bails on false so it can never save
+    // an empty address with pinned: true (checkout would read that as a
+    // located order and submit a blank rawAddress).
+    return false;
   }
-  resolvedLat = la;
-  resolvedLng = ln;
   render();
   return true;
 }
@@ -343,8 +368,9 @@ async function goToMyLocation() {
 // Auto-search after three characters and 800 ms of quiet (Enter searches at two characters immediately).
 const query = $<HTMLInputElement>('[data-query]');
 const list = $('[data-results]');
+let searchFailed = false;
 function showResults(on: boolean) {
-  list.hidden = !(on && results.length > 0);
+  list.hidden = !(on && (results.length > 0 || searchFailed));
 }
 function setSearching(on: boolean) {
   $('[data-searching]').hidden = !on;
@@ -357,6 +383,7 @@ function onSearch(immediate = false) {
   const minLen = immediate ? 2 : 3;
   if (q.length < minLen) {
     results = [];
+    searchFailed = false;
     showResults(false);
     setSearching(false);
     return;
@@ -366,10 +393,18 @@ function onSearch(immediate = false) {
     const ac = (searchAbort = new AbortController());
     const next = await searchAddress(q, ac.signal);
     if (ac.signal.aborted) return;
-    results = next;
-    list.innerHTML = results
-      .map((r, i) => `<li><button type="button" data-i="${i}"><span class="icon" aria-hidden="true">${glyph('location_on')}</span><span>${esc(r.display_name ?? '')}</span></button></li>`)
-      .join('');
+    if (next.status === 'unavailable') {
+      // A rate-limit/offline blip must not read as "no such street".
+      searchFailed = true;
+      results = [];
+      list.innerHTML = `<li class="mp-results__status" role="status">Search unavailable — drag the pin instead.</li>`;
+    } else {
+      searchFailed = false;
+      results = next.places;
+      list.innerHTML = results
+        .map((r, i) => `<li><button type="button" data-i="${i}"><span class="icon" aria-hidden="true">${glyph('location_on')}</span><span>${esc(r.display_name ?? '')}</span></button></li>`)
+        .join('');
+    }
     setSearching(false);
     showResults(true);
   }, immediate ? 0 : 800);
@@ -389,6 +424,7 @@ list.addEventListener('click', (e) => {
   lng = Number.parseFloat(r.lon) || lng;
   address = sliceCodeUnits(r.display_name ?? '', 300);
   addressShort = shortAddress(r.address) || address;
+  geoStatus = '';
   resolvedLat = address ? lat : null;
   resolvedLng = address ? lng : null;
   query.value = '';
@@ -407,6 +443,7 @@ $('[data-clear]').addEventListener('click', () => {
   clearTimeout(searchTimer);
   searchAbort?.abort();
   results = [];
+  searchFailed = false;
   showResults(false);
   setSearching(false);
 });

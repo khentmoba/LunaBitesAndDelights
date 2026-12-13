@@ -66,7 +66,7 @@
 .kmenu__item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 0 12px; font-size: 14px; line-height: 20px; text-align: left; white-space: nowrap; }
 .kmenu__item .icon { font-size: 18px; color: var(--pink-ink); }
 .kmenu__item--exit .icon { color: var(--error); }
-.kmenu__item:hover, .kmenu__item:focus-visible { background: rgb(42 15 30 / .08); outline: 0; }
+.kmenu__item:hover, .kmenu__item:focus-visible { background: rgb(42 15 30 / .08); outline: 2px solid var(--plate); outline-offset: -2px; }
 
 /* ---- Control bar ---- */
 .kctl { flex: none; display: flex; align-items: center; padding: 10px 20px; background: var(--paper); border-bottom: 1px solid var(--rule); }

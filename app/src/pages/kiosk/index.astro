@@ -30,6 +30,7 @@ import Kiosk from '../../layouts/Kiosk.astro';
 </Kiosk>
 
 <script>
+import '../../kiosk/boot';
 // Old Flutter hash routes (/kiosk/#/menu, /kiosk/?pick=s1#/menu, ...) still
 // arrive from bookmarks and the storefront; send each to its page.
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
