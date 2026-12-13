@@ -96,14 +96,17 @@ test('post-token limiter is keyed per order, not per IP (shared-NAT receipt poll
   assert.ok(!a.includes('delete-me'), 'docId is used verbatim');
 });
 
-test('getOrderStatus charges the probe limiter only on the token-invalid path (F5)', async () => {
-  // Counting fake limiter: keys are recorded in call order. A valid poll
-  // must charge exactly one (per-order doc) slot; an invalid poll exactly
-  // one (per-IP probe) slot; a missing order likewise. Pre-fix, valid
-  // polls paid both (two writes per 15s poll per tab).
+test('getOrderStatus charges the probe limiter only on the token-invalid path (F5, zero-write valid poll — audit M3, review D2)', async () => {
+  // Counting fake limiters: keys are recorded in call order. A valid poll
+  // must touch NO limiter at all (zero writes, zero reads — review D2
+  // removed the dead read-only check against the never-charged bucket);
+  // an invalid poll exactly one (per-IP probe) WRITE slot; a missing
+  // order likewise. Pre-F5, valid polls paid both limiters; pre-M3 they
+  // paid one write per 15s poll per tab.
   const firestoreMod = require('firebase-admin/firestore');
   const securityMod = require('../lib/util/security');
   const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origCheck = securityMod.checkFixedWindowRateLimit;
   const origGetFirestore = firestoreMod.getFirestore;
   const token = generateStatusToken();
   const orders = new Map([
@@ -124,13 +127,18 @@ test('getOrderStatus charges the probe limiter only on the token-invalid path (F
     },
   };
   const charges = [];
+  const checks = [];
   securityMod.enforceFixedWindowRateLimit = async (key) => { charges.push(key); };
+  // Tripwire: the read-only helper must never be called on the poll path
+  // (review D2 — against a never-charged bucket it can only be dead code).
+  securityMod.checkFixedWindowRateLimit = async (key) => { checks.push(key); throw new Error(`unexpected read-only limiter call: ${key}`); };
   firestoreMod.getFirestore = () => fakeDb;
   const req = (ip) => ({ data: { docId: 'docA', statusToken: token }, rawRequest: { headers: { 'x-forwarded-for': ip } } });
   try {
     const ok = await getOrderStatus.run(req('203.0.113.1'));
     assert.equal(ok.success, true);
-    assert.deepEqual(charges, [orderStatusRateKey('docA')], 'a valid poll charges only the per-order limiter');
+    assert.deepEqual(charges, [], 'a valid poll charges no write slot (audit M3)');
+    assert.deepEqual(checks, [], 'a valid poll makes no read-only limiter call either (review D2: dead guard removed)');
 
     charges.length = 0;
     await assert.rejects(
@@ -155,8 +163,72 @@ test('getOrderStatus charges the probe limiter only on the token-invalid path (F
       (err) => err && err.code === 'not-found',
     );
     assert.deepEqual(charges, [probeRateKeyFor('docA')], 'a no-IP invalid poll charges the per-doc probe bucket, not the shared unknown bucket');
+    assert.deepEqual(checks, [], 'no poll path calls the read-only limiter (review D2)');
   } finally {
     securityMod.enforceFixedWindowRateLimit = origLimiter;
+    securityMod.checkFixedWindowRateLimit = origCheck;
+    firestoreMod.getFirestore = origGetFirestore;
+  }
+});
+
+test('checkFixedWindowRateLimit throws resource-exhausted only when the live bucket is saturated (retained utility, audit M3/D2)', async () => {
+  // The helper is unused today (review D2 removed its only caller — a
+  // check against a bucket nothing charges). It stays as a tested utility
+  // for a future charge-elsewhere/check-here limiter. Direct exercise
+  // against a fake rate_limits store: missing doc / stale window /
+  // under-limit pass with
+  // zero writes; a saturated live window throws without charging.
+  const firestoreMod = require('firebase-admin/firestore');
+  const { checkFixedWindowRateLimit, enforceFixedWindowRateLimit } = require('../lib/util/security');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const store = new Map();
+  const writes = [];
+  const fakeDb = {
+    collection(name) {
+      assert.equal(name, 'rate_limits');
+      return {
+        doc(id) {
+          return {
+            async get() {
+              const d = store.get(id);
+              return { exists: d !== undefined, data: () => d };
+            },
+            // Only the write-charging limiter writes; record any write the
+            // read-only check attempts (there must be none).
+            set(data) { writes.push({ id, data }); store.set(id, data); },
+            delete() { store.delete(id); },
+          };
+        },
+      };
+    },
+    runTransaction: async () => { throw new Error('read-only check must not transact'); },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  try {
+    // No bucket yet: passes, writes nothing.
+    await checkFixedWindowRateLimit('probe:203.0.113.9', 5, 60_000);
+    assert.equal(writes.length, 0);
+    // Seed saturated / stale / under-limit buckets. The limiter hashes its
+    // bucket key into a doc id (private hashToken in util/security.ts:
+    // sha256 hex sliced to 32 chars), so the seeds must live under the
+    // hashed ids the real function computes.
+    const crypto = require('node:crypto');
+    const hashToken = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 32);
+    const now = Date.now();
+    store.set(hashToken('seeded'), { count: 5, windowStart: now });
+    await assert.rejects(
+      () => checkFixedWindowRateLimit('seeded', 5, 60_000),
+      (err) => err && err.code === 'resource-exhausted',
+    );
+    assert.equal(writes.length, 0, 'the read-only check never writes');
+    // A stale (rolled-over) window passes even at the cap.
+    store.set(hashToken('stale'), { count: 99, windowStart: now - 120_000 });
+    await checkFixedWindowRateLimit('stale', 5, 60_000);
+    // Under-limit live window passes.
+    store.set(hashToken('under'), { count: 4, windowStart: now });
+    await checkFixedWindowRateLimit('under', 5, 60_000);
+    assert.equal(typeof enforceFixedWindowRateLimit, 'function');
+  } finally {
     firestoreMod.getFirestore = origGetFirestore;
   }
 });

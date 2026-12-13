@@ -497,7 +497,7 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
   // status, so it must survive the same revocation check as requireStaffAsync:
   // a demoted/deleted staffer's live token must not keep POS privileges until
   // expiry. Anonymous/customer callers never reach this (no Auth call).
-  if (isStaff) await verifySessionNotRevoked(request);
+  if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
   const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
   const ipRateLimitKey = `orders:place:ip:${clientIp}`;
   // Refund bookkeeping: every charge made below is recorded here (with the

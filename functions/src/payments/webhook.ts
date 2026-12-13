@@ -41,13 +41,23 @@ export function resetInvalidSignatureCounter(): void {
   invalidSigAt.length = 0;
 }
 
+let invalidSigWarnedAt = 0;
+/** Min gap between per-verdict warn lines (audit L2): a forgery flood is
+ * countered in `invalidSigAt` and surfaced by the threshold error, but the
+ * per-instance warn line itself is throttled so invalid deliveries cannot
+ * amplify log volume/cost. The counter and threshold semantics below are
+ * unchanged (the ≥20-in-5-min error still fires). */
+export const INVALID_SIG_WARN_MIN_GAP_MS = 60 * 1000;
+
 export function recordInvalidSignatureVerdict(nowMs = Date.now()): void {
   invalidSigAt.push(nowMs);
-  // Structured per-verdict line: the per-instance threshold below can stay
-  // silent fleet-wide under instance fan-out (10 instances splitting the
-  // rate), so every invalid verdict also emits a log-based metric line a
-  // fleet-wide alert can count. Message prefix is the aggregation key.
-  logger.warn('PAYMONGO_WEBHOOK_INVALID_SIGNATURE');
+  // Throttled structured line (audit L2): per-instance warn at most once
+  // per minute; the counter + threshold error below remain the fleet
+  // signal a log-based alert keys on.
+  if (nowMs - invalidSigWarnedAt >= INVALID_SIG_WARN_MIN_GAP_MS) {
+    invalidSigWarnedAt = nowMs;
+    logger.warn('PAYMONGO_WEBHOOK_INVALID_SIGNATURE');
+  }
   while (invalidSigAt.length && invalidSigAt[0] < nowMs - INVALID_SIG_WINDOW_MS) {
     invalidSigAt.shift();
   }
@@ -243,12 +253,13 @@ export const paymongoWebhook = onRequest(
             logger.error(
               'PayMongo webhook: signature header present but rawBody missing — signed bytes unavailable; cannot verify. Check the Functions framework raw-body population.',
             );
-          } else {
-            logger.warn('PayMongo webhook signature invalid or missing');
+                  } else {
             // Tripwire: a wrong/unprovisioned PAYMONGO_WEBHOOK_SECRET makes
             // every delivery land here — count verdicts so a sustained rate
             // errors loudly naming the likely misconfig instead of warn-only
-            // invisibility (2026-12-12 audit). 401 semantics unchanged.
+            // invisibility (2026-12-12 audit). recordInvalidSignatureVerdict
+            // emits its own throttled warn (audit L2), so no per-delivery
+            // warn line here. 401 semantics unchanged.
             recordInvalidSignatureVerdict();
           }
         }

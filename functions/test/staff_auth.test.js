@@ -677,8 +677,10 @@ describe('staff auth: scrypt PIN and password verification', () => {
           rawRequest: { headers: { authorization: 'Bearer seam-token' } },
           data: { currentPassword: 'wrong-password', newPin: '567890' },
         }),
-        (err) => err && err.code === 'permission-denied' && err.message === 'Invalid current password',
-        'bad current password must surface permission-denied, not a 500 from the bookkeeping write',
+        // Audit L4: wrong current password is the structured
+        // `failed-precondition` code (the client matches by code, not prose).
+        (err) => err && err.code === 'failed-precondition' && err.message === 'Invalid current password',
+        'bad current password must surface failed-precondition, not a 500 from the bookkeeping write',
       );
     } finally {
       firestoreMod.getFirestore = origGetFirestore;

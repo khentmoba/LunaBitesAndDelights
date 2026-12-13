@@ -6,7 +6,11 @@ import { clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/securi
 const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const STATUS_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const STATUS_RATE_WINDOW_MS = 60 * 1000;
-const STATUS_RATE_MAX = 240;
+/** Legacy write-charged per-order ceiling (240/min). Audit M3 removed the
+ * per-poll write charge entirely (see getOrderStatus); the constant is
+ * retained only as documentation of the retired accounting — nothing
+ * charges or reads it, and the valid-poll test asserts zero limiter calls. */
+export const STATUS_RATE_MAX = 240;
 /** Pre-auth ceiling: charges one slot per shape-valid probe before any order read.
  * Sized so legitimate receipt polling behind one carrier-NAT IP (4 polls/min/tab;
  * ~150 concurrent tabs) can never hit it — the cap exists to bound forged-token
@@ -38,12 +42,12 @@ export const STATUS_DOC_KEY_PREFIX = 'order_status:doc:';
 
 /**
  * Rate-limit bucket key for one token-valid poll against `docId` (pure,
- * testable). Keyed per order, not per IP (P2-2): receipt polls arrive
- * 15 s per tab, so 240/min per IP locks out only ~60 tabs sharing one
- * carrier-NAT/school/office address and breaks live status for everyone
- * on that IP. The doc id itself is not secret, but per-doc buckets bound
- * polling of one order without punishing neighbours; the pre-auth probe
- * ceiling above still bounds forged reads per IP.
+ * testable). Retained for the retired write-charged accounting (audit
+ * M3): token-valid polls no longer charge OR read this bucket — the
+ * earlier read-only check against it was a dead guard (nothing increments
+ * it), removed in review D2. Token possession plus function concurrency
+ * (maxInstances 10) is the real bound; token-invalid probes still pay
+ * the per-IP/per-doc probe charge above.
  */
 export function orderStatusRateKey(docId: string): string {
   return `${STATUS_DOC_KEY_PREFIX}${docId || 'unknown'}`;
@@ -118,10 +122,10 @@ export function serializeOrderStatus(data: Record<string, unknown>): PublicOrder
  * when the order was placed, and returns zero customer PII.
  */
 export const getOrderStatus = onCall(
-  // 120s like every sibling callable: this does a rate-limit transaction
-  // plus a read, and on a cold instance the 60s platform default can kill
-  // the first receipt polls mid-flight. The client deadline is 60s
-  // (receipt-status.ts), so the server outlives it.
+  // 120s like every sibling callable: this does a read (plus a limiter
+  // transaction on the token-invalid path), and on a cold instance the
+  // 60s platform default can kill the first receipt polls mid-flight.
+  // The client deadline is 60s (receipt-status.ts), so the server outlives it.
   { timeoutSeconds: 120 },
   async (request) => {
     const d = (request.data ?? {}) as Record<string, unknown>;
@@ -132,15 +136,17 @@ export const getOrderStatus = onCall(
       throw new HttpsError('invalid-argument', 'Valid order reference and status token are required');
     }
 
-    // The order read now precedes the pre-auth probe charge: legitimate
-    // receipt polls (every 15s per tab) previously paid a per-IP probe
-    // transaction plus the per-order transaction plus the read — two writes
-    // per poll on shared carrier-NAT buckets. The probe limiter instead
-    // charges only the token-invalid path (below), where it still bounds a
-    // forged-token flood at 2400/min/IP; token-valid polls pay only the
-    // per-order limiter. Trade-off: the read is no longer bounded by the
-    // probe bucket up front — function concurrency (maxInstances 10) is the
-    // bound until the probe charge fires, same as every other callable.
+    // Cost shape (audit M3, 2026-12-13): legitimate receipt polls (every
+    // 15s per tab) previously paid a per-IP probe transaction plus the
+    // per-order transaction plus the read — two writes per poll on shared
+    // carrier-NAT buckets. Now: token-valid polls pay ZERO limiter calls
+    // (possession of the 192-bit secret is itself the authentication, so
+    // a per-poll write charge bought nothing — see the note at the return),
+    // and token-invalid probes pay the one per-IP probe transaction that
+    // bounds forged-token floods at 2400/min/IP. The read is no longer
+    // bounded by the probe bucket up front for EITHER path — function
+    // concurrency (maxInstances 10) is the bound until the probe charge
+    // fires, same as every other callable.
     const probeIp = clientIpFromRequest(request.rawRequest);
     // P3-4: with no derivable IP the probe bucket keys on docId rather than
     // one shared 'unknown' bucket, so a forged flood from any no-IP source
@@ -150,12 +156,10 @@ export const getOrderStatus = onCall(
       await enforceFixedWindowRateLimit(key, STATUS_PROBE_RATE_MAX, STATUS_RATE_WINDOW_MS);
     };
 
-    // Verify the 192-bit status token before charging the success limiter: an
-    // invalid-token flood must not burn writes or share the post-token bucket
-    // with legitimate receipt polls (every 15s). The token check is constant-time.
-    // The post-token bucket is keyed per order (P2-2), not per IP: shoppers
-    // behind one carrier NAT share an IP, and 240/min ÷ 4 polls/min/tab locks
-    // out ~60 legitimate tabs before `resource-exhausted` breaks the tracker.
+    // Verify the 192-bit status token first: token-invalid probes charge
+    // the probe limiter (below) and never touch the success path; an
+    // invalid-token flood must not burn writes or share any bucket with
+    // legitimate receipt polls (every 15s). The token check is constant-time.
     const snap = await getFirestore().collection('orders').doc(docId).get();
     if (!snap.exists) {
       await chargeProbe();
@@ -168,7 +172,14 @@ export const getOrderStatus = onCall(
       throw new HttpsError('not-found', 'Order status not available');
     }
 
-    await enforceFixedWindowRateLimit(orderStatusRateKey(docId), STATUS_RATE_MAX, STATUS_RATE_WINDOW_MS);
+    // Audit M3 (review D2): token-valid polls charge NOTHING. The earlier
+    // attempt kept a read-only check against the per-order bucket, but no
+    // path increments that bucket anymore, so the ceiling could never
+    // fire — a dead guard with false claims. The real bounds are token
+    // possession (192-bit per-order secret) plus function concurrency
+    // (maxInstances 10); forged probes still pay the write-charged probe
+    // limiter above. Do not re-add a per-poll charge without a charging
+    // path that makes it live.
 
     return {
       success: true,

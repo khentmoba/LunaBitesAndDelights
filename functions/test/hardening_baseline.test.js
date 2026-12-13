@@ -743,10 +743,23 @@ test('invalid PayMongo signatures trip an ops-visible error at a sustained rate 
     recordInvalidSignatureVerdict(now + INVALID_SIG_THRESHOLD * 1000);
     assert.equal(errors.length, 1, 'at threshold: exactly one error line');
     assert.match(errors[0], /PAYMONGO_WEBHOOK_SECRET is likely wrong or unprovisioned/);
-    assert.ok(warns.every((w) => w === 'PAYMONGO_WEBHOOK_INVALID_SIGNATURE'), 'every verdict emits the metric line');
+    // Audit L2: the per-verdict warn is throttled per instance (≤1/min) so a
+    // forgery flood cannot amplify log volume; the counter/threshold error
+    // above remains the signal. Within one 60s gap only the first verdict
+    // warns.
+    assert.equal(Math.min(warns.length, 1), 1, 'first verdict in the gap emits the metric line');
+    assert.ok(warns.every((w) => w === 'PAYMONGO_WEBHOOK_INVALID_SIGNATURE'), 'emitted warns are the metric line');
     // Counter reset after firing: the next burst needs a full threshold.
-    for (let i = 0; i < INVALID_SIG_THRESHOLD - 1; i++) recordInvalidSignatureVerdict(now + 60_000 + i * 1000);
+    // (The burst above fired at now+20s and cleared the counter; this burst
+    // starts at now+21s so all verdicts stay inside the trailing window.)
+    for (let i = 0; i < INVALID_SIG_THRESHOLD - 1; i++) recordInvalidSignatureVerdict(now + 21_000 + i * 1000);
     assert.equal(errors.length, 1, 'reset after firing: no immediate re-fire');
+    // After the throttle gap, a verdict warns again (and a reset counter
+    // needs a fresh threshold before it can error again).
+    resetInvalidSignatureCounter();
+    recordInvalidSignatureVerdict(now + 81_000 + INVALID_SIG_THRESHOLD * 1000);
+    assert.equal(warns.length, 2, 'a verdict after the throttle gap warns again');
+    assert.equal(errors.length, 1, 'a single post-reset verdict cannot error');
     // Verdicts older than the window do not accumulate toward the threshold.
     resetInvalidSignatureCounter();
     for (let i = 0; i < INVALID_SIG_THRESHOLD - 1; i++) {

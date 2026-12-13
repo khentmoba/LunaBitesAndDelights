@@ -347,6 +347,112 @@ test('F6: mutations fail closed on inconclusive revocation checks; reads stay fa
   }
 });
 
+test('M1: every staff mutation/privilege callable fails closed on an Auth blip; reads stay fail-open', async () => {
+  // Audit M1 (2026-12-13): several mutation paths previously granted
+  // staff privileges on verified claims during an Auth outage. Each
+  // listed callable must now reject `unavailable` when the revocation
+  // check is inconclusive, while the paired read callables still proceed
+  // past the revocation check (they may fail later on the fake store —
+  // anything but `unavailable` proves the check did not block them).
+  const securityMod = require('../lib/util/security');
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  securityMod.enforceFixedWindowRateLimit = async () => undefined;
+  const orig = authMod.getAuth;
+  const origWarn = logger.warn;
+  const origError = logger.error;
+  logger.warn = () => {};
+  logger.error = () => {};
+  authMod.getAuth = () => ({
+    verifyIdToken: async () => {
+      const err = new Error('blip');
+      err.code = 'auth/internal-error';
+      throw err;
+    },
+  });
+  const blip = { authorization: 'Bearer blip-token' };
+  const staff = (data = {}) => ({
+    auth: { uid: 'staff_admin', token: { role: 'admin' } },
+    data,
+    rawRequest: { headers: blip },
+  });
+  try {
+    const cases = [
+      ['updateOrderStatus', require('../lib/orders/kds').updateOrderStatus, { orderId: 'ord1', status: 'Ready' }],
+      ['updateFeedbackStatus', require('../lib/feedback/notes').updateFeedbackStatus, { noteId: 'n1', status: 'resolved' }],
+      ['resolvePaymentException', require('../lib/payments/payment_exceptions').resolvePaymentException, { sessionId: 'cs_1' }],
+      ['triggerManualReport', require('../lib/reporting/manual_report').triggerManualReport, {}],
+      ['sendOrderNotification', require('../lib/orders/send_notification').sendOrderNotification, { orderDocId: 'ord1' }],
+      // Review D1: submitFeedback's only staff privilege is the rate-limit
+      // exemption, but it is still a write callable — same fail-closed rule.
+      ['submitFeedback', require('../lib/feedback/notes').submitFeedback, { message: 'x' }],
+    ];
+    for (const [name, fn, data] of cases) {
+      await assert.rejects(
+        () => fn.run(staff(data)),
+        (err) => err && err.code === 'unavailable',
+        `${name} must fail closed during an Auth outage`,
+      );
+    }
+    // Mixed-audience privilege paths: a staff claim buys POS PAID + fee
+    // privileges (placeOrder/checkout) and proof bypass (verify) — all
+    // must fail closed only when the claim is present.
+    const { placeOrder } = require('../lib/orders/place_order');
+    await assert.rejects(
+      () => placeOrder.run(staff({ items: [] })),
+      (err) => err && err.code === 'unavailable',
+      'placeOrder staff privileges must fail closed during an Auth outage',
+    );
+    const { createCheckoutSession } = require('../lib/payments/create_checkout');
+    await assert.rejects(
+      () => createCheckoutSession.run(staff({ orderDocId: 'ord1' })),
+      (err) => err && err.code === 'unavailable',
+      'createCheckoutSession staff privileges must fail closed during an Auth outage',
+    );
+    const { verifyCheckoutPayment } = require('../lib/payments/verify_payment');
+    await assert.rejects(
+      () => verifyCheckoutPayment.run(staff({ orderDocId: 'ord1', checkoutSessionId: 'cs_1' })),
+      (err) => err && err.code === 'unavailable',
+      'verifyCheckoutPayment staff privileges must fail closed during an Auth outage',
+    );
+    // Reads keep the fail-open posture: getActiveOrders,
+    // getCustomerFeedback and getPaymentExceptions must NOT reject
+    // `unavailable` from the revocation check during the same outage.
+    const { getActiveOrders } = require('../lib/orders/kds');
+    await assert.rejects(
+      () => getActiveOrders.run(staff({})),
+      (err) => err && err.code !== 'unavailable',
+      'getActiveOrders (read) must stay fail-open during an Auth outage',
+    );
+    const { getCustomerFeedback } = require('../lib/feedback/notes');
+    await assert.rejects(
+      () => getCustomerFeedback.run(staff({})),
+      (err) => err && err.code !== 'unavailable',
+      'getCustomerFeedback (read) must stay fail-open during an Auth outage',
+    );
+    const { getPaymentExceptions } = require('../lib/payments/payment_exceptions');
+    await assert.rejects(
+      () => getPaymentExceptions.run(staff({})),
+      (err) => err && err.code !== 'unavailable',
+      'getPaymentExceptions (read) must stay fail-open during an Auth outage',
+    );
+    // Anonymous customers never reach the revocation check at all:
+    // placeOrder without a staff claim proceeds past it (fails later on
+    // payload validation, never with the revocation `unavailable`).
+    const anon = { data: { items: [] }, rawRequest: { headers: blip } };
+    await assert.rejects(
+      () => placeOrder.run(anon),
+      (err) => err && err.code !== 'unavailable',
+      'anonymous placeOrder must not be blocked by the staff revocation check',
+    );
+  } finally {
+    authMod.getAuth = orig;
+    logger.warn = origWarn;
+    logger.error = origError;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    resetMissingBearerTokenWarning();
+  }
+});
+
 test('isTokenRevokedError and extractBearerToken helpers', () => {
   assert.equal(isTokenRevokedError({ code: 'auth/id-token-revoked' }), true);
   assert.equal(isTokenRevokedError({ code: 'auth/user-not-found' }), true);

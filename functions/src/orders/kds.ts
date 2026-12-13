@@ -604,7 +604,7 @@ export const getActiveOrders = onCall({ timeoutSeconds: 120 }, async (request) =
 // 120s: the client allows 150s (kds.ts) — a cold instance that commits
 // near the timeout must not read as "failed" to staff.
 export const updateOrderStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
-  await requireStaffAsync(request); // #6 + #7 (+ live-session revocation, P1-3)
+  await requireStaffAsync(request, { failClosedOnInconclusive: true }); // #6 + #7 (+ live-session revocation, P1-3)
   const orderId = validDocId(request.data?.orderId, 'orderId'); // #13
   const status = cleanStr(request.data?.status, 32, 'status'); // #14
   if (!VALID_STATUSES.includes(status)) throw new HttpsError('invalid-argument', 'Invalid status'); // #8

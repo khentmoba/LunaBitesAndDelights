@@ -34,7 +34,7 @@ export const verifyCheckoutPayment = onCall(
     // A staff claim here buys rate-limit exemption and order-proof bypass, so
     // enforce live-session revocation exactly like requireStaffAsync (see
     // placeOrder) — a revoked token must fail closed, not coast to expiry.
-    if (isStaff) await verifySessionNotRevoked(request);
+    if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
     if (!isStaff) {
       await enforceFixedWindowRateLimit(
@@ -57,23 +57,34 @@ export const verifyCheckoutPayment = onCall(
     }
 
     const { orderRef, orderData } = await requireOrderDoc(orderDocId);
-    // Already-PAID short-circuit BEFORE the access check (review round 1,
-    // D3): paymentStatus is server-written by settlement, so a PAID order
-    // reports PAID without the session ever being re-checked (the webhook
-    // may have settled a session that has since rotated out of the bounded
-    // retention list) — and a shopper who paid but whose handoff proof went
-    // stale must still reach the receipt instead of a permission-denied
-    // that the GCash page could misread as "safe to cancel". No PII leaves
-    // here: the caller already holds the doc id. The access check below
-    // still gates every session fetch/settle path.
-    if (orderData.paymentStatus === 'PAID') {
-      return { paid: true, paymentStatus: 'PAID' };
-    }
+    // Already-PAID short-circuit (review round 1, D3): paymentStatus is
+    // server-written by settlement, so a PAID order reports PAID without
+    // the session ever being re-checked (the webhook may have settled a
+    // session that has since rotated out of the bounded retention list) —
+    // and a shopper who paid but whose handoff proof went stale must still
+    // reach the receipt instead of a permission-denied that the GCash page
+    // could misread as "safe to cancel". No PII leaves here: the caller
+    // already holds the doc id. Audit L1 (2026-12-13): the short-circuit
+    // now still requires the order access proof when the order carries a
+    // statusToken — the GCash page sends it whenever its handoff carries
+    // one (the normal path: orderId + statusToken on every verify poll),
+    // so a paid customer is unaffected in the common case, while a bare
+    // doc-id holder can no longer learn PAID status. Trade-off (review
+    // D3): a token-bearing PAID order whose handoff lost its token now
+    // reads as permission-denied and falls into the cancel flow (order
+    // stays PAID server-side; no money lost) — accepted, since the
+    // alternative leaks PAID status to any doc-id holder. Legacy orders
+    // without a token keep the display-number fallback via
+    // requireOrderAccess. The access check below also gates every
+    // session fetch/settle path.
     requireOrderAccess(role, !!request.auth?.uid, orderDocId, orderData, {
       orderId: d.orderId,
       idempotencyKey: d.idempotencyKey,
       statusToken: typeof d.statusToken === 'string' ? d.statusToken : undefined,
     });
+    if (orderData.paymentStatus === 'PAID') {
+      return { paid: true, paymentStatus: 'PAID' };
+    }
     // No pre-fetch list gate: a session rotated out of the bounded list (and
     // not primary/initial) stays settleable here because the metadata check
     // after the API fetch below proves the binding authoritatively.

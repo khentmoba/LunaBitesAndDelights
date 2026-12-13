@@ -108,7 +108,14 @@ test('submitFeedback dedupes a retried note by idempotency key and rejects key r
     },
   };
   firestoreMod.getFirestore = () => fakeDb;
+  // Audit M1/D1: submitFeedback fails closed on inconclusive revocation
+  // checks, so the staff seam carries a live bearer (Auth mocked to
+  // resolve) — as production callFn traffic does.
+  const authMod = require('firebase-admin/auth');
+  const origGetAuth = authMod.getAuth;
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_anna' }) });
   const staffAuth = { uid: 'staff_anna', token: { role: 'staff' } };
+  const staffHeaders = { authorization: 'Bearer live-token' };
   const payload = {
     category: 'bug',
     message: 'Checkout button lagged',
@@ -120,7 +127,7 @@ test('submitFeedback dedupes a retried note by idempotency key and rejects key r
     idempotencyKey: 'test-retry-key-0001',
   };
   try {
-    const first = await submitFeedback.run({ data: payload, auth: staffAuth, rawRequest: { headers: {} } });
+    const first = await submitFeedback.run({ data: payload, auth: staffAuth, rawRequest: { headers: staffHeaders } });
     assert.equal(first.success, true);
     assert.equal(first.duplicate, undefined);
     assert.equal(store.size, 1);
@@ -130,7 +137,7 @@ test('submitFeedback dedupes a retried note by idempotency key and rejects key r
     const retry = await submitFeedback.run({
       data: { ...payload, viewport: '844x390' },
       auth: staffAuth,
-      rawRequest: { headers: {} },
+      rawRequest: { headers: staffHeaders },
     });
     assert.equal(retry.success, true);
     assert.equal(retry.duplicate, true);
@@ -141,13 +148,14 @@ test('submitFeedback dedupes a retried note by idempotency key and rejects key r
       submitFeedback.run({
         data: { ...payload, message: 'A different note entirely' },
         auth: staffAuth,
-        rawRequest: { headers: {} },
+        rawRequest: { headers: staffHeaders },
       }),
       /Idempotency key was already used for a different note/,
     );
     assert.equal(store.size, 1);
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = origGetAuth;
   }
 });
 

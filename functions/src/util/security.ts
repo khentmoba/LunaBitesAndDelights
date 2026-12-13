@@ -85,18 +85,27 @@ export function isTokenExpiredOrInvalidError(err: unknown): boolean {
   // validate here at all. That is an environment limit, not a dead token;
   // production never runs under an emulator. Same reasoning for the
   // expired case: an emulator token past `exp` is still a test seam token.
-  // The Functions emulator does not export FIREBASE_AUTH_EMULATOR_HOST to
-  // the functions process (it sets FIREBASE_CONFIG / GCLOUD_PROJECT), so
-  // detect any emulator host env — all are unset in production.
+  if (isEmulatorEnvironment()) return false;
+  return true;
+}
+
+/**
+ * True under a local emulator (Auth/Firestore/Functions) or a `demo-*`
+ * project — environments where `verifyIdToken` with revocation checking
+ * cannot validate at all (unsigned emulator tokens are rejected with
+ * `auth/argument-error` even when well-formed). Production never sets
+ * these. Centralized so every revocation fallback below carves out the
+ * emulator the same way {@link isTokenExpiredOrInvalidError} does.
+ */
+export function isEmulatorEnvironment(): boolean {
   const emulatorEnvKeys = [
     'FIREBASE_AUTH_EMULATOR_HOST',
     'FIREBASE_DATABASE_EMULATOR_HOST',
     'FIRESTORE_EMULATOR_HOST',
     'FUNCTIONS_EMULATOR',
   ];
-  if (emulatorEnvKeys.some((k) => (process.env[k] ?? '').trim().length > 0)) return false;
-  if ((process.env.GCLOUD_PROJECT ?? '').startsWith('demo-')) return false;
-  return true;
+  if (emulatorEnvKeys.some((k) => (process.env[k] ?? '').trim().length > 0)) return true;
+  return (process.env.GCLOUD_PROJECT ?? '').startsWith('demo-');
 }
 
 /** Extracts the raw callable bearer token from `Authorization: Bearer …`, '' when absent. */
@@ -231,7 +240,12 @@ export async function verifySessionNotRevoked(request: CallableRequest, opts?: R
     // always carries one, so a header-less mutation request is either a
     // test seam (which must stub a live token) or a stripped-header proxy
     // — both must not reach a write. Reads keep the warn-and-proceed seam.
-    if (failClosed) {
+    // Emulator carve-out (audit M1 follow-up): under a local emulator the
+    // revocation re-check cannot validate unsigned tokens at all, so the
+    // claim the framework decoded IS the authentication there — the same
+    // carve-out isTokenExpiredOrInvalidError applies. Production sets no
+    // emulator env, so this branch is unreachable live.
+    if (failClosed && !isEmulatorEnvironment()) {
       throw new HttpsError('unavailable', 'Session check unavailable. Try again shortly.');
     }
     return;
@@ -252,7 +266,12 @@ export async function verifySessionNotRevoked(request: CallableRequest, opts?: R
     // count sustained inconclusives so an Auth outage is visible as a rate,
     // not silent privilege retention (missing-bearer counts the same way).
     recordInconclusiveCheck('auth-blip');
-    if (failClosed) {
+    // Emulator carve-out (audit M1 follow-up): verifyIdToken can never
+    // validate an unsigned emulator token, so under an emulator the
+    // framework-decoded claim is the authentication — proceed (with the
+    // inconclusive counter above still recording it). Production has no
+    // emulator env, so fail-closed mutations still reject live.
+    if (failClosed && !isEmulatorEnvironment()) {
       throw new HttpsError('unavailable', 'Session check unavailable. Try again shortly.');
     }
     logger.warn('Staff token revocation check inconclusive; proceeding on verified claims', err);
@@ -570,6 +589,34 @@ export async function enforceFixedWindowRateLimit(
   message = 'Too many requests. Please try again shortly.',
 ): Promise<number> {
   return updateFixedWindow(key, windowMs, { max: maxRequests, message });
+}
+
+/**
+ * Read-only counterpart of {@link enforceFixedWindowRateLimit}: throws
+ * `resource-exhausted` when the bucket's live window is already saturated,
+ * but charges NOTHING (zero writes). Only meaningful against a bucket
+ * some OTHER path charges (an unchecked bucket can never saturate — the
+ * audit M3 valid-poll check against the never-charged per-order bucket
+ * was exactly that dead guard, removed in review D2). Unused today;
+ * retained as a tested utility for a future charge-elsewhere/check-here
+ * limiter.
+ */
+export async function checkFixedWindowRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  message = 'Too many requests. Please try again shortly.',
+): Promise<void> {
+  const db = getFirestore();
+  const ref = db.collection('rate_limits').doc(hashToken(key));
+  const snap = await ref.get();
+  if (!snap.exists) return;
+  const d = snap.data()!;
+  const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
+  const count = typeof d.count === 'number' ? d.count : 0;
+  if (Date.now() - windowStart < windowMs && count >= maxRequests) {
+    throw new HttpsError('resource-exhausted', message);
+  }
 }
 
 /** Records one failure into a fixed-window budget; returns the charged windowStart. */

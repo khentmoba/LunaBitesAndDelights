@@ -1013,7 +1013,7 @@ export const sendOrderNotification = onCall(
   // delivery send (~86s budget); see TELEGRAM_DELIVERY_BUDGET_MS.
   { secrets: [telegramToken, telegramChatIds, googleMapsApiKey], timeoutSeconds: TELEGRAM_SEND_TIMEOUT_SECONDS },
   async (request) => {
-    await requireStaffAsync(request);
+    await requireStaffAsync(request, { failClosedOnInconclusive: true });
 
     const d = request.data || {};
     const orderDocId =
