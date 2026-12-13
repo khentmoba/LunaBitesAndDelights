@@ -33,7 +33,11 @@ import { feesTotalOf, normalizeStoredFees } from '../orders/fees';
 
 const PAYMONGO_API = 'https://api.paymongo.com/v2/checkout_sessions';
 const CHECKOUT_REUSE_MS = 45 * 60 * 1000;
-const CHECKOUT_CREATE_LEASE_MS = 15 * 1000;
+// The lease must outlive the whole create leg (10s PayMongo POST timeout +
+// persist transaction retries) with margin, or a concurrent caller re-claims
+// it mid-flight and both POSTs mint orphaned sessions. 60s ≪ the 45-minute
+// reuse window, so a crashed claimant's lease still lapses quickly.
+const CHECKOUT_CREATE_LEASE_MS = 60 * 1000;
 const CHECKOUT_RATE_WINDOW_MS = 5 * 60 * 1000;
 const CHECKOUT_RATE_MAX = 30;
 const CHECKOUT_SESSION_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -463,6 +467,10 @@ export async function persistCheckoutSession(
       // Paid between the POST and persist: do not revive AWAITING_PAYMENT on
       // a settled order; the caller reports alreadyPaid so the shopper
       // reaches the receipt instead of bouncing back with a live cart.
+      // Clear the creation lease like the other persist branches: the caller
+      // returns success from here (the catch-only release never runs), so
+      // leaving it set would make a fast retry hit `in_flight` spuriously.
+      tx.set(orderRef, { checkoutCreatingAt: null }, { merge: true });
       return {
         sessionId: typeof current.checkoutSessionId === 'string' ? current.checkoutSessionId : '',
         checkoutUrl: '',

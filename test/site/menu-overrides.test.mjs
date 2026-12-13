@@ -492,23 +492,28 @@ test('built storefront and full menu pages inject custom items into matching sec
 test('built storefront applies lazy custom-item photos from the full doc on first peek', async () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-  const customFields = (withPhoto) => ({
+  const freshImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJgggABDw==';
+  // updatedAt stamps every staff mutation (same-id photo replace included);
+  // the photo mirror fingerprints id@updatedAt:hasImage like the kiosk so a
+  // replaced photo cannot hide behind a warm mirror for 10 minutes (B3).
+  const customFields = (withPhoto, updatedAt = '2026-12-04T06:00:00.000Z', img = validImg) => ({
     name: { stringValue: 'Iced Matcha Cooler' },
     price: { integerValue: '59' },
     sectionId: { stringValue: 'drinks' },
     subGroupId: { stringValue: 'header_coolers' },
     ...(withPhoto
-      ? { imageDataUrl: { stringValue: validImg } }
+      ? { imageDataUrl: { stringValue: img } }
       : { hasImage: { booleanValue: true } }),
     createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+    updatedAt: { stringValue: updatedAt },
   });
-  const docFor = (withPhoto) => ({
+  const docFor = (withPhoto, updatedAt, img) => ({
     fields: {
       items: { mapValue: { fields: {} } },
       customItems: {
         mapValue: {
           fields: {
-            custom_matcha1: { mapValue: { fields: customFields(withPhoto) } },
+            custom_matcha1: { mapValue: { fields: customFields(withPhoto, updatedAt, img) } },
           },
         },
       },
@@ -573,8 +578,41 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(row2.getAttribute('data-photo'), validImg, 'mirrored photo applies on the second load');
   assert.equal(fullFetches2, 0, 'second load answers the peek from the mirror, not the network');
+
+  // B3: staff replaces the photo under the same id — the slim doc now carries
+  // a newer updatedAt, so the warm mirror must miss and the peek must fetch
+  // the fresh bytes instead of serving the stale photo until the TTL lapses.
+  const dom3 = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const w3 = dom3.window;
+  w3.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  w3.sessionStorage.setItem('luna.storefront.photos', savedMirror);
+  let fullFetches3 = 0;
+  w3.fetch = async (input) => {
+    const url = String(input);
+    if (!url.includes('menuPublic')) fullFetches3 += 1;
+    return {
+      ok: true,
+      json: async () => (url.includes('menuPublic')
+        ? docFor(false, '2026-12-05T06:00:00.000Z')
+        : docFor(true, '2026-12-05T06:00:00.000Z', freshImg)),
+    };
+  };
+  w3.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const row3 = w3.document.querySelector('.row[data-pick="custom_matcha1"]');
+  assert.ok(row3, 'custom row injected after the same-id photo replace');
+  assert.equal(
+    row3.getAttribute('data-photo-updated'),
+    '2026-12-05T06:00:00.000Z',
+    'the row carries the slim updatedAt for the mirror fingerprint',
+  );
+  row3.querySelector('.row__peek').dispatchEvent(new w3.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row3.getAttribute('data-photo'), freshImg, 'replaced photo loads fresh, not the stale mirror bytes');
+  assert.equal(fullFetches3, 1, 'stale mirror is bypassed after a same-id replace');
   dom.window.close();
   dom2.window.close();
+  dom3.window.close();
 });
 
 test('fetchMenuConfig single-flights concurrent cache callers and caches the shared result', async () => {

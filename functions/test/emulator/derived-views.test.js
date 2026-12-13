@@ -131,6 +131,19 @@ test('trigger mirrors orders and keeps daily stats exact', async () => {
   console.log(JSON.stringify({ timings: log, dailyStats: stats, report: fromStats.summary }, null, 2));
 });
 
+test('backfill fingerprint projection keeps updateTime (P1)', async () => {
+  // fingerprintOrders projects with .select() (no fields = name only): the
+  // drift fingerprint consumes id + updateTime, so this pins that updateTime
+  // survives projection against a real Firestore before it is relied on.
+  const { fingerprintOrders } = require('../../scripts/backfill-derived-views');
+  await db.doc('orders/fp1').set(order({ orderId: 'LU-FP1' }));
+  const fp = await fingerprintOrders(db);
+  assert.match(fp, /^[0-9]+:[0-9]+$/, 'fingerprint covers every projected order');
+  const projected = await db.collection('orders').select().get();
+  assert.ok(projected.docs[0].updateTime instanceof Timestamp, 'updateTime survives .select() projection');
+  await db.doc('orders/fp1').delete();
+});
+
 test('backfill rebuilds dailyStats and the mirror from orders alone', async () => {
   const { backfill } = require('../../scripts/backfill-derived-views');
   const before = await call('getLifetimeSalesReport', {});
