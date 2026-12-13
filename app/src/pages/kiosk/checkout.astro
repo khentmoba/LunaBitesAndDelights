@@ -262,7 +262,7 @@ import { openFeeSheet } from '../../kiosk/fee-sheet';
 import { feesTotal, normalizeFeeList, sameFeeList, type OrderFee } from '../../kiosk/fees';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
-import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, resolveStaffCheckoutSync, save, type CheckoutDraft } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, resolveStaffCheckoutSync, save, storageWorks, type CheckoutDraft } from '../../kiosk/handoff';
 import { menuItems } from '../../data/menu';
 import { submitCheckoutOrder } from '../../kiosk/checkout-submit';
 import {
@@ -311,6 +311,25 @@ let isStaff = false;
  * key of a timed-out submit and duplicate the order on retry.
  */
 let staffResolved = false;
+/**
+ * B5: a stored staff user exists but the role has not resolved yet (the
+ * Auth SDK is still loading). Until `syncStaff` first runs the form renders
+ * as customer checkout — Walk-In/Others tiles and fees hidden, phone/name
+ * enforced — so a staffer walking straight to POS checkout on a cold/slow
+ * tablet hits phone-validation errors against what should be an
+ * optional-POS-field form. `renderForm` disables Confirm in that window;
+ * it clears automatically on first resolution. Stays false when no stored
+ * staff user exists, so ordinary customers are never gated.
+ */
+let staffHintYes = false;
+/**
+ * D13: true until `hasStoredStaffUser()` settles. The hint read is fast
+ * (its own 2s deadline bounds it), and the non-stored path settles
+ * `staffResolved` immediately, so holding Confirm until the hint answers
+ * costs ordinary customers one IDB read while closing the pre-hint window
+ * where a fast Enter/tap submitted through the customer-shaped POS form.
+ */
+let staffHintPending = true;
 let phoneTouched = false;
 
 function setPhoneDescribedBy(showError: boolean) {
@@ -482,7 +501,9 @@ function renderForm() {
   phoneInput.readOnly = loading;
   addressInput.readOnly = loading;
   confirmBtn.classList.toggle('is-blocked', blocked);
-  confirmBtn.disabled = blocked || loading;
+  // B5: while a stored staff user's role is still resolving, hold Confirm
+  // so the staffer is not submitted through the customer-shaped form.
+  confirmBtn.disabled = blocked || loading || staffHintPending || (staffHintYes && !staffResolved);
   confirmBtn.setAttribute('aria-busy', String(loading));
   if (loading) confirmBtn.innerHTML = '<span class="spinner" role="img" aria-label="Placing your order"></span>';
   else confirmBtn.textContent = draft.orderType === 'Walk-In' || draft.orderType === 'Others' ? 'CONFIRM POS ORDER' : draft.orderType === 'Pickup' ? 'CONFIRM PICKUP ORDER' : 'PLACE DELIVERY ORDER';
@@ -664,6 +685,13 @@ document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('clic
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
+  // D5: `disabled` alone is not a gate — Enter-key submission and stale
+  // renders can still reach submit(). Hold the form while a stored staff
+  // user's role is unresolved, exactly as renderForm holds Confirm.
+  if (staffHintPending || (staffHintYes && !staffResolved)) {
+    snack('Checking staff session — please wait a moment and try again.', { color: PINK });
+    return;
+  }
   if (!loading) void submit();
 });
 
@@ -766,6 +794,15 @@ async function submit() {
 
 cart.subscribe(renderCart);
 window.addEventListener('pageshow', restore);
+// R1: with storage blocked, `save()` no-ops silently — the order still
+// places server-side, but the receipt page finds nothing and bounces to
+// the menu with no confirmation or order number. Warn before that happens.
+if (!storageWorks()) {
+  // D7: there is no order number yet to screenshot — with storage blocked
+  // the receipt page bounces to the menu after placing. Point at what the
+  // shopper can actually capture now and show staff.
+  snack('Your order can’t be saved on this device, so there will be no receipt screen. Screenshot your order details before confirming and show them to staff after ordering.', { color: ERROR, seconds: 6 });
+}
 let pendingStaff: boolean | null = null;
 /** Applies a staff change deferred while a submit was in flight. */
 function consumePendingStaff() {
@@ -795,6 +832,9 @@ function syncStaff(next: boolean) {
 }
 // Only a browser holding a staff user loads Firebase to confirm the role claim.
 void hasStoredStaffUser().then(async (stored) => {
+  staffHintPending = false;
+  staffHintYes = stored;
+  if (stored) renderForm();
   if (!stored) {
     // No staff session will ever resolve here: settle as non-staff so the
     // deferred pendingCart check in restore() runs on this pass.
@@ -802,9 +842,22 @@ void hasStoredStaffUser().then(async (stored) => {
     restore();
     return;
   }
+  // D5/D12: bound the whole staff-resolution wait — including the dynamic
+  // session import, which can hang on a flaky chunk load — before awaiting
+  // it. On timeout resolve as customer (the server still rejects any staff
+  // claim, so this is fail-closed) and let restore() run the deferred
+  // pendingCart check. A later syncStaff still applies if the SDK answers.
+  setTimeout(() => {
+    if (!staffResolved) {
+      staffResolved = true;
+      restore();
+      renderForm();
+    }
+  }, 5000);
   const { watchStaff } = await import('../../staff/session');
   watchStaff((staff) => syncStaff(staff !== null));
 }).catch(() => {
+  staffHintPending = false;
   staffResolved = true;
   restore();
 });

@@ -48,8 +48,13 @@ export function gate(root: HTMLElement): void {
   let identity: Staff | null = cachedStaff();
   let authSpoke = false;
 
-  /** Ends the session's screen and drops the payloads it left behind. */
-  const leaveScreen = () => {
+  /**
+   * Drops the previous operator's leftovers: staff caches, POS cart and
+   * checkout draft. With `dropCustomerHandoffs`, also the durable
+   * receipt/GCash handoffs — only a real screen→login transition does that
+   * (see `show`); a cold arrival preserves those for the customer (B1/D6).
+   */
+  const leaveScreen = (dropCustomerHandoffs: boolean) => {
     stopRouter();
     // The screen's teardown writes its last payload, so this runs after it.
     clearStaffCaches();
@@ -65,12 +70,21 @@ export function gate(root: HTMLElement): void {
       // lines; nothing more can be done without storage access.
     }
     save(DRAFT, null);
-    save(PENDING, null);
-    save(RECEIPT, null);
+    if (dropCustomerHandoffs) {
+      save(PENDING, null);
+      save(RECEIPT, null);
+    }
   };
 
   const show = (want: 'login' | 'screen') => {
     if (want === shown) return;
+    // Only a real screen→login transition (logout / forced expiry) drops
+    // the customer handoffs. A cold signed-out arrival at /staff/ paints
+    // login from `shown === null` and must not wipe a customer's durable
+    // receipt/GCash pending the kiosk flow left behind (B1) — but a
+    // previous operator's POS cart, draft and staff caches still clear
+    // (D6), so nothing inherited survives into the next sign-in.
+    const wasScreen = shown === 'screen';
     shown = want;
     closeAllDialogs();
     disposeLogin?.();
@@ -79,7 +93,7 @@ export function gate(root: HTMLElement): void {
     if (want === 'screen') {
       startRouter(root, currentStaff);
     } else {
-      leaveScreen();
+      leaveScreen(wasScreen);
       disposeLogin = mountLogin(root) ?? null;
     }
   };
@@ -115,7 +129,7 @@ export function gate(root: HTMLElement): void {
     } else if (identity?.username !== staff.username || identity?.role !== staff.role) {
       // A different staff member is already drawn into the mounted screen's
       // header, and the previous one's orders and notes are in the cache.
-      leaveScreen();
+      leaveScreen(true);
       startRouter(root, currentStaff);
     }
     identity = staff;

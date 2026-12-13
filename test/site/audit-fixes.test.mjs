@@ -202,7 +202,7 @@ test('sendOrderNotification reference mismatch is not permission-denied (must no
 
 test('kiosk menu and cart surface a failed live-menu refresh instead of silently trusting base prices', () => {
   const menuSrc = readSrc('../../app/src/pages/kiosk/menu.astro');
-  assert.match(menuSrc, /fetchPublicMenuConfig\(fetch, \{ throwOnError: true \}\)/, 'menu paints from the slim public doc first');
+  assert.match(menuSrc, /fetchPublicMenuConfig\(fetch, \{ throwOnError: true, \.\.\.\(opts\.bypassCache \? \{ bypassCache: true \} : \{\}\) \}\)/, 'menu paints from the slim public doc first (B2: refresh passes bypassCache through)');
   assert.match(menuSrc, /fetchMenuConfig\(fetch, undefined, \{ throwOnError: true \}\)/, 'custom-item photos still load lazily from the full doc');
   assert.match(menuSrc, /data-config-warn/);
   assert.match(menuSrc, /Live prices unavailable/);
@@ -376,6 +376,72 @@ test('storefront override fetches clear their abort timers when the fetch settle
     assert.match(src, /\.finally\(function\(\)\{if\(t\)clearTimeout\(t\)\}\)/, `${file} clears the 8s abort timer`);
     assert.match(src, /var t=c\?setTimeout/, `${file} keeps the timer id`);
   }
+});
+
+test('B2: kiosk menu refreshes live prices/stock on bfcache restore and tab-visible', () => {
+  const src = readSrc('../../app/src/pages/kiosk/menu.astro');
+  assert.match(src, /const refreshLiveConfig = \(\) => \{/, 'menu defines a throttled live-config refresh');
+  assert.match(src, /overridesReady = fetchLiveConfig\(\{ bypassCache: true \}\);/, 'refresh re-fetches bypassing the slim cache');
+  assert.match(src, /addEventListener\('pageshow', \(e\) => \{ if \(e\.persisted\) refreshLiveConfig\(\); \}\);/, 'bfcache restore triggers the refresh');
+  assert.match(src, /addEventListener\('visibilitychange', \(\) => \{ if \(!document\.hidden\) refreshLiveConfig\(\); \}\);/, 'tab-visible triggers the refresh');
+  assert.match(src, /if \(now - lastLiveFetchAt < 30_000\) return;/, 'refresh is throttled, not per-event');
+  assert.match(src, /let lastLiveFetchAt = 0;/, 'the throttle starts unanchored so the first restore/visible always refreshes (D11)');
+});
+
+test('B3: storefront override scripts refresh prices/stock on bfcache restore and tab-visible', () => {
+  for (const file of ['home-overrides.js', 'menu-overrides.js']) {
+    const src = readSrc(`../../app/src/storefront/${file}`);
+    assert.match(src, /var loadOverrides=function\(bypass\)\{var cachedSlim=bypass\?null:readSlimCache\(\);/, `${file} initial load honors the slim cache, refresh bypasses it`);
+    assert.match(src, /var refreshOverrides=function\(\)\{var now=Date\.now\(\);if\(now-lastSlimFetchAt<60000\)return;lastSlimFetchAt=now;loadOverrides\(true\)\}/, `${file} refresh is throttled`);
+    assert.match(src, /addEventListener\('pageshow',function\(e\)\{if\(e\.persisted\)refreshOverrides\(\)\}\);/, `${file} bfcache restore triggers the refresh`);
+    assert.match(src, /addEventListener\('visibilitychange',function\(\)\{if\(!document\.hidden\)refreshOverrides\(\)\}\)/, `${file} tab-visible triggers the refresh`);
+    assert.match(src, /if\(e\.persisted\)refreshOverrides\(\)/, `${file} persisted pageshow triggers the refresh`);
+  }
+});
+
+test('B3: storefront override refresh re-shows restocked rows and never duplicates custom rows', () => {
+  for (const file of ['home-overrides.js', 'menu-overrides.js']) {
+    const src = readSrc(`../../app/src/storefront/${file}`);
+    assert.match(src, /if\(li\.style\.display==='none'\)\{li\.style\.display='';li\.removeAttribute\('aria-hidden'\)/, `${file} a restocked row is unhidden on refresh`);
+    // D2: existing custom rows are updated (repriced / hidden when OOS),
+    // never skipped wholesale; the section loop restores containers too.
+    assert.match(src, /var it=null;for\(var k=0;k<list\.length;k\+\+\)\{if\(list\[k\]&&list\[k\]\.id===id\)\{it=list\[k\];break\}\}/, `${file} looks up the fresh custom entry for an existing row`);
+    assert.match(src, /if\(!it\|\|it\.oos\|\|it\.price<=0\|\|it\.name\.length<2\)\{li\.style\.display='none';li\.setAttribute\('aria-hidden','true'\)/, `${file} hides a custom row that went out of stock (or was deleted)`);
+    assert.match(src, /if\(any\)\{if\(ul\.style\.display==='none'\)ul\.style\.display='';/, `${file} unhides a section container when a row is visible again`);
+    assert.match(src, /if\(!id\|\|id\.indexOf\('custom_'\)!==0\)return;/, `${file} deleted custom_* rows fall through to the hide branch (D8)`);
+    assert.match(src, /prev\.style\.display='';prev=prev\.previousElementSibling/, `${file} restores the section note alongside the container`);
+  }
+  assert.match(
+    readSrc('../../app/src/storefront/home-overrides.js'),
+    /var pr0=li\.querySelector\('\.row__price'\);if\(pr0&&pr0\.textContent!=='\\u20b1'\+it\.price\)\{pr0\.textContent='\\u20b1'\+it\.price;changed=!0\}/,
+    'home-overrides reprices an existing custom row on refresh',
+  );
+  assert.match(
+    readSrc('../../app/src/storefront/menu-overrides.js'),
+    /var pr=li\.querySelector\('\.row__price'\);if\(pr\)pr\.textContent='\\u20b1'\+it\.price\}/,
+    'menu-overrides reprices an existing custom row on refresh',
+  );
+});
+
+test('R1: checkout and GCash warn before placing/paying when storage cannot persist the handoff', () => {
+  const checkout = readSrc('../../app/src/pages/kiosk/checkout.astro');
+  assert.match(checkout, /if \(!storageWorks\(\)\) \{/, 'checkout probes storage on mount');
+  assert.match(checkout, /Screenshot your order details before confirming and show them to staff/, 'checkout warns the shopper to screenshot order details before confirming (D7)');
+
+  const gcash = readSrc('../../app/src/pages/kiosk/gcash.astro');
+  assert.match(gcash, /const storageBlocked = !storageWorks\(\);/, 'GCash probes storage on mount');
+  assert.match(gcash, /screenshot this order number now\. You won’t see a receipt screen after paying/, 'GCash warns in the always-visible summary, not the cleared alert (D1)');
+});
+
+test('B5: POS checkout confirm stays disabled until the staff role resolves', () => {
+  const src = readSrc('../../app/src/pages/kiosk/checkout.astro');
+  assert.match(src, /let staffHintYes = false;/, 'checkout tracks the stored-staff hint separately from resolution');
+  assert.match(src, /confirmBtn\.disabled = blocked \|\| loading \|\| staffHintPending \|\| \(staffHintYes && !staffResolved\);/, 'confirm is gated while the staff hint is pending and while a stored staff user’s role is unresolved (D13)');
+  assert.match(src, /let staffHintPending = true;/, 'the hint-pending hold starts engaged');
+  assert.match(src, /staffHintPending = false;\s+staffHintYes = stored;/, 'the hint settles the hold as soon as the probe resolves');
+  assert.match(src, /staffHintYes = stored;\s+if \(stored\) renderForm\(\);/, 'the hint applies as soon as the stored-user probe resolves');
+  assert.match(src, /if \(staffHintPending \|\| \(staffHintYes && !staffResolved\)\) \{\s+snack\('Checking staff session/, 'submit() re-checks the gate instead of trusting the disabled attribute (D5/D13)');
+  assert.match(src, /setTimeout\(\(\) => \{\s+if \(!staffResolved\) \{\s+staffResolved = true;/, 'a hung staff verification resolves as customer after a bounded wait (D5)');
 });
 
 test('PERF-4: storefront override scripts cache the slim config in sessionStorage', () => {

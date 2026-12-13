@@ -91,6 +91,34 @@ test('mountReceiptStatus polls getOrderStatus, updates progress, and stops on Co
   }
 });
 
+test('B4: a stopped tracker hides the dead Refresh button on not-found', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><section id="root" hidden></section></body></html>');
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+
+  try {
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountReceiptStatus(root, {
+      docId: 'ord_gone',
+      statusToken: 'abcdef1234567890ABCDEF1234567890',
+      orderType: 'Pickup',
+      pollMs: 60_000,
+      fetchStatus: async () => { throw { code: 'functions/not-found' }; },
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    const refresh = root.querySelector('[data-track-refresh]');
+    // Status is still Pending (non-terminal), but polling stopped, so the
+    // button would be enabled-looking yet inert. It must be hidden, not dead.
+    assert.equal(refresh.hidden, true, 'stopped tracker must hide its dead Refresh button');
+    assert.equal(refresh.disabled, true);
+
+    dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
 test('PERF-3: receipt polling steps up to the slow interval after many successes', async () => {
   // JSDOM documents report `hidden: true` (prerender), which makes
   // mountReceiptStatus refuse to schedule polls — redefine visibility so

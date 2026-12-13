@@ -96,7 +96,7 @@ import '../../kiosk/boot';
 import { cart, peso } from '../../kiosk/cart';
 import { $ } from '../../kiosk/dom';
 import { callFn } from '../../kiosk/firebase';
-import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type CheckoutDraft, type PendingPayment } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, storageWorks, validPending, type CheckoutDraft, type PendingPayment } from '../../kiosk/handoff';
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { verifyPaymentErrorMessage } from '../../kiosk/order';
@@ -388,7 +388,14 @@ if (!validPending(pending)) {
   save(PENDING, null);
   location.replace('/kiosk/checkout/');
 } else {
-  $('[data-summary]').textContent = `Order #${pending.orderId} · ${peso(pending.amount)}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
+  // R1/D1: with storage blocked the pending handoff already vanished (this
+  // page loaded it), and `save(RECEIPT, …)` after payment will no-op too.
+  // The verify-error alert is cleared synchronously by start() and hidden
+  // with [data-ready] during loading, so the warning belongs in the
+  // summary itself — always visible in the ready state.
+  const storageBlocked = !storageWorks();
+  $('[data-summary]').textContent = `Order #${pending.orderId} · ${peso(pending.amount)}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.` +
+    (storageBlocked ? '\n\nYour order can’t be saved on this device — screenshot this order number now. You won’t see a receipt screen after paying.' : '');
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => void cancelAfterVerify(pending)));
   $('[data-review-home]').addEventListener('click', () => location.replace('/'));
   $('[data-open]').addEventListener('click', openPayment);

@@ -124,6 +124,40 @@ export function load<T>(key: string): T | null {
   }
 }
 
+/**
+ * R1: probes whether web storage actually persists on this device. When it
+ * throws (private mode, quota), `save()` no-ops silently and the receipt /
+ * GCash handoffs vanish across pages while the order still exists
+ * server-side — the shopper gets no confirmation screen. Checkout and
+ * GCash call this once on mount and warn up front, mirroring the cart's
+ * persist-failure snack (cart.ts) which the far more consequential
+ * draft/receipt saves never had.
+ */
+export function storageWorks(): boolean {
+  // D4: the durable RECEIPT/PENDING handoffs live in localStorage while the
+  // draft lives in sessionStorage, so probe both — a local-blocked device
+  // must warn that the receipt screen will not appear, and a
+  // session-blocked-only device must not false-warn about it.
+  const probe = (store: Storage | undefined): boolean => {
+    // D9: an accessor that threw leaves the store undefined — that is
+    // blocked storage, not a working one, so fail closed (warn).
+    if (!store) return false;
+    try {
+      const k = 'luna.probe';
+      store.setItem(k, '1');
+      store.removeItem(k);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let session: Storage | undefined;
+  let local: Storage | undefined;
+  try { session = sessionStorage; } catch { session = undefined; }
+  try { local = localStorage; } catch { local = undefined; }
+  return probe(session) && probe(local);
+}
+
 export function save(key: string, value: unknown): void {
   try {
     if (value === null) {
