@@ -3118,7 +3118,11 @@ test('releaseCheckoutCreationLease only clears the lease its own caller claimed'
   assert.strictEqual(first.action, 'create');
 
   // First caller's lease expires mid-flight; a second caller re-claims it.
-  const secondClaimMs = nowMs + 16_000;
+  // The lease is 60s (must outlive the 10s POST + persist retries): a claim
+  // at +16s is still in_flight, only past 60s may a second caller re-claim.
+  const stillFlying = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs + 16_000, 'cs_dead');
+  assert.strictEqual(stillFlying.action, 'in_flight');
+  const secondClaimMs = nowMs + 61_000;
   const second = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, secondClaimMs, 'cs_dead');
   assert.strictEqual(second.action, 'create');
   assert.strictEqual(docState.checkoutCreatingAt, secondClaimMs);
@@ -3128,6 +3132,47 @@ test('releaseCheckoutCreationLease only clears the lease its own caller claimed'
   assert.strictEqual(docState.checkoutCreatingAt, secondClaimMs);
 
   assert.strictEqual(await releaseCheckoutCreationLease(fakeDb, { id: 'ord1' }, secondClaimMs), true);
+  assert.strictEqual(docState.checkoutCreatingAt, null);
+});
+
+test('persistCheckoutSession already-paid branch clears the creation lease', async () => {
+  const { claimCheckoutCreationLease, persistCheckoutSession } = require('../lib/payments/create_checkout');
+  const nowMs = 1_750_000_000_000;
+  const docState = {
+    paymentMethod: 'GCash',
+    paymentStatus: 'AWAITING_PAYMENT',
+    status: 'Pending',
+    checkoutSessionId: 'cs_dead',
+    checkoutUrl: 'https://checkout.paymongo.com/cs_dead',
+    checkoutCreatedAt: nowMs - 60_000,
+  };
+  const fakeDb = {
+    async runTransaction(fn) {
+      return fn({
+        async get() { return { exists: true, data: () => ({ ...docState }) }; },
+        set(_ref, data) { Object.assign(docState, data); },
+      });
+    },
+  };
+
+  const claimed = await claimCheckoutCreationLease(fakeDb, { id: 'ord1' }, nowMs, 'cs_dead');
+  assert.strictEqual(claimed.action, 'create');
+  assert.strictEqual(docState.checkoutCreatingAt, nowMs);
+
+  // The webhook settles the order between the PayMongo POST and persist.
+  docState.paymentStatus = 'PAID';
+  const persisted = await persistCheckoutSession(
+    fakeDb,
+    { id: 'ord1' },
+    { sessionId: 'cs_fresh', checkoutUrl: 'https://checkout.paymongo.com/cs_fresh' },
+    120,
+    nowMs + 2000,
+    'cs_dead',
+  );
+  assert.strictEqual(persisted.alreadyPaid, true);
+  // The caller returns success on this path, so the catch-only lease release
+  // never runs: persist itself must clear the lease or a fast retry hits
+  // a spurious in_flight.
   assert.strictEqual(docState.checkoutCreatingAt, null);
 });
 

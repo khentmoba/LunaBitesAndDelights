@@ -43,7 +43,10 @@ async function fingerprintOrders(db) {
   let count = 0;
   let lastDoc = null;
   for (;;) {
-    let query = db.collection('orders').orderBy(FieldPath.documentId()).limit(ORDERS_PAGE_SIZE);
+    // .select() with no fields projects only the document name: the
+    // fingerprint consumes just id + updateTime (doc metadata, unaffected by
+    // projection), so skip downloading every full order doc twice per attempt.
+    let query = db.collection('orders').orderBy(FieldPath.documentId()).select().limit(ORDERS_PAGE_SIZE);
     if (lastDoc) query = query.startAfter(lastDoc);
     const page = await query.get();
     if (page.empty) break;

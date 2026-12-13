@@ -1313,6 +1313,7 @@ test('REL-03: backfill --apply aborts when an order changes during the scan', as
   const ordersQuery = () => {
     const q = {
       orderBy: () => q,
+      select: () => q,
       limit: () => q,
       startAfter: () => q,
       get: async () => {
@@ -1379,6 +1380,7 @@ test('REL-03b: backfill rescans after write-window drift and marks stats_meta on
   const ordersQuery = () => {
     const q = {
       orderBy: () => q,
+      select: () => q,
       limit: () => q,
       startAfter: () => q,
       get: async () => {
@@ -1436,6 +1438,7 @@ test('REL-03d: backfill still refuses to mark stats_meta after bounded retries e
   const ordersQuery = () => {
     const q = {
       orderBy: () => q,
+      select: () => q,
       limit: () => q,
       startAfter: () => q,
       get: async () => {
