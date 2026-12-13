@@ -92,7 +92,7 @@ body { overflow: hidden; }
 </style>
 
 <script>
-import { cart } from '../../kiosk/cart';
+import { cart, peso } from '../../kiosk/cart';
 import { $ } from '../../kiosk/dom';
 import { callFn } from '../../kiosk/firebase';
 import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type CheckoutDraft, type PendingPayment } from '../../kiosk/handoff';
@@ -130,6 +130,10 @@ let checkoutUrl: string | null = null;
 let sessionId: string | null = null;
 let verifying = false;
 let starting = false;
+/** Lease-contention auto-retries left for this page load (see `start`): one
+ *  wait-and-reuse is enough; a second `aborted` falls through to the error
+ *  state with its manual RETRY. */
+let leaseRetriesLeft = 1;
 /** Paid-but-unattached review state: cancel/back would discard the pending
  * handoff the shop needs to reconcile the payment, so they no-op. */
 let paymentReview = false;
@@ -288,7 +292,7 @@ async function start(p: PendingPayment) {
         b.disabled = true;
       });
       sessionId = typeof data.checkoutSessionId === 'string' ? data.checkoutSessionId : null;
-      $('[data-review-text]').textContent = `Order #${p.orderId} · ₱${p.amount}\nWe received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.`;
+      $('[data-review-text]').textContent = `Order #${p.orderId} · ${peso(p.amount)}\nWe received your GCash payment but could not attach it to your order yet. The shop will confirm shortly. Please keep this page open.`;
       show('review');
       return;
     }
@@ -300,6 +304,21 @@ async function start(p: PendingPayment) {
     // Browsers block window.open() after an async gap (no user activation), so
     // the visible OPEN PAYMENT PAGE button is the only reliable way to open it.
   } catch (e) {
+    // Lease contention (`aborted`): another tab/call is creating this order's
+    // checkout session right now. The server refuses a second creator while
+    // the first is in flight instead of making this caller wait, so wait
+    // briefly and retry once — the retry then takes the server's fast reuse
+    // path (`findReusableStoredCheckout`) and lands on the same session.
+    // Without this, a double-tap race or visibility-triggered re-entry put
+    // the shopper on a hard "Payment Error" for a session that was seconds
+    // from existing. Not stale-order handling: the session may be perfectly
+    // valid, just not yet written.
+    if (verifyErrorCodeOf(e) === 'aborted' && leaseRetriesLeft > 0) {
+      leaseRetriesLeft -= 1;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      void start(p);
+      return;
+    }
     // A price moved between placement and checkout: the server refused the
     // session. Send the shopper back to checkout to review the refreshed
     // total instead of retrying the same stale snapshot forever.
@@ -382,7 +401,7 @@ if (!validPending(pending)) {
   save(PENDING, null);
   location.replace('/kiosk/checkout/');
 } else {
-  $('[data-summary]').textContent = `Order #${pending.orderId} · ₱${pending.amount}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
+  $('[data-summary]').textContent = `Order #${pending.orderId} · ${peso(pending.amount)}\nTap OPEN PAYMENT PAGE, authorize in PayMongo, then return here.`;
   document.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => void cancelAfterVerify(pending)));
   $('[data-review-home]').addEventListener('click', () => location.replace('/'));
   $('[data-open]').addEventListener('click', openPayment);

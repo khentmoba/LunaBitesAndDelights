@@ -591,6 +591,7 @@
 .smenu-price-box:focus-within {
   border-color: var(--plate);
   background: #fff;
+  box-shadow: 0 0 0 2px rgb(217 21 102 / .14);
 }
 
 .smenu-price-box__peso {

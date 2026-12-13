@@ -100,58 +100,77 @@ function cacheSet<V>(map: Map<string, GeoCacheEntry<V>>, k: string, v: V): void 
   map.set(k, { value: v, expiresAt: Date.now() + GEO_CACHE_TTL_MS });
 }
 
-/** Full and short display strings, both empty on failure. Bad coordinates return empty instead of throwing. */
-export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal): Promise<{ full: string; short: string }> {
+/** Reverse-geocode outcome. `unavailable` means the lookup itself failed
+ *  (rate-limit, 5xx, offline, aborted) — distinct from `no-results` (the
+ *  service answered but had no address for these coordinates). Callers must
+ *  never promote guessed text (raw "lat, lng") into the order's address. */
+export type ReverseGeocodeResult =
+  | { status: 'ok'; full: string; short: string }
+  | { status: 'no-results' | 'unavailable' };
+
+/** Full and short display strings; on failure a discriminated non-ok result.
+ *  Bad coordinates report `unavailable` instead of throwing. */
+export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal): Promise<ReverseGeocodeResult> {
   if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) {
-    return { full: '', short: '' };
+    return { status: 'unavailable' };
   }
   const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
   const cached = cacheGet(reverseCache, cacheKey);
-  if (cached) return cached;
-  if (signal?.aborted) return { full: '', short: '' };
+  if (cached) return { status: 'ok', full: cached.full, short: cached.short };
+  if (signal?.aborted) return { status: 'unavailable' };
   let cleanup = () => {};
   try {
-    if (!(await waitForLookupSlot(signal))) return { full: '', short: '' };
+    if (!(await waitForLookupSlot(signal))) return { status: 'unavailable' };
     const combined = combineSignal(signal, 8_000);
     cleanup = combined.cleanup;
     const res = await fetch(`${REVERSE}&lat=${lat}&lon=${lng}`, {
       headers: { 'Accept-Language': 'en' },
       signal: combined.signal,
     });
-    if (!res.ok) return { full: '', short: '' };
+    if (!res.ok) return { status: 'unavailable' };
     const data = (await res.json()) as { display_name?: string; address?: Address };
-    const result = { full: sliceCodeUnits(data.display_name ?? `${lat}, ${lng}`, 300), short: sliceCodeUnits(shortAddress(data.address), 300) };
-    if (result.full) cacheSet(reverseCache, cacheKey, result);
+    const full = sliceCodeUnits(data.display_name ?? '', 300);
+    const short = sliceCodeUnits(shortAddress(data.address), 300);
+    if (!full && !short) return { status: 'no-results' };
+    const result = { status: 'ok' as const, full: full || short, short: short || full };
+    if (result.full) cacheSet(reverseCache, cacheKey, { full: result.full, short: result.short });
     return result;
   } catch {
-    return { full: '', short: '' };
+    return { status: 'unavailable' };
   } finally {
     cleanup();
   }
 }
 
-/** Raw Nominatim results, [] on failure. */
-export async function searchAddress(query: string, signal?: AbortSignal): Promise<Place[]> {
+/** Search outcome: `ok` with places (possibly empty for "no such street"),
+ *  `unavailable` when the lookup itself failed. Letting callers tell the two
+ *  apart stops a 429/offline blip reading as "your street doesn't exist". */
+export type AddressSearchResult =
+  | { status: 'ok'; places: Place[] }
+  | { status: 'unavailable' };
+
+/** Raw Nominatim results; network/rate-limit failures report `unavailable`. */
+export async function searchAddress(query: string, signal?: AbortSignal): Promise<AddressSearchResult> {
   const cacheKey = query.trim().toLowerCase();
   const cached = cacheGet(searchCache, cacheKey);
-  if (cached) return cached;
-  if (signal?.aborted) return [];
+  if (cached) return { status: 'ok', places: cached };
+  if (signal?.aborted) return { status: 'unavailable' };
   let cleanup = () => {};
   try {
-    if (!(await waitForLookupSlot(signal))) return [];
+    if (!(await waitForLookupSlot(signal))) return { status: 'unavailable' };
     const combined = combineSignal(signal, 8_000);
     cleanup = combined.cleanup;
     const res = await fetch(`${SEARCH}&q=${encodeURIComponent(query)}`, {
       headers: { 'Accept-Language': 'en' },
       signal: combined.signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { status: 'unavailable' };
     const data: unknown = await res.json();
     const places = Array.isArray(data) ? (data as Place[]) : [];
     cacheSet(searchCache, cacheKey, places);
-    return places;
+    return { status: 'ok', places };
   } catch {
-    return [];
+    return { status: 'unavailable' };
   } finally {
     cleanup();
   }

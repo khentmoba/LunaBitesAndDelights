@@ -502,6 +502,50 @@ ${staffNav('kds', getStaff())}
   let layout: 'wide' | 'tabs' | null = null;
   let layoutCols = 0;
   const lastHtml = new Map<string, string>();
+  // Tab badge HTML last written, per index: an unchanged count must not
+  // rewrite the badge on every 30s tick + publish (the column lists below
+  // already skip unchanged HTML via lastHtml).
+  const lastBadgeHtml = new Map<number, string>();
+  // Focus a wholesale board rebuild (wide↔tabs flip, incl. the Completed
+  // toggle) destroys: remember the card + control so it can be restored after
+  // the new markup lands, instead of dropping a keyboard staffer to <body>.
+  let pendingFocusRestore: { cardId: string; selector: string } | null = null;
+
+  function captureBoardFocus(): void {
+    pendingFocusRestore = null;
+    const active = document.activeElement;
+    // instanceof against the realm's HTMLElement (not a bare global) so a
+    // swapped-in test window still resolves; a non-element focus target
+    // (body) simply captures nothing.
+    if (!active || active === document.body || !board.contains(active)) return;
+    const card = active.closest<HTMLElement>('[data-card-id]');
+    if (!card?.dataset.cardId) return;
+    // Identify the focused control within its card so the same button (not
+    // just the card) regains focus after the rebuild.
+    const control =
+      active.matches('[data-status]') ? '[data-status]'
+      : active.matches('[data-check]') ? '[data-check]'
+      : active.matches('[data-ticket]') ? '[data-ticket]'
+      : active.matches('[data-copy]') ? '[data-copy]'
+      : active.matches('[data-retry-alert]') ? '[data-retry-alert]'
+      : active.matches('[data-fee]') ? '[data-fee]'
+      : active.matches('[data-cancel]') ? '[data-cancel]'
+      : active.matches('a.kcard__phone') ? 'a.kcard__phone'
+      : active.matches('a.kcard__map') ? 'a.kcard__map'
+      : null;
+    if (control) pendingFocusRestore = { cardId: card.dataset.cardId, selector: control };
+  }
+
+  function restoreBoardFocus(): void {
+    const restore = pendingFocusRestore;
+    pendingFocusRestore = null;
+    if (!restore) return;
+    // Find the card by dataset, not an escaped attribute selector: CSS.escape
+    // is a window global some test harnesses (and older WebViews) lack.
+    const card = [...board.querySelectorAll<HTMLElement>('[data-card-id]')]
+      .find((el) => el.dataset.cardId === restore.cardId);
+    card?.querySelector<HTMLElement>(restore.selector)?.focus({ preventScroll: true });
+  }
 
   function renderBoard() {
     pruneKdsCardCache(cardCache, snap.allOrders);
@@ -509,6 +553,7 @@ ${staffNav('kds', getStaff())}
     if (wideMq.matches) {
       const cols = COLUMNS.filter((c) => c.status !== 'Completed' || showCompleted);
       if (layout !== 'wide' || layoutCols !== cols.length) {
+        captureBoardFocus();
         layout = 'wide';
         layoutCols = cols.length;
         lastHtml.clear();
@@ -533,9 +578,11 @@ ${staffNav('kds', getStaff())}
           listEl.scrollTop = prevScroll;
         }
       }
+      restoreBoardFocus();
       return;
     }
     if (layout !== 'tabs') {
+      captureBoardFocus();
       layout = 'tabs';
       clearScrollLock();
       lastHtml.clear();
@@ -563,7 +610,11 @@ ${staffNav('kds', getStaff())}
       }, { passive: true });
     }
     COLUMNS.forEach((c, i) => {
-      board.querySelector(`[data-tabcount="${i}"]`)!.innerHTML = badge(b[c.status].length, c.tone);
+      const badgeHtml = badge(b[c.status].length, c.tone);
+      if (lastBadgeHtml.get(i) !== badgeHtml) {
+        board.querySelector(`[data-tabcount="${i}"]`)!.innerHTML = badgeHtml;
+        lastBadgeHtml.set(i, badgeHtml);
+      }
       const listEl = board.querySelector<HTMLElement>(`[data-list="${c.status}"]`)!;
       const html = list(c, b[c.status]);
       if (lastHtml.get(c.status) !== html) {
@@ -574,6 +625,7 @@ ${staffNav('kds', getStaff())}
       }
     });
     syncTabs();
+    restoreBoardFocus();
   }
 
   function selectTab(i: number, scroll: boolean) {

@@ -60,6 +60,10 @@ body {
 }
 button { font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 a { color: inherit; text-decoration: none; }
+/* Visible keyboard focus on every kiosk/staff page (PRODUCT.md accessibility
+   baseline). Components that strip outlines inside a bordered shell pair this
+   with their own :focus-within ring; this is the floor for everything else. */
+:focus-visible { outline: 2px solid var(--plate); outline-offset: 2px; }
 img { display: block; }
 [hidden] { display: none !important; }
 
