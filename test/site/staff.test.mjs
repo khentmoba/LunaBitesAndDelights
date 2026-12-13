@@ -419,7 +419,7 @@ test('staff service worker serves immutable assets cache-first and prunes naviga
   const activateWaits = [];
   activateHandler({ waitUntil(p) { activateWaits.push(p); } });
   await Promise.all(activateWaits);
-  assert.deepEqual(deletedCaches, ['luna-staff-v5'], 'activate should purge previous staff cache versions');
+  assert.deepEqual(deletedCaches, ['luna-staff-v5', 'luna-staff-v6'], 'activate should purge previous staff cache versions');
 
   // Seed non-navigation assets that must never be evicted by navigation pruning.
   store.set('https://lunabitesanddelights.web.app/_astro/app.js', { ok: true });
