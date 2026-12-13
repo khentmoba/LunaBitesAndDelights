@@ -433,18 +433,28 @@ export async function clearWindowBudget(key: string): Promise<void> {
  * attacker holding one valid PIN could reset the shared brute-force budget.
  * Only the live window is refundable: a slot charged in a window that has
  * since rolled over must not decrement the fresh window's counter (R-06).
+ *
+ * `reservedWindowStart` (the windowStart the reservation was charged into,
+ * returned by the reserve helpers) makes the refund generation-checked: the
+ * live-window age check alone cannot tell a success that landed just after a
+ * rollover from one inside the fresh window — the stale doc's windowStart is
+ * replaced, so the new window looks live and its counter gets decremented
+ * (loosening the fresh budget by one slot per cross-boundary success).
+ * Refund only when the stored windowStart still matches the reservation's.
+ * The stamp is required: every production caller reserves through a helper
+ * that returns it, so an unstamped refund would silently restore the legacy
+ * age-only check this guard replaced.
  */
-export async function releaseWindowSlot(key: string, windowMs?: number): Promise<void> {
+export async function releaseWindowSlot(key: string, windowMs: number, reservedWindowStart: number): Promise<void> {
   const db = getFirestore();
   const ref = db.collection('rate_limits').doc(hashToken(key));
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return;
     const d = snap.data()!;
-    if (windowMs !== undefined) {
-      const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
-      if (Date.now() - windowStart >= windowMs) return;
-    }
+    const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
+    if (windowStart !== reservedWindowStart) return;
+    if (Date.now() - windowStart >= windowMs) return;
     const count = typeof d.count === 'number' ? d.count : 0;
     if (count <= 1) {
       tx.delete(ref);
@@ -466,14 +476,18 @@ export async function releaseWindowSlot(key: string, windowMs?: number): Promise
  * stayed charged), ratcheting the remaining budget away until the window
  * reset; the live-window check above is the guard R-06 actually needs.
  *
+ * `reservedWindowStart` (see releaseWindowSlot) keeps the refund in the
+ * window the slot was charged into, so a success landing just after rollover
+ * cannot decrement the fresh window's counter.
+ *
  * Implementation note (R3): this is exactly `releaseWindowSlot` with a
  * required `windowMs` — there is no separate "uncapped" variant, and the
  * window guard here is the same live-window check in both helpers. Kept as a
  * named alias so call sites read by intent (success-path refund = live-window
  * only). The callback lives in ONE place so the two can never drift.
  */
-export async function releaseWindowSlotIfCurrent(key: string, windowMs: number): Promise<void> {
-  return releaseWindowSlot(key, windowMs);
+export async function releaseWindowSlotIfCurrent(key: string, windowMs: number, reservedWindowStart: number): Promise<void> {
+  return releaseWindowSlot(key, windowMs, reservedWindowStart);
 }
 
 /** Extracts a best-effort client IP string from an Express/Cloud Functions request. */
@@ -506,11 +520,12 @@ async function updateFixedWindow(
   key: string,
   windowMs: number,
   limit?: { max: number; message: string; mergeReset?: boolean },
-): Promise<void> {
+): Promise<number> {
   const db = getFirestore();
   const ref = db.collection('rate_limits').doc(hashToken(key));
   const now = Date.now();
   const ttlMs = Math.max(windowMs * 2, MIN_RATE_LIMIT_TTL_MS);
+  let chargedWindowStart = now;
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const d = snap.exists ? snap.data()! : null;
@@ -521,6 +536,7 @@ async function updateFixedWindow(
       throw new HttpsError('resource-exhausted', limit.message);
     }
     if (inWindow) {
+      chargedWindowStart = windowStart;
       tx.set(ref, {
         count: count + 1,
         updatedAt: FieldValue.serverTimestamp(),
@@ -528,6 +544,7 @@ async function updateFixedWindow(
       }, { merge: true });
       return;
     }
+    chargedWindowStart = now;
     const resetDoc = {
       count: 1,
       windowStart: now,
@@ -537,38 +554,43 @@ async function updateFixedWindow(
     if (limit?.mergeReset) tx.set(ref, resetDoc, { merge: true });
     else tx.set(ref, resetDoc);
   });
+  return chargedWindowStart;
 }
 
 /**
  * Firestore-backed fixed-window rate limiter for public callables/webhooks and
  * global failure budgets. Throws resource-exhausted when maxRequests is exceeded.
+ * Returns the windowStart the charge landed in, for releaseWindowSlot's
+ * generation-checked refund.
  */
 export async function enforceFixedWindowRateLimit(
   key: string,
   maxRequests: number,
   windowMs: number,
   message = 'Too many requests. Please try again shortly.',
-): Promise<void> {
-  await updateFixedWindow(key, windowMs, { max: maxRequests, message });
+): Promise<number> {
+  return updateFixedWindow(key, windowMs, { max: maxRequests, message });
 }
 
-/** Records one failure into a fixed-window budget. */
-export async function recordWindowFailure(key: string, windowMs: number): Promise<void> {
-  await updateFixedWindow(key, windowMs);
+/** Records one failure into a fixed-window budget; returns the charged windowStart. */
+export async function recordWindowFailure(key: string, windowMs: number): Promise<number> {
+  return updateFixedWindow(key, windowMs);
 }
 
 /**
  * Atomically checks the fixed-window failure budget and records one failure.
  * Separate check + increment reads let concurrent failures all pass the
  * threshold check before any of them writes, so use this on global budgets.
+ * Returns the windowStart the reservation landed in, for a
+ * generation-checked refund via releaseWindowSlot.
  */
 export async function checkAndRecordWindowFailure(
   key: string,
   maxFailures: number,
   windowMs: number,
   message = 'Too many attempts. Please try again later.',
-): Promise<void> {
-  await updateFixedWindow(key, windowMs, { max: maxFailures, message, mergeReset: true });
+): Promise<number> {
+  return updateFixedWindow(key, windowMs, { max: maxFailures, message, mergeReset: true });
 }
 
 // ─── Password hashing: scrypt with per-user salt (#10) ───

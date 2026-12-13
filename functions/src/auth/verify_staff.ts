@@ -360,7 +360,7 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   // Reserve a global failure slot *before* verifying: checking a counter and
   // incrementing it after the fact lets a concurrent burst all pass the check.
   // A correct PIN refunds its own slot below; earlier failures stay counted.
-  await checkAndRecordWindowFailure(
+  const reservedWindowStart = await checkAndRecordWindowFailure(
     GLOBAL_PIN_FAIL_KEY,
     GLOBAL_PIN_FAIL_MAX,
     GLOBAL_PIN_WINDOW_MS,
@@ -376,13 +376,15 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   // Release the reservation exactly once (single-shot flag above). Both the
   // success path and the throw path refund the same live-window slot — there
   // is no separate "uncapped" variant (releaseWindowSlotIfCurrent is an alias
-  // of releaseWindowSlot; see util/security.ts). The throw path refunds for the
-  // same reason: an infrastructure flake must not burn the shared budget
-  // (global budget 20) even in a contested window.
+  // of releaseWindowSlot; see util/security.ts) — and only the window the slot
+  // was charged in: a success landing after rollover must not decrement the
+  // fresh window. The throw path refunds for the same reason: an
+  // infrastructure flake must not burn the shared budget (global budget 20)
+  // even in a contested window.
   const releaseReservedSlot = async (): Promise<void> => {
     if (slotRefunded) return;
     slotRefunded = true;
-    await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS).catch((err) => {
+    await releaseWindowSlot(GLOBAL_PIN_FAIL_KEY, GLOBAL_PIN_WINDOW_MS, reservedWindowStart).catch((err) => {
       // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
       logger.warn('Failed to refund reserved PIN login slot', err);
     });
@@ -648,7 +650,7 @@ async function verifyPasswordLogin(
   // Reserve the account's failure slot before verification so concurrent
   // guesses cannot all pass the check; a successful login refunds its own slot
   // below and leaves earlier failures counted.
-  await checkAndRecordWindowFailure(
+  const reservedWindowStart = await checkAndRecordWindowFailure(
     userFailKey,
     PASSWORD_USER_FAIL_MAX,
     PASSWORD_USER_FAIL_WINDOW_MS,
@@ -674,12 +676,14 @@ async function verifyPasswordLogin(
   // an infrastructure flake is not a bad password and must not lock the
   // account out for the window (mirrors verifyPinLogin). Both paths refund the
   // same live-window slot (releaseWindowSlotIfCurrent is an alias of
-  // releaseWindowSlot); the flag keeps the refund single-shot.
+  // releaseWindowSlot), generation-checked so a success landing after
+  // rollover cannot decrement the fresh window; the flag keeps the refund
+  // single-shot.
   let slotRefunded = false;
   const refundSlot = async (): Promise<void> => {
     if (slotRefunded) return;
     slotRefunded = true;
-    await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS).catch((err) => {
+    await releaseWindowSlot(userFailKey, PASSWORD_USER_FAIL_WINDOW_MS, reservedWindowStart).catch((err) => {
       // Best-effort refund: non-fatal, but logged so a stuck slot is visible (D5).
       logger.warn('Failed to refund reserved password login slot', err);
     });

@@ -1124,20 +1124,34 @@ test('R-06: window-scoped refunds never decrement a rolled-over window', async (
     });
     const staleWindow = Date.now() - 20 * 60 * 1000;
     stored = { count: 3, windowStart: staleWindow };
-    await releaseWindowSlot('k', 5 * 60 * 1000);
+    await releaseWindowSlot('k', 5 * 60 * 1000, staleWindow);
     assert.equal(writes.length, 0, 'placeOrder refund must skip a rolled-over window');
-    stored = { count: 3, windowStart: Date.now() };
-    await releaseWindowSlot('k', 5 * 60 * 1000);
+    const liveWindow = Date.now();
+    stored = { count: 3, windowStart: liveWindow };
+    await releaseWindowSlot('k', 5 * 60 * 1000, liveWindow);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].count, 2, 'live-window refund decrements by one');
     writes.length = 0;
     // Regression (audit P2): a success refunds exactly its own reservation,
     // so the count drops by exactly one even above the old ceiling of 5 —
     // sealing the ratchet where every success past 5 failures netted +1.
-    stored = { count: 8, windowStart: Date.now() };
-    await releaseWindowSlotIfCurrent('k', 15 * 60 * 1000);
+    const busyWindow = Date.now();
+    stored = { count: 8, windowStart: busyWindow };
+    await releaseWindowSlotIfCurrent('k', 15 * 60 * 1000, busyWindow);
     assert.equal(writes.length, 1, 'success above the old ceiling refunds its own slot');
     assert.equal(writes[0].count, 7, '8 charged - 1 refunded = 7; earlier failures stay counted');
+    writes.length = 0;
+    // Generation check: a slot charged in window A must not refund into the
+    // fresh window B just because B is still live (rollover between reserve
+    // and success) — the age check alone cannot tell them apart.
+    const windowA = Date.now() - 60 * 1000;
+    const windowB = Date.now();
+    stored = { count: 3, windowStart: windowB };
+    await releaseWindowSlot('k', 5 * 60 * 1000, windowA);
+    assert.equal(writes.length, 0, 'stale-generation refund must not decrement the fresh window');
+    await releaseWindowSlot('k', 5 * 60 * 1000, windowB);
+    assert.equal(writes.length, 1, 'same-generation refund still lands');
+    assert.equal(writes[0].count, 2, 'live-window refund decrements by one');
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
   }

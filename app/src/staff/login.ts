@@ -124,9 +124,9 @@ export function mountLogin(root: HTMLElement): () => void {
     render();
     try {
       // 150s: outlives the 120s server timeout so a cold-instance fallback
-      // path for never-indexed PINs (up to 500 hashes at low concurrency,
-      // far beyond callFn's 15s default) still completes client-side —
-      // and backfills the index, making the retry fast.
+      // path for never-indexed PINs (up to 500 hashes at low concurrency)
+      // still completes client-side — and backfills the index, making the
+      // retry fast.
       const data = await callFn<VerifyResult>('verifyStaff', params, 150);
       if (disposed) return;
       if (data.success !== true) {

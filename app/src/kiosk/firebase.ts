@@ -1,6 +1,7 @@
 // Firebase for the kiosk: the lunaexpress web app, App Check through reCAPTCHA Enterprise when
-// a site key is built in, callables in us-central1 with a 15 s timeout, and
-// Firebase Auth for the staff session.
+// a site key is built in, callables in us-central1 with a 150 s default deadline
+// (outliving the 120 s server timeouts so a slow cold instance never reports
+// failure for a write that landed), and Firebase Auth for the staff session.
 // Each SDK is loaded lazily on first use so pages only download what they need:
 // only the KDS pulls the full Firestore SDK, and staff reports/dashboard never
 // load Firestore at all. The kiosk writes orders through `placeOrder`, so it
@@ -100,8 +101,14 @@ export function firebaseDb(): Promise<Firestore> {
   return dbPromise;
 }
 
-/** Calls a Cloud Function and returns its data as an object. */
-export async function callFn<T = Record<string, unknown>>(name: string, params: object = {}, timeoutSecs = 15): Promise<T> {
+/**
+ * Calls a Cloud Function and returns its data as an object. The default
+ * deadline (150 s) deliberately outlives the 120 s server timeouts: a
+ * shorter default abandons slow cold-instance writes client-side while the
+ * server may still commit, painting failures for operations that landed.
+ * Callers that need a tighter bound (receipt poll Refresh feel) pass it.
+ */
+export async function callFn<T = Record<string, unknown>>(name: string, params: object = {}, timeoutSecs = 150): Promise<T> {
   const [functions, { httpsCallable }] = await Promise.all([firebaseFunctions(), import('firebase/functions')]);
   const result = await httpsCallable(functions, name, { timeout: timeoutSecs * 1000 })(params);
   return result.data as T;

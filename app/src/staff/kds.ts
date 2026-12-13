@@ -20,7 +20,7 @@ import {
   itemsTotalOf,
   kdsOrderFromDoc,
   kdsTabTitle,
-  numText,
+  pesoText,
   orderTimeOf,
   qtyOf,
   type KdsOrder,
@@ -207,8 +207,8 @@ ${staffNav('kds', getStaff())}
     renderBoard();
     try {
       // 150s, outliving the 120s server timeout like the sibling KDS
-      // fetch/poll: a cold instance can exceed callFn's 15s default, which
-      // would report failure for a status write that landed.
+      // fetch/poll: a cold instance can take longer than a short client
+      // deadline, which would report failure for a status write that landed.
       const res = await staffCall<{ success?: boolean; message?: string; changed?: boolean }>(
         'updateOrderStatus',
         {
@@ -319,10 +319,9 @@ ${staffNav('kds', getStaff())}
         'sendOrderNotification',
         { orderDocId: orderId, orderNumber: String(o.orderNumber ?? orderId) },
         // Outlive the server callable's 120s timeout: a split Telegram
-        // delivery can legitimately take ~86s worst-case, far beyond the
-        // 15s default, and a client-side deadline would report failure
-        // for a send that still lands (the card stays disabled via
-        // `updating` meanwhile).
+        // delivery can legitimately take ~86s worst-case, and a short
+        // client-side deadline would report failure for a send that still
+        // lands (the card stays disabled via `updating` meanwhile).
         { logoutOnAuth: false, offline: 'Failed to retry the alert. Connection error.', timeoutSecs: 150 },
       );
       if (disposed) return;
@@ -638,7 +637,7 @@ ${staffNav('kds', getStaff())}
       .join('');
     const fees = feesOf(o);
     const feeLines = fees
-      .map((f) => `<div class="kslip__fee"><span class="kslip__feename">${esc(f.label)}</span><span class="kslip__feeamt">₱${f.amount}</span></div>`)
+      .map((f) => `<div class="kslip__fee"><span class="kslip__feename">${esc(f.label)}</span><span class="kslip__feeamt">${pesoText(f.amount)}</span></div>`)
       .join('');
     const d = showDialog(`
 <h2 class="sdialog__title">${icon('receipt_long_rounded')}<span>KITCHEN TICKET</span></h2><div class="sdialog__content"><div class="kslip">
@@ -656,7 +655,7 @@ ${staffNav('kds', getStaff())}
   <div class="kslip__items">${items}</div>
   ${feeLines ? `<div class="kslip__fees">${feeLines}</div>` : ''}
   ${rule}
-  <div class="kslip__total"><span>${fees.length ? 'TOTAL' : 'FOOD TOTAL'}:</span><span class="kslip__amt">₱${esc(numText(o.total ?? 0))} (${esc((o.paymentStatus ?? 'NOT PAID').toUpperCase())})</span></div>
+  <div class="kslip__total"><span>${fees.length ? 'TOTAL' : 'FOOD TOTAL'}:</span><span class="kslip__amt">${pesoText(o.total ?? 0)} (${esc((o.paymentStatus ?? 'NOT PAID').toUpperCase())})</span></div>
   <p class="kslip__pay mb">Payment: ${esc(o.paymentMethod ?? 'Cash')}</p>
 </div></div>
 <div class="sdialog__actions">
