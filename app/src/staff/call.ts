@@ -19,12 +19,17 @@ export interface StaffCallOptions {
   logoutOnAuth?: boolean;
   /**
    * Server messages that mean "caller is still signed in" even though the
-   * error code is an auth code (e.g. updateStaffPin's permission-denied for a
-   * wrong current password). A matching auth failure is downgraded to
-   * 'rejected' — inline message, no sign-out — while every other auth-code
-   * failure (unauthenticated, "Session revoked", ...) stays kind 'auth'.
+   * error code is an auth code. Prefer `signedInCodes` (structured);
+   * `signedInMessages` is the legacy prose fallback (updateStaffPin's
+   * failed-precondition for a wrong current password is matched by code).
+   * A matching auth failure is downgraded to 'rejected' — inline message,
+   * no sign-out — while every other auth-code failure (unauthenticated,
+   * "Session revoked", ...) stays kind 'auth'.
    */
   signedInMessages?: readonly string[];
+  /** Structured counterpart of `signedInMessages`: error codes that mean
+   * "caller is still signed in" (audit L4). Checked before messages. */
+  signedInCodes?: readonly string[];
 }
 
 export interface StaffCallDeps {
@@ -42,7 +47,7 @@ export type StaffCaller = <T = Record<string, unknown>>(
 
 export function classifyStaffError(
   err: unknown,
-  options: Pick<StaffCallOptions, 'prefix' | 'offline' | 'logoutOnAuth' | 'signedInMessages'> = {},
+  options: Pick<StaffCallOptions, 'prefix' | 'offline' | 'logoutOnAuth' | 'signedInMessages' | 'signedInCodes'> = {},
   onAuthExpired: () => void | Promise<void> = () => logout(),
 ): StaffCallFailure {
   const fe = fnError(err);
@@ -50,8 +55,19 @@ export function classifyStaffError(
     const fallback = options.offline ?? String(err).split('\n')[0] ?? 'Connection error';
     return { ok: false, kind: 'offline', message: fallback };
   }
+  // Signed-in allowlist first (review D5): a listed code means "still
+  // signed in" regardless of whether it is an auth code — the PIN dialog's
+  // `failed-precondition` (wrong current password) is not one, so checking
+  // only inside the isAuthCode gate made signedInCodes vestigial. Consume
+  // it above the gate: a listed code short-circuits to `rejected` (inline,
+  // no sign-out) before any auth classification happens.
+  if (options.signedInCodes?.includes(fe.code)) {
+    const message = options.prefix ? `${options.prefix}: ${fe.message}` : fe.message;
+    return { ok: false, kind: 'rejected', code: fe.code, message };
+  }
   if (isAuthCode(fe.code)) {
-    const signedIn = options.signedInMessages?.some((msg) => msg !== '' && fe.message.includes(msg)) ?? false;
+    const signedIn =
+      options.signedInMessages?.some((msg) => msg !== '' && fe.message.includes(msg)) ?? false;
     if (!signedIn) {
       if (options.logoutOnAuth !== false) void onAuthExpired();
       return {

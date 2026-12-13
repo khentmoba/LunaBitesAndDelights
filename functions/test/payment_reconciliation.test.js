@@ -22,7 +22,7 @@ const {
 } = require('../lib/payments/paymongo');
 const { formatPaymentConfirmedMessage } = require('../lib/orders/notification_format');
 const { settleVerifiedPaidSession } = require('../lib/payments/settlement');
-const { hasMatchingCheckoutSession } = require('../lib/payments/verify_payment');
+const { hasMatchingCheckoutSession, verifyCheckoutPayment } = require('../lib/payments/verify_payment');
 const { requireOrderAccess } = require('../lib/payments/verify_payment');
 const { isLiveCheckoutSession, shouldMarkPaymentFailed } = require('../lib/payments/paymongo');
 const {
@@ -103,6 +103,87 @@ test('order callables require a proof tied to the stored order', () => {
     () => requireOrderAccess(undefined, false, docId, orderData, { orderId: 'LU-FORGED', idempotencyKey: 'b'.repeat(32) }),
     /Order reference mismatch/,
   );
+});
+
+test('verifyCheckoutPayment PAID short-circuit still requires order proof (audit L1)', async () => {
+  // Pre-fix, anyone holding the doc id learned PAID status with no proof at
+  // all. The GCash page always sends orderId + statusToken on every verify
+  // poll, so gating the short-circuit on requireOrderAccess leaves paid
+  // customers unaffected while denying bare doc-id holders.
+  const firestoreMod = require('firebase-admin/firestore');
+  const securityMod = require('../lib/util/security');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origCheck = securityMod.checkFixedWindowRateLimit;
+  securityMod.enforceFixedWindowRateLimit = async () => undefined;
+  securityMod.checkFixedWindowRateLimit = async () => undefined;
+  const statusToken = 'A'.repeat(32);
+  const orderData = {
+    orderId: 'LU-260101-000000-ABC',
+    paymentStatus: 'PAID',
+    statusToken,
+    totalAmount: 100,
+  };
+  const fakeDb = {
+    collection() {
+      return {
+        doc() {
+          return {
+            async get() { return { exists: true, data: () => orderData }; },
+          };
+        },
+      };
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const req = (data) => ({
+    data,
+    auth: undefined,
+    rawRequest: { headers: { 'x-forwarded-for': '203.0.113.7' } },
+  });
+  try {
+    // Valid proof: short-circuit returns PAID (session never re-checked).
+    const ok = await verifyCheckoutPayment.run(req({
+      orderDocId: 'ordpaid1',
+      checkoutSessionId: 'cs_live_1',
+      orderId: 'LU-260101-000000-ABC',
+      statusToken,
+    }));
+    assert.deepEqual(ok, { paid: true, paymentStatus: 'PAID' });
+    // Display number alone (no token) on a token-bearing paid order: denied.
+    await assert.rejects(
+      () => verifyCheckoutPayment.run(req({
+        orderDocId: 'ordpaid1',
+        checkoutSessionId: 'cs_live_1',
+        orderId: 'LU-260101-000000-ABC',
+      })),
+      (err) => err && err.code === 'permission-denied',
+      'PAID + display-number-only must not disclose PAID status',
+    );
+    // No proof at all (bare doc-id holder): denied.
+    await assert.rejects(
+      () => verifyCheckoutPayment.run(req({
+        orderDocId: 'ordpaid1',
+        checkoutSessionId: 'cs_live_1',
+      })),
+      (err) => err && err.code === 'permission-denied',
+      'PAID + no proof must not disclose PAID status',
+    );
+    // Wrong token: denied.
+    await assert.rejects(
+      () => verifyCheckoutPayment.run(req({
+        orderDocId: 'ordpaid1',
+        checkoutSessionId: 'cs_live_1',
+        statusToken: 'b'.repeat(32),
+      })),
+      (err) => err && err.code === 'permission-denied',
+      'PAID + wrong token must be denied',
+    );
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    securityMod.checkFixedWindowRateLimit = origCheck;
+  }
 });
 
 test('falls back to reference_number for sessions created before this change', () => {
@@ -526,7 +607,17 @@ test('resolvePaymentException is staff-only, marks OPEN resolved, and leaves res
     },
   };
   firestoreMod.getFirestore = () => fakeDb;
-  const asStaff = (data) => ({ auth: { uid: 'staff_anna', token: { role: 'staff' } }, data });
+  // Audit M1: resolvePaymentException fails closed on inconclusive
+  // revocation checks, so the staff seam must carry a live bearer with
+  // Auth mocked to resolve it — exactly like production callFn traffic.
+  const authMod = require('firebase-admin/auth');
+  const origGetAuth = authMod.getAuth;
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_anna' }) });
+  const asStaff = (data) => ({
+    auth: { uid: 'staff_anna', token: { role: 'staff' } },
+    data,
+    rawRequest: { headers: { authorization: 'Bearer live-token' } },
+  });
   try {
     await assert.rejects(
       resolvePaymentException.run({ data: { sessionId: 'cs_open1' } }),
@@ -562,6 +653,7 @@ test('resolvePaymentException is staff-only, marks OPEN resolved, and leaves res
     );
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = origGetAuth;
   }
 });
 
@@ -3205,16 +3297,24 @@ test('verifyCheckoutPayment reports a PAID order without re-checking a rotated s
     },
   };
   firestoreMod.getFirestore = () => fakeDb;
+  // Audit M1/L1: staff claims fail closed on inconclusive revocation
+  // checks, so the staff seam carries a live bearer (Auth mocked to
+  // resolve); the PAID short-circuit still requires the access proof —
+  // a staff session satisfies it.
+  const authMod = require('firebase-admin/auth');
+  const origGetAuth = authMod.getAuth;
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_anna' }) });
   const staffAuth = { uid: 'staff_anna', token: { role: 'staff' } };
   try {
     const ok = await verifyCheckoutPayment.run({
       data: { orderDocId: 'ordpaid1', checkoutSessionId: 'cs_rotated' },
       auth: staffAuth,
-      rawRequest: { headers: {} },
+      rawRequest: { headers: { authorization: 'Bearer live-token' } },
     });
     assert.deepStrictEqual(ok, { paid: true, paymentStatus: 'PAID' });
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
+    authMod.getAuth = origGetAuth;
   }
 });
 

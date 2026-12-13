@@ -546,7 +546,7 @@ export const createCheckoutSession = onCall(
     // Staff claim = rate-limit exemption + order-proof bypass on this
     // callable; enforce live-session revocation exactly like
     // requireStaffAsync so a revoked token fails closed (see placeOrder).
-    if (isStaff) await verifySessionNotRevoked(request);
+    if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
     if (!isStaff) {
       await enforceFixedWindowRateLimit(

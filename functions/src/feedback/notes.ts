@@ -545,8 +545,10 @@ export const submitFeedback = onCall(
     // the live session like every other staff-privilege path does — otherwise a
     // demoted/deleted staffer keeps submitting rate-limit-free until the ID
     // token expires (~1h), because the revocation re-check that would reject
-    // the token never runs.
-    if (isStaff) await verifySessionNotRevoked(request);
+    // the token never runs. Fail closed on inconclusive checks (audit M1
+    // sweep, review D1): a write callable's only staff privilege must not
+    // ride unverified claims through an Auth outage.
+    if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
     const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
 
     // Charge before validating or reading Firestore (mirrors placeOrder /
@@ -729,7 +731,7 @@ export const getCustomerFeedback = onCall({ timeoutSeconds: 120 }, async (reques
 
 // 120s: the client deadline is 150s (notes.ts) so the client outlives the server.
 export const updateFeedbackStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const uid = await requireStaffAsync(request);
+  const uid = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   const noteId = validDocId(request.data?.noteId, 'noteId');
   const status = cleanStr(request.data?.status, 16, 'status').toLowerCase();
   if (!STATUS_SET.has(status)) {

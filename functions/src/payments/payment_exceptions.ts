@@ -483,7 +483,7 @@ export async function countOpenPaymentExceptions(
 
 /** Marks one OPEN exception RESOLVED (staff only); RESOLVED is terminal for the writer. */
 export const resolvePaymentException = onCall({ timeoutSeconds: 120 }, async (request) => {
-  const uid = await requireStaffAsync(request);
+  const uid = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   const sessionId = typeof request.data?.sessionId === 'string' ? request.data.sessionId.trim().slice(0, 128) : '';
   if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
   const count = Number(request.data?.count);

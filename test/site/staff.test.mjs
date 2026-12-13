@@ -610,18 +610,45 @@ test('createStaffCaller classifies auth, rejected, and offline failures through 
   assert.equal(offRes.message, 'Offline retry');
 });
 
-test('updateStaffPin wrong current password stays inline; real expiry stays auth', async () => {
+test('updateStaffPin wrong current password stays inline (by code, audit L4); real expiry stays auth', async () => {
   let logouts = 0;
   const pinCaller = createStaffCaller({
-    invoke: async () => { throw { code: 'functions/permission-denied', message: 'Invalid current password' }; },
+    invoke: async () => { throw { code: 'functions/failed-precondition', message: 'Invalid current password' }; },
     onAuthExpired: () => { logouts++; },
   });
-  const opts = { logoutOnAuth: false, signedInMessages: ['Invalid current password'] };
+  const opts = { logoutOnAuth: false, signedInCodes: ['failed-precondition'] };
   const wrongRes = await pinCaller('updateStaffPin', {}, opts);
   assert.equal(wrongRes.ok, false);
   assert.equal(wrongRes.kind, 'rejected');
   assert.equal(wrongRes.message, 'Invalid current password');
   assert.equal(logouts, 0);
+
+  // The listing is actually consumed (review D5/R3): with BOTH options
+  // present, a listed code short-circuits to `rejected` above the auth
+  // gate — even when the code is non-auth and the message matches nothing.
+  const bothOpts = { logoutOnAuth: false, signedInCodes: ['failed-precondition'], signedInMessages: ['never-matches'] };
+  const bothRes = await pinCaller('updateStaffPin', {}, bothOpts);
+  assert.equal(bothRes.kind, 'rejected', 'signedInCodes fires above the isAuthCode gate');
+  assert.equal(logouts, 0);
+
+  // Codes win over messages (structured beats prose): a LISTED auth code
+  // with a session-reason message still reads signed-in.
+  const listedAuthCaller = createStaffCaller({
+    invoke: async () => { throw { code: 'functions/unauthenticated', message: 'Session revoked. Sign in again.' }; },
+    onAuthExpired: () => { logouts++; },
+  });
+  const listedRes = await listedAuthCaller('updateStaffPin', {}, { logoutOnAuth: false, signedInCodes: ['unauthenticated'], signedInMessages: ['Session revoked'] });
+  assert.equal(listedRes.kind, 'rejected', 'a listed code wins over a session-reason message');
+  assert.equal(logouts, 0);
+
+  // Structured codes are checked before prose: a session reason carrying
+  // the signed-in message text can no longer downgrade a real expiry.
+  const proseCaller = createStaffCaller({
+    invoke: async () => { throw { code: 'functions/unauthenticated', message: 'Invalid current password' }; },
+    onAuthExpired: () => { logouts++; },
+  });
+  const proseRes = await proseCaller('updateStaffPin', {}, opts);
+  assert.equal(proseRes.kind, 'auth', 'code check wins over message prose');
 
   // Same permission-denied code with a session reason keeps kind 'auth' and
   // carries the server message for the caller to branch on.
@@ -639,7 +666,7 @@ test('updateStaffPin wrong current password stays inline; real expiry stays auth
   // read as an expired session.
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const dashboardSrc = readFileSync(join(repoRoot, 'app/src/staff/dashboard.ts'), 'utf8');
-  assert.match(dashboardSrc, /signedInMessages:\s*\['Invalid current password'\]/);
+  assert.match(dashboardSrc, /signedInCodes:\s*\['failed-precondition'\]/);
 });
 
 test('createKdsFeed skips unchanged metadata snapshots, falls back to polling, and halts on auth error', async () => {

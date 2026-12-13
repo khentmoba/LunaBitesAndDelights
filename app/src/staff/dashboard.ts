@@ -10,6 +10,7 @@ import { staffCall } from './call.ts';
 import { bindStaffNav, isTelegramSummaryInFlight, staffNav, triggerTelegramSummary } from './nav.ts';
 import { logout, type Staff } from './session.ts';
 import { diagonals, esc, ERROR, go, icon, int, showDialog, SUCCESS } from './ui.ts';
+import { pesoText } from './kds-data.ts';
 
 interface Tile {
   orderNumber: string;
@@ -151,7 +152,7 @@ export function orderTile(o: Tile): string {
     <div class="otile__head"><span class="otile__num">${esc(o.orderNumber)}</span><span class="otile__type">${esc(type)}</span>${o.status === 'Cancelled' ? '<span class="otile__status">Cancelled</span>' : ''}</div>
     <p class="otile__meta">${esc(o.customerName)}  ·  ${esc(o.time)}</p>
   </div>
-  <span class="otile__total">₱${o.total}</span>
+  <span class="otile__total">${pesoText(o.total)}</span>
 </article>`;
 }
 
@@ -365,9 +366,9 @@ ${
 ${loading ? '<div class="dprogress" role="progressbar" aria-label="Loading dashboard"><span></span></div>' : ''}
 <h2 class="dsec dsec--first">TODAY'S OVERVIEW</h2>
 <div class="dgrid dgrid--kpi">
-  ${stat("Today's Sales", `₱${stats.revenue}`, 'trending_up_rounded', 'var(--success)')}
+  ${stat("Today's Sales", pesoText(stats.revenue), 'trending_up_rounded', 'var(--success)')}
   ${stat('Orders', String(stats.count), 'receipt_long_rounded', 'var(--info)')}
-  ${stat('Avg order', `₱${stats.avg}`, 'analytics_rounded', 'var(--purple)')}
+  ${stat('Avg order', pesoText(stats.avg), 'analytics_rounded', 'var(--purple)')}
   ${stat('Items sold', String(stats.items), 'shopping_bag_rounded', 'var(--warning)')}
 </div>
 <div class="dhero">
@@ -469,11 +470,12 @@ ${
       cancelBtn.disabled = true;
       errEl.hidden = true;
       try {
-        // updateStaffPin throws permission-denied for a wrong current
-        // password. `signedInMessages` keeps that case inline in this dialog
-        // ("Invalid current password."); a real expiry (unauthenticated /
-        // "Session revoked") still classifies as auth below and closes it.
-        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 150, logoutOnAuth: false, signedInMessages: ['Invalid current password'] });
+        // updateStaffPin throws failed-precondition for a wrong current
+        // password (structured code, audit L4 — no prose coupling).
+        // `signedInCodes` keeps that case inline in this dialog; a real
+        // expiry (unauthenticated / "Session revoked") still classifies
+        // as auth below and closes it.
+        const res = await staffCall<{ success?: boolean; message?: string }>('updateStaffPin', { currentPassword, newPin }, { timeoutSecs: 150, logoutOnAuth: false, signedInCodes: ['failed-precondition'] });
         if (disposed || !d.isConnected) return;
         if (res.ok && res.data.success === true) {
           d.close();

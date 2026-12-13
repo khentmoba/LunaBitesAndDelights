@@ -184,7 +184,7 @@ export const triggerManualReport = onCall(
   // 150s so the client always outlives the server by an RTT margin.
   { secrets: [telegramToken, telegramChatIds], timeoutSeconds: 120 },
   async (request) => {
-    const uid = await requireStaffAsync(request);
+    const uid = await requireStaffAsync(request, { failClosedOnInconclusive: true });
     await enforceFixedWindowRateLimit(
       `report:manual:${uid}`,
       MANUAL_REPORT_MAX,

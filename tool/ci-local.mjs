@@ -57,6 +57,16 @@ export function ciSummary({ failed, skipped, total }) {
   return 'all steps passed';
 }
 
+/** Prominent banner for an exit-0 run that skipped non-install steps
+ * (audit L6): a local pass must not read as a full gate when steps never
+ * ran. PR-context steps (GitHub-expression env) and `--fast` skips count;
+ * install skips (deps already current) do not. */
+export function ciSkipBanner({ skippedNonInstall }) {
+  return skippedNonInstall > 0
+    ? `⚠ NOT A FULL GATE — ${skippedNonInstall} step(s) skipped (PR-context / --fast); GitHub PR checks are authoritative. Re-run with --strict to fail on skips.`
+    : null;
+}
+
 const DEFAULT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 
 /** One retry after a short pause for the next `npm ci` attempt. On Windows,
@@ -502,13 +512,17 @@ async function main() {
     skippedNonInstall += r.skippedNonInstall;
   }
   const total = jobs.reduce((n, j) => n + j.steps.length, 0);
+  const banner = ciSkipBanner({ skippedNonInstall });
   lines.push('', ciSummary({ failed, skipped, total }));
+  if (banner) lines.push(banner);
   if (writeEvidence) {
     const out = join(root, '.ci-local.txt');
     writeFileSync(out, `${lines.join('\n')}\n`);
     console.log(`\n${ciSummary({ failed, skipped, total })} (details in .ci-local.txt)`);
+    if (banner) console.log(banner);
   } else {
     console.log(`\n${ciSummary({ failed, skipped, total })} (skipped writing .ci-local.txt)`);
+    if (banner) console.log(banner);
   }
   process.exit(failed || (strict && skippedNonInstall > 0) ? 1 : 0);
 }

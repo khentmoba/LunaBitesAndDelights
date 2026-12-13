@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
+import { ciSummary, ciSkipBanner, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
 import { scanText, scanDiffScope } from '../../tool/local-secret-scan.mjs';
 import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
@@ -50,6 +50,13 @@ test('ci-local evidence reports skipped steps instead of claiming everything pas
   assert.equal(ciSummary({ failed: 0, skipped: 0, total: 3 }), 'all steps passed');
   assert.equal(ciSummary({ failed: 0, skipped: 1, total: 3 }), 'all 2 executed step(s) passed; 1 skipped');
   assert.equal(ciSummary({ failed: 1, skipped: 1, total: 3 }), '1 step(s) failed');
+});
+
+test('ci-local banners non-full gates on exit 0 (audit L6)', () => {
+  assert.equal(ciSkipBanner({ skippedNonInstall: 0 }), null, 'no non-install skips: no banner');
+  const banner = ciSkipBanner({ skippedNonInstall: 2 });
+  assert.match(banner, /NOT A FULL GATE/, 'banner warns the pass is partial');
+  assert.match(banner, /GitHub PR checks are authoritative/);
 });
 
 test('checkPrProof requires evidence for config, tooling and workflow changes', () => {

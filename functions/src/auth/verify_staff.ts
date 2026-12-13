@@ -809,7 +809,11 @@ export const updateStaffPin = onCall(
     } catch (err) {
       logger.warn('Failed to record updateStaffPin password failure', err);
     }
-    throw new HttpsError('permission-denied', 'Invalid current password');
+    // Distinct code (audit L4, 2026-12-13): the staff client detects
+    // "wrong current password, still signed in" by code, not by message
+    // prose — a server copy edit must not silently turn a typo into a
+    // full logout.
+    throw new HttpsError('failed-precondition', 'Invalid current password');
   }
 
   // Narrow the conflict check by fingerprint like the login scan: a
