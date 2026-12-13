@@ -26,10 +26,11 @@ const DEFAULT_POLL_MS = 15_000;
 /**
  * After this many successful polls the tracker spaces out (PERF-3): most
  * orders reach Preparing/Ready within minutes, so a receipt left open for
- * an hour otherwise costs four rate-limit transactions a minute per tab
- * indefinitely. The step-up is modest (15s → 30s after ~5 min) — status
- * still feels live, Refresh stays instant, and the server's per-order
- * bucket (240/min) is untouched.
+ * an hour otherwise costs a read every 15s per tab indefinitely. The
+ * step-up is modest (15s → 30s after ~5 min) — status still feels live and
+ * Refresh stays instant. (Audit M3 removed the old write-charged per-order
+ * rate bucket; token-valid polls now charge no limiter at all — see
+ * functions/src/orders/order_status.ts.)
  */
 export const SLOW_POLL_AFTER_SUCCESSES = 20;
 export const SLOW_POLL_MS = 30_000;

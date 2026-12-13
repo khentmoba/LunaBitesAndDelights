@@ -2040,6 +2040,117 @@ test('parseIdempotencyKey rejects non-string and malformed keys while allowing a
   }
 });
 
+// Behavior (CODING_STANDARDS.md, audit 2026-12-13): non-staff placeOrder
+// requires an idempotency key so a timed-out retry cannot mint a duplicate
+// order; the staff POS path stays key-optional. Exercised through the real
+// callable: a valid Cash Pickup payload (price verified against the
+// generated catalog) with no key must reject invalid-argument, and the
+// same payload with staff auth must NOT reject for missing key — it must
+// get past the gate ('success' or a later validation outcome, never a
+// 'Missing idempotencyKey' error). Malformed keys still reject even for
+// staff (parse validation is unconditional).
+test('placeOrder rejects keyless non-staff callers but keeps the staff POS path key-optional', async () => {
+  const { placeOrder } = require('../lib/orders/place_order');
+  const firestoreMod = require('firebase-admin/firestore');
+  const securityMod = require('../lib/util/security');
+  const menuOverrides = require('../lib/menu/overrides');
+  const authMod = require('firebase-admin/auth');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const origLimiter = securityMod.enforceFixedWindowRateLimit;
+  const origLoadMenuConfig = menuOverrides.loadMenuConfig;
+  const origGetAuth = authMod.getAuth;
+  // Staff seam: verifySessionNotRevoked (failClosedOnInconclusive) calls
+  // getAuth().verifyIdToken — mock it to resolve, as production callFn
+  // traffic carries a live bearer (mirrors feedback_notes.test.js).
+  authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_anna' }) });
+  // Minimal catalog config so the staff path proceeds past validation.
+  menuOverrides.loadMenuConfig = async () => ({
+    items: [{ id: 's1', name: 'Shawarma Wrap', price: 60, variants: [{ label: 'Solo', price: 60 }, { label: 'Double', price: 99 }] }],
+    customItems: [],
+    overrides: {},
+    fees: [],
+    storeOpen: true,
+  });
+  securityMod.enforceFixedWindowRateLimit = async () => {};
+  const fakeRef = (id) => ({
+    id,
+    async get() { return { exists: false, data: () => undefined }; },
+    async set() {},
+    async create() {},
+    async update() {},
+  });
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => fakeRef(id ?? 'rand') };
+    },
+    async runTransaction(fn) {
+      return fn({
+        get: (ref) => ref.get(),
+        set: () => {},
+        update: () => {},
+        create: () => {},
+        delete: () => {},
+      });
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  const payload = {
+    type: 'Pickup',
+    paymentMethod: 'Cash',
+    customerName: 'Keyless Test',
+    customerPhone: '09171234567',
+    items: [{ name: 'Shawarma Wrap', variant: 'Solo', price: 60, quantity: 1 }],
+  };
+  try {
+    await assert.rejects(
+      () => placeOrder.run({ data: payload, auth: undefined, rawRequest: { headers: {} } }),
+      (err) => err && err.code === 'invalid-argument' && /Missing idempotencyKey/.test(err.message),
+      'non-staff keyless placeOrder must reject',
+    );
+    // Staff POS path (Walk-In, keyless): must NOT fail with Missing
+    // idempotencyKey. It may succeed or fail later validation — the gate
+    // is the missing-key error itself.
+    let staffErr = null;
+    let staffResult;
+    try {
+      staffResult = await placeOrder.run({
+        data: { ...payload, type: 'Walk-In' },
+        auth: { uid: 'staff_anna', token: { role: 'staff' } },
+        rawRequest: { headers: { authorization: 'Bearer live-token' } },
+      });
+    } catch (err) {
+      staffErr = err;
+    }
+    assert.ok(
+      !(staffErr && staffErr.code === 'invalid-argument' && /Missing idempotencyKey/.test(staffErr.message ?? '')),
+      `staff keyless placeOrder must not reject for missing key (got: ${staffErr?.message ?? JSON.stringify(staffResult)})`,
+    );
+    // Malformed keys reject for staff too (parse validation unconditional).
+    await assert.rejects(
+      () => placeOrder.run({
+        data: { ...payload, type: 'Walk-In', idempotencyKey: 'bad key' },
+        auth: { uid: 'staff_anna', token: { role: 'staff' } },
+        rawRequest: { headers: { authorization: 'Bearer live-token' } },
+      }),
+      (err) => err && err.code === 'invalid-argument' && /Invalid idempotencyKey/.test(err.message),
+      'malformed key must reject even for staff',
+    );
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    securityMod.enforceFixedWindowRateLimit = origLimiter;
+    menuOverrides.loadMenuConfig = origLoadMenuConfig;
+    authMod.getAuth = origGetAuth;
+  }
+});
+
+test('isLegacyLengthPin flags <6-digit PINs for the sunset warn (audit 2026-12-13)', () => {
+  const { isLegacyLengthPin } = require('../lib/auth/verify_staff');
+  assert.equal(isLegacyLengthPin('1234'), true);
+  assert.equal(isLegacyLengthPin('12345'), true);
+  assert.equal(isLegacyLengthPin('123456'), false);
+  assert.equal(isLegacyLengthPin('12345678'), false);
+});
+
 test('shouldDeleteKdsMirror skips delete transactions for orders never visible in KDS', () => {
   const { shouldDeleteKdsMirror } = require('../lib/orders/derived');
   const unpaidGcash = { paymentMethod: 'GCash', paymentStatus: 'AWAITING_PAYMENT', status: 'Pending' };

@@ -15,6 +15,19 @@ import {
 
 const menuItems = menuSections.flatMap((s) => s.items).filter((i) => !i.isHeader);
 
+test('menu item names are unique (server pricing is name-keyed)', () => {
+  // GENERATED_MENU_PRICES / GENERATED_VARIANT_PRICES key on the display
+  // name, so a duplicate would silently merge two items' prices and let
+  // the server accept either. tool/sync-menu-catalog.mjs fails loud on
+  // the same condition; this behavior test pins the invariant in CI
+  // without depending on the generator having run (audit 2026-12-13).
+  const seen = new Map();
+  for (const item of menuItems) {
+    assert.ok(!seen.has(item.name), `duplicate menu item name "${item.name}" (${seen.get(item.name)} and ${item.id}) — server pricing is name-keyed; rename one`);
+    seen.set(item.name, item.id);
+  }
+});
+
 /** Every price the kiosk sheet can put on a line: base plus up to maxSelect flavour surcharges. */
 function multiSelectPrices(item) {
   const totals = new Set();

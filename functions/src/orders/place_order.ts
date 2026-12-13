@@ -13,12 +13,12 @@ import {
 } from '../menu/overrides';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';
 import { assertOrderTotalWithinCeiling, feesTotalOf, normalizeFees, normalizeStoredFees } from './fees';
-import { idempotentOrderDocId, parseIdempotencyKey } from './idempotency';
+import { idempotentOrderDocId, requireIdempotencyKey } from './idempotency';
 import { generateStatusToken } from './order_status';
 import { isGcashEnabled } from '../util/gcash';
 
 export { idempotentOrderDocId } from './idempotency';
-export { parseIdempotencyKey } from './idempotency';
+export { parseIdempotencyKey, requireIdempotencyKey } from './idempotency';
 
 const ORDER_TYPES = new Set(['Pickup', 'Delivery', 'Walk-In', 'Others']);
 const PAYMENT_METHODS = new Set(['Cash', 'GCash']);
@@ -577,8 +577,10 @@ export const placeOrder = onCall({ timeoutSeconds: 120 }, async (request) => {
 
   // B-2 (idempotency half): a malformed key is a client bug, not an order
   // attempt — parse it before the phone charge so it cannot burn the budget
-  // (the IP flood brake above already throttled the garbage).
-  const rawIdempotencyKey = parseIdempotencyKey(d.idempotencyKey);
+  // (the IP flood brake above already throttled the garbage). Non-staff
+  // callers must send one (audit 2026-12-13): a keyless retry would mint a
+  // duplicate order instead of deduping; staff POS stays key-optional.
+  const rawIdempotencyKey = requireIdempotencyKey(d.idempotencyKey, { isStaff });
 
   // Per-person budget, charged only now that the phone is validated: distinct
   // customers behind one carrier-NAT IP no longer lock each other out — each

@@ -171,6 +171,11 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   let exceptions: PaymentExceptionTile[] = [];
   let exceptionsError: string | null = null;
   let exceptionsLoading = false;
+  // Monotonic sequence for loadExceptions (audit 2026-12-13): without it an
+  // older in-flight response can paint over a newer one, and a second
+  // fetchData() completion calls loadExceptions() while the first is still
+  // running and silently no-ops. Mirrors fetchData's fetchSeq guard.
+  let exceptionsSeq = 0;
   let resolvingId: string | null = null;
 
   root.innerHTML = `<div class="staff-shell">${staffNav('dashboard', getStaff())}<main class="dash" data-dash></main></div>`;
@@ -263,11 +268,15 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   }
 
   async function loadExceptions() {
-    if (!getStaff() || exceptionsLoading) return;
-    exceptionsLoading = true;
+    if (!getStaff()) return;
+    const seq = ++exceptionsSeq;
     // Paint the busy RETRY state before awaiting: without this render the
-    // flag flips true and back to false between renders and the disabled
-    // RETRYING button never appears (review D2).
+    // loading flag flips true and back between renders and the disabled
+    // RETRYING button never appears (review D2, rebased 2026-12-13). The
+    // seq guard supersedes the old exceptionsLoading overlap block: a
+    // second call now supersedes (invalidates) the first instead of
+    // silently no-oping, and stale responses are dropped below.
+    exceptionsLoading = true;
     render();
     const res = await staffCall<{ success?: boolean; exceptions?: Record<string, unknown>[] }>(
       'getPaymentExceptions',
@@ -277,7 +286,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
       { timeoutSecs: 150, prefix: 'Could not load payment exceptions', offline: 'Could not load payment exceptions. Check your connection.' },
     );
     exceptionsLoading = false;
-    if (disposed) return;
+    if (disposed || seq !== exceptionsSeq) return;
     if (!res.ok) {
       if (res.kind === 'auth') return;
       exceptionsError = res.message;

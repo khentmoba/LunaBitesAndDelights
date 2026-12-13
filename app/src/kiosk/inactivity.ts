@@ -12,6 +12,14 @@ import { kioskSession } from './session.ts';
 export const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 const TIMEOUT_MS = DEFAULT_IDLE_TIMEOUT_MS;
 const COUNTDOWN_S = 15;
+// Modal-busy retry cap (audit 2026-12-13): while a fee/item sheet stays
+// open, warn() re-arms after showModal() throws InvalidStateError. Uncapped,
+// that is a 1Hz throw loop for as long as staff leave the other dialog
+// open. Cap the attempts with backoff, then fall back to the main idle
+// timer so the next idle window retries from scratch.
+const WARN_RETRY_MAX_ATTEMPTS = 5;
+const WARN_RETRY_BASE_MS = 1000;
+const WARN_RETRY_MAX_MS = 4000;
 let kioskSwRegistered = false;
 
 export function registerKioskServiceWorker(): void {
@@ -86,7 +94,7 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
     clearTimeout(idle);
     idle = window.setTimeout(warn, timeoutMs);
   };
-  const warn = () => {
+  const warn = (retryAttempt = 0) => {
     if (dialog.open || (pauseWhenHidden && document.hidden)) return;
     clearInterval(tick);
     let left = COUNTDOWN_S;
@@ -97,9 +105,21 @@ export function watchInactivity(timeoutMs: number = TIMEOUT_MS, options: WatchIn
       // Another modal (fee sheet, item sheet) is already open: showModal()
       // throws InvalidStateError. Do not die here — re-arm a short retry so
       // the reset prompt appears once the other dialog closes (activity
-      // also re-arms via onActivity). Mirrors fee-sheet.ts's guard.
+      // also re-arms via onActivity). Mirrors fee-sheet.ts's guard. The
+      // attempt count rides in as `retryAttempt` so it survives the
+      // re-entry (a closure counter reset per catch would never cap).
+      if (retryAttempt >= WARN_RETRY_MAX_ATTEMPTS) {
+        // Cap reached: stop the 1Hz throw loop and re-arm the main idle
+        // timer. The next idle window retries showModal() from scratch,
+        // and any activity cancels the retry via arm() above.
+        retryPending = false;
+        idle = window.setTimeout(() => warn(0), timeoutMs);
+        tick = 0;
+        return;
+      }
       retryPending = true;
-      idle = window.setTimeout(() => { idle = 0; retryPending = false; warn(); }, 1000);
+      const delay = Math.min(WARN_RETRY_BASE_MS * 2 ** retryAttempt, WARN_RETRY_MAX_MS);
+      idle = window.setTimeout(() => { idle = 0; retryPending = false; warn(retryAttempt + 1); }, delay);
       tick = 0;
       return;
     }

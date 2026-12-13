@@ -6,11 +6,6 @@ import { clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/securi
 const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const STATUS_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const STATUS_RATE_WINDOW_MS = 60 * 1000;
-/** Legacy write-charged per-order ceiling (240/min). Audit M3 removed the
- * per-poll write charge entirely (see getOrderStatus); the constant is
- * retained only as documentation of the retired accounting — nothing
- * charges or reads it, and the valid-poll test asserts zero limiter calls. */
-export const STATUS_RATE_MAX = 240;
 /** Pre-auth ceiling: charges one slot per shape-valid probe before any order read.
  * Sized so legitimate receipt polling behind one carrier-NAT IP (4 polls/min/tab;
  * ~150 concurrent tabs) can never hit it — the cap exists to bound forged-token
@@ -37,8 +32,6 @@ export function probeRateKey(ip: string): string {
 export function probeRateKeyFor(docId: string): string {
   return `${STATUS_PROBE_KEY_PREFIX}doc:${docId || 'unknown'}`;
 }
-
-export const STATUS_DOC_KEY_PREFIX = 'order_status:doc:';
 
 /**
  * Per-instance pre-read probe gate (audit F2). Bounded by a 60s TTL and a
@@ -75,16 +68,16 @@ export function resetProbeMemCounts(): void {
 }
 
 /**
- * Rate-limit bucket key for one token-valid poll against `docId` (pure,
- * testable). Retained for the retired write-charged accounting (audit
- * M3): token-valid polls no longer charge OR read this bucket — the
- * earlier read-only check against it was a dead guard (nothing increments
- * it), removed in review D2. Token possession plus function concurrency
- * (maxInstances 10) is the real bound; token-invalid probes still pay
- * the per-IP/per-doc probe charge above.
+ * @deprecated Rate-limit bucket key for one token-valid poll against
+ * `docId` (pure, testable). Retained for the retired write-charged
+ * accounting (audit M3): token-valid polls no longer charge OR read this
+ * bucket — the earlier read-only check against it was a dead guard
+ * (nothing increments it), removed in review D2. Token possession plus
+ * function concurrency (maxInstances 10) is the real bound; token-invalid
+ * probes still pay the per-IP/per-doc probe charge above.
  */
 export function orderStatusRateKey(docId: string): string {
-  return `${STATUS_DOC_KEY_PREFIX}${docId || 'unknown'}`;
+  return `order_status:doc:${docId || 'unknown'}`;
 }
 
 const ALLOWED_STATUSES = new Set(['Pending', 'Preparing', 'Ready', 'Completed', 'Cancelled']);

@@ -11,6 +11,26 @@ const outPath = join(root, 'functions', 'src', 'menu', 'generated_catalog.ts');
 
 const items = menuSections.flatMap((s) => s.items).filter((i) => !i.isHeader);
 
+// Server pricing is keyed by item *name* (GENERATED_MENU_PRICES /
+// GENERATED_VARIANT_PRICES): two items sharing a name would silently merge
+// their price lists, letting the server accept either price for both.
+// Fail the sync loudly instead of generating a wrong catalog (audit
+// 2026-12-13). Repair is a rename in app/src/data/menu.ts, then re-run.
+{
+  const seen = new Map();
+  for (const item of items) {
+    const prior = seen.get(item.name);
+    if (prior) {
+      console.error(
+        `sync:menu FAILED — duplicate menu item name "${item.name}" (${prior} and ${item.id}). ` +
+        'Server pricing is name-keyed, so duplicates would merge prices. Rename one item in app/src/data/menu.ts.',
+      );
+      process.exit(1);
+    }
+    seen.set(item.name, item.id);
+  }
+}
+
 function multiSelectPrices(item) {
   const totals = new Set();
   const walk = (start, picked, total) => {
