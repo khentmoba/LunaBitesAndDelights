@@ -9,6 +9,8 @@ const {
   probeRateKeyFor,
   orderStatusRateKey,
   STATUS_PROBE_RATE_MAX,
+  probeMemCharge,
+  resetProbeMemCounts,
 } = require('../lib/orders/order_status');
 const { buildKdsMirrorWrite } = require('../lib/orders/kds');
 
@@ -169,6 +171,22 @@ test('getOrderStatus charges the probe limiter only on the token-invalid path (F
     securityMod.checkFixedWindowRateLimit = origCheck;
     firestoreMod.getFirestore = origGetFirestore;
   }
+});
+
+test('probeMemCharge sheds a forged flood before any Firestore read (audit F2)', () => {
+  // The pre-read in-memory gate: charges are free (no Firestore), the
+  // 513th charge in a window trips, a different key is unaffected, and
+  // the window resets after its TTL. Without this gate every forged
+  // probe paid a full order read + a rate_limits write.
+  resetProbeMemCounts();
+  const now = 1_700_000_000_000;
+  for (let i = 0; i < 512; i++) {
+    assert.equal(probeMemCharge('order_status_probe:198.51.100.9', now), false, `charge ${i + 1} must pass`);
+  }
+  assert.equal(probeMemCharge('order_status_probe:198.51.100.9', now), true, 'the 513th charge in-window must trip');
+  assert.equal(probeMemCharge('order_status_probe:198.51.100.10', now), false, 'a different source keeps its own bucket');
+  assert.equal(probeMemCharge('order_status_probe:198.51.100.9', now + 60_001), false, 'the window resets after its TTL');
+  resetProbeMemCounts();
 });
 
 test('checkFixedWindowRateLimit throws resource-exhausted only when the live bucket is saturated (retained utility, audit M3/D2)', async () => {

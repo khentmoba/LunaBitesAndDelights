@@ -33,6 +33,53 @@ export {
   type OrderNotificationData,
 };
 
+/** Default retry schedule for post-send persist writes (matches the
+ *  order-notification path's [0, 250, 500, 1000] ms). */
+export const TELEGRAM_PERSIST_BACKOFF_MS: readonly number[] = [0, 250, 500, 1000];
+
+/**
+ * Retries a post-side-effect doc write with backoff; returns true on the
+ * first success. EVERY write that records who already received a Telegram
+ * message must go through this — a single-shot write is a duplicate-send
+ * hole if a short Firestore blip spans it (audit F1, review D1). Shared by
+ * the order-notification, daily-report, and manual-report paths (the
+ * feedback path has its own equivalent in feedback/notes.ts).
+ */
+export async function persistDocWithBackoff(
+  ref: { set: (data: Record<string, unknown>, options?: { merge?: boolean }) => Promise<unknown> },
+  payload: Record<string, unknown>,
+  backoffMs: readonly number[] = TELEGRAM_PERSIST_BACKOFF_MS,
+): Promise<boolean> {
+  const delays = backoffMs.length > 0 ? backoffMs : [0];
+  for (const delay of delays) {
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      await ref.set(payload, { merge: true });
+      return true;
+    } catch {
+      // Fall through to the next backoff attempt.
+    }
+  }
+  return false;
+}
+
+/** Persists the photoSent side effect with backoff (never single-shot). */
+export async function persistPhotoSent(persist: () => Promise<unknown>, orderNumber: unknown): Promise<boolean> {
+  const delays = TELEGRAM_PERSIST_BACKOFF_MS;
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) await new Promise((resolve) => setTimeout(resolve, delays[i]));
+    try {
+      await persist();
+      return true;
+    } catch (e) {
+      if (i === delays.length - 1) {
+        logger.warn(`Could not persist photoSent for ${orderNumber}`, e);
+      }
+    }
+  }
+  return false;
+}
+
 const ORDER_NOTIF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const ORDER_TYPES = ['Walk-In', 'Pickup', 'Delivery', 'Others'];
@@ -80,7 +127,7 @@ export async function sendDeliveryNotification(
           // Persist the side effect before returning: if the notification-state
           // write that follows fails, the reconciler must not re-send the photo.
           if (onPhotoSent) {
-            await onPhotoSent().catch((e) => logger.warn(`Could not persist photoSent for ${data.orderNumber}`, e));
+            await persistPhotoSent(onPhotoSent, data.orderNumber);
           }
           return res.deliveredChatIds;
         }
@@ -89,7 +136,7 @@ export async function sendDeliveryNotification(
         sentSplitPhoto = true;
         photoDelivered = photoRes.deliveredChatIds;
         if (onPhotoSent) {
-          await onPhotoSent().catch((e) => logger.warn(`Could not persist photoSent for ${data.orderNumber}`, e));
+          await persistPhotoSent(onPhotoSent, data.orderNumber);
         }
       }
     } catch (photoError: any) {
@@ -107,7 +154,7 @@ export async function sendDeliveryNotification(
       if (isSplitMode && photoDelivered.length > 0) {
         sentSplitPhoto = true;
         if (onPhotoSent) {
-          await onPhotoSent().catch((e) => logger.warn(`Could not persist photoSent for ${data.orderNumber}`, e));
+          await persistPhotoSent(onPhotoSent, data.orderNumber);
         }
       }
       logger.warn(`Photo delivery failed for ${data.orderNumber}, falling back to text`, photoError);
@@ -455,17 +502,24 @@ async function deliverNotificationOnce(
   } catch (error: any) {
     const mergedDelivered = Array.from(new Set([...deliveredChatIds, ...normalizeChatIds(error?.deliveredChatIds)]));
     const permanent = isPermanentTelegramError(error);
-    await notifRef.set(
+    // The deliveredChatIds here are the only duplicate-send guard for the
+    // chats that already got the message: backoff-retry, never single-shot
+    // (review D1 class). opts.persistBackoffMs may be undefined here (the
+    // catch precedes its resolution) — the helper defaults to the standard
+    // schedule.
+    const recorded = await persistDocWithBackoff(
+      notifRef,
       {
         [spec.sentField]: false,
         [spec.statusField]: permanent ? 'failed_permanent' : 'failed',
         [spec.deliveredField]: mergedDelivered,
         [spec.lastErrorField]: String(error?.message || 'unknown').slice(0, 500),
       },
-      { merge: true },
-    ).catch((e) => {
-      logger.warn(`Could not record failed ${spec.label} notification status for ${orderDocId}`, e);
-    });
+      opts.persistBackoffMs,
+    );
+    if (!recorded) {
+      logger.warn(`Could not record failed ${spec.label} notification status for ${orderDocId}`);
+    }
     logger.error(`Error sending ${spec.label} notification for ${label}`, error);
     throw error;
   }
@@ -497,9 +551,18 @@ async function deliverNotificationOnce(
       `${spec.label} notification sent for ${label} (${orderDocId}) but failed to persist sent state after ${persistBackoffMs.length} attempts`,
       { error: lastPersistErr },
     );
-    await notifRef.set({ [spec.deliveredField]: allDelivered, expireAt }, { merge: true }).catch((e) => {
-      logger.warn(`Could not record delivered ${spec.label} chats for ${orderDocId}`, e);
-    });
+    // The delivered-chats write is the only thing preventing a duplicate
+    // send after the lease lapses, so it must not be single-shot: a ~2s
+    // Firestore blip covering every backoff attempt above must not also
+    // cover this write. Retry with the same schedule before giving up.
+    const recordedDelivered = await persistDocWithBackoff(
+      notifRef,
+      { [spec.deliveredField]: allDelivered, expireAt },
+      persistBackoffMs,
+    );
+    if (!recordedDelivered) {
+      logger.warn(`Could not record delivered ${spec.label} chats for ${orderDocId}`);
+    }
   } else {
     markSettled(spec, db, orderDocId, nowMs);
   }

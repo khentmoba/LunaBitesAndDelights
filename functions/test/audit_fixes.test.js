@@ -663,6 +663,49 @@ test('C2 + B7: fetchActiveOrders uses status-in fast path on kds_orders and kdsM
   assert.equal(sentinel.orders.length, 3, 'ordered overflow serves exactly the newest maxDocs page');
   assert.equal(sentinelFastPathCalls, 1, 'ordered overflow must not fall through to the paged scan');
 
+  // F10: truncation is about the board actually being cut, not the raw
+  // snapshot. maxDocs+1 docs whose sentinel (oldest, since the ordered
+  // path is ts-desc) is outside the 7-day lookback serve a complete
+  // maxDocs set — reporting truncated would engage the partial-board
+  // banner and poll backoff for nothing.
+  const nowMsF10 = Date.parse('2026-11-25T00:00:00.000Z');
+  const lookbackF10 = nowMsF10 - 7 * 24 * 60 * 60 * 1000;
+  const f10Docs = [
+    { id: 'ord_f10_new', data: () => ({ orderNumber: 'LU-F10-N', status: 'Pending', total: 10, timestamp: new Date(nowMsF10 - 60_000).toISOString(), ts: { toDate: () => new Date(nowMsF10 - 60_000) } }) },
+    { id: 'ord_f10_mid', data: () => ({ orderNumber: 'LU-F10-M', status: 'Pending', total: 10, timestamp: new Date(nowMsF10 - 120_000).toISOString(), ts: { toDate: () => new Date(nowMsF10 - 120_000) } }) },
+    { id: 'ord_f10_old', data: () => ({ orderNumber: 'LU-F10-O', status: 'Pending', total: 10, timestamp: new Date(lookbackF10 - 3_600_000).toISOString(), ts: { toDate: () => new Date(lookbackF10 - 3_600_000) } }) },
+  ];
+  const f10Db = {
+    collection() {
+      let sawOrderBy = false;
+      let pageLimit = null;
+      const q = {
+        where() { return q; },
+        orderBy() { sawOrderBy = true; return q; },
+        limit(n) { pageLimit = n; return q; },
+        select() { return q; },
+        startAfter() { return q; },
+        async get() {
+          if (sawOrderBy) {
+            const docs = f10Docs.slice(0, pageLimit ?? f10Docs.length);
+            return { empty: docs.length === 0, docs };
+          }
+          return { empty: true, docs: [] };
+        },
+      };
+      return q;
+    },
+  };
+  const f10 = await fetchActiveOrders(f10Db, {
+    includeCompleted: false,
+    summaryOnly: true,
+    maxDocs: 2,
+    useMirror: true,
+    nowMs: nowMsF10,
+  });
+  assert.equal(f10.orders.length, 2, 'F10: the complete in-window set is served');
+  assert.equal(f10.truncated, false, 'F10: a stale sentinel must not report truncation (no banner/backoff on a complete board)');
+
   // D1: the fallthrough's first page must use the maxDocs-derived page size,
   // not collapse to 1 because the remaining scan budget is negative after
   // the truncated fast path read MAX_SCAN_DOCS + 1 docs. This mock respects

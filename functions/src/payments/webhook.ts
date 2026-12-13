@@ -269,14 +269,22 @@ export const paymongoWebhook = onRequest(
 
       const event = extractPaymongoWebhookEvent(req.body);
       if (!event) {
-        logger.warn('Invalid webhook payload');
+        // Verified signature but an unparseable envelope: 200 is correct
+        // (a retry cannot fix a shape mismatch), but warn-only is invisible
+        // to alerting — if PayMongo changes its envelope, verified paid
+        // events would be dropped silently (audit F5). Log at error naming
+        // the top-level shape present (no payload contents).
+        const shape = req.body && typeof req.body === 'object'
+          ? Object.keys(req.body as Record<string, unknown>).sort().join(',')
+          : typeof req.body;
+        logger.error(`Invalid webhook payload (verified signature, unparseable envelope); top-level keys: ${shape || '(none)'}`);
         res.status(200).send('OK');
         return;
       }
       logger.info(`PayMongo webhook received: ${event.type}`);
       const sessionId = event.sessionId;
       if (!/^[A-Za-z0-9_-]{4,128}$/.test(sessionId)) {
-        logger.warn('Invalid PayMongo session id in webhook');
+        logger.error(`Invalid PayMongo session id in webhook (length ${sessionId.length})`);
         res.status(200).send('OK');
         return;
       }

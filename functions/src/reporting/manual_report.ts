@@ -6,6 +6,7 @@ import { telegramToken, telegramChatIds } from '../secrets';
 import { phtDateLabel } from '../util';
 import { requireStaffAsync, enforceFixedWindowRateLimit } from '../util/security';
 import { isValidCalendarDate } from './lifetime_report';
+import { persistDocWithBackoff } from '../orders/send_notification';
 import { logger } from 'firebase-functions';
 
 const MANUAL_REPORT_WINDOW_MS = 5 * 60 * 1000;
@@ -121,16 +122,16 @@ export async function runManualSalesReport(
     const result = await sendToAll(message, { skipChatIds: alreadyDelivered });
     newlyDelivered = deliveredIds(result?.deliveredChatIds);
   } catch (err: any) {
-    await guardRef.set(
-      {
-        status: 'failed',
-        deliveredChatIds: Array.from(new Set([...alreadyDelivered, ...deliveredIds(err?.deliveredChatIds)])),
-        expireAt,
-      },
-      { merge: true },
-    ).catch((e) => {
-      logger.warn(`Could not record partial manual report delivery for ${dateLabel}`, e);
+    // Backoff-retry (review D1 class): deliveredChatIds is the only
+    // duplicate-send guard for the chats that already got this report.
+    const recorded = await persistDocWithBackoff(guardRef, {
+      status: 'failed',
+      deliveredChatIds: Array.from(new Set([...alreadyDelivered, ...deliveredIds(err?.deliveredChatIds)])),
+      expireAt,
     });
+    if (!recorded) {
+      logger.warn(`Could not record partial manual report delivery for ${dateLabel}`);
+    }
     throw err;
   }
 
@@ -161,9 +162,23 @@ export async function runManualSalesReport(
     );
     // The guard is still 'sending'. Remember who got this report so a retry
     // after the lease expires skips them instead of sending it a second time.
-    await guardRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true }).catch((e) => {
-      logger.warn(`Could not record delivered chats for manual report ${dateLabel}`, e);
-    });
+    // Same no-single-shot rule as send_notification.ts: this write is the
+    // only duplicate-send guard, so retry it on the persist schedule too.
+    let recordedDelivered = false;
+    for (let attempt = 0; attempt < persistBackoffMs.length && !recordedDelivered; attempt++) {
+      if (persistBackoffMs[attempt] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, persistBackoffMs[attempt]));
+      }
+      try {
+        await guardRef.set({ deliveredChatIds: allDelivered, expireAt }, { merge: true });
+        recordedDelivered = true;
+      } catch {
+        // Fall through to the next backoff attempt.
+      }
+    }
+    if (!recordedDelivered) {
+      logger.warn(`Could not record delivered chats for manual report ${dateLabel}`);
+    }
   }
   return { sent: true, message: 'SUCCESS', skippedChats: alreadyDelivered.length };
 }

@@ -452,11 +452,11 @@ export async function fetchActiveOrders(
     // maxDocs + 1 docs means at least one more active order exists. The
     // unordered fallback keeps the scan-budget comparison; it is ordered by
     // nothing, so its subset cannot be served when truncated.
-    const truncated = orderedFastPath
+    const snapshotTruncated = orderedFastPath
       ? snapshot.docs.length > maxDocs
       : snapshot.docs.length > MAX_SCAN_DOCS;
-    if (!truncated || orderedFastPath) {
-      const activeOrders = snapshot.docs
+    if (!snapshotTruncated || orderedFastPath) {
+      const eligible = snapshot.docs
         .map((doc) => {
           const data = doc.data();
           const sortMs = Date.parse(toIsoTimestamp(data.ts ?? data.timestamp));
@@ -469,9 +469,16 @@ export async function fetchActiveOrders(
           };
         })
         .filter((entry) => !entry.hasMirrorTs || entry.sortMs >= lookbackMs)
-        .sort((a, b) => b.sortMs - a.sortMs)
-        .slice(0, maxDocs)
-        .map((entry) => entry.projected);
+        .sort((a, b) => b.sortMs - a.sortMs);
+      const activeOrders = eligible.slice(0, maxDocs).map((entry) => entry.projected);
+      // Truncation is about the board actually being cut, not the raw
+      // snapshot: a maxDocs+1 snapshot whose sentinel (oldest, since the
+      // ordered path is ts-desc) falls outside the 7-day lookback served a
+      // complete maxDocs set — reporting truncated would engage the
+      // partial-board banner and poll backoff for nothing (audit F10).
+      const truncated = orderedFastPath
+        ? snapshotTruncated && eligible.length > maxDocs
+        : snapshotTruncated;
       return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
     }
     // The unordered fallback read the whole scan budget: its unordered subset

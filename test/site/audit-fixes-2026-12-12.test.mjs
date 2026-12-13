@@ -46,7 +46,7 @@ test('P3-3/D1: blankDraftForNextShopper blanks PII but keeps dedupe anchors', as
     orderType: 'Delivery', paymentMethod: 'Cash',
     lat: 9.02, lng: 125.51, pinned: true, distance: 1.5,
     pendingDocId: 'ord123', pendingNumber: 'LU-1',
-    pendingCart: 'a'.repeat(16), idempotencyKey: 'key-1',
+    pendingCart: 'a'.repeat(16), idempotencyKey: 'AbC_123-'.repeat(4),
     fees: [{ label: 'Delivery fee', amount: 20 }],
   };
   const blanked = blankDraftForNextShopper(stored);
@@ -61,7 +61,7 @@ test('P3-3/D1: blankDraftForNextShopper blanks PII but keeps dedupe anchors', as
   assert.equal(blanked.pendingDocId, 'ord123', 'GCash anchor survives for retry dedupe');
   assert.equal(blanked.pendingNumber, 'LU-1', 'display number anchor survives');
   assert.equal(blanked.pendingCart, 'a'.repeat(16), 'cart fingerprint anchor survives');
-  assert.equal(blanked.idempotencyKey, 'key-1', 'lost-ack retry key survives (review D1)');
+  assert.equal(blanked.idempotencyKey, 'AbC_123-'.repeat(4), 'lost-ack retry key survives (review D1)');
   assert.equal(blankDraftForNextShopper(null), null, 'no stored draft stays absent');
 });
 

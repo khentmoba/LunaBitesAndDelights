@@ -1457,6 +1457,66 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
     }
   });
 
+  test('notifyOrderOnce retries the delivered-chats fallback write instead of single-shot (audit F1)', async () => {
+    const { notifyOrderOnce } = require('../lib/orders/send_notification');
+    const origFetch = global.fetch;
+    const origToken = process.env.TELEGRAM_TOKEN;
+    const origChats = process.env.TELEGRAM_CHAT_ID;
+    process.env.TELEGRAM_TOKEN = '123456:TESTTOKEN';
+    process.env.TELEGRAM_CHAT_ID = 'chatA,chatB';
+
+    // Every sent-state write fails (all backoff attempts) AND the first
+    // delivered-chats fallback write fails too. Before the F1 fix the
+    // fallback was single-shot, so the claim's deliveredChatIds stayed
+    // empty and a post-TTL retry re-alerted every chat. Now the fallback
+    // retries on the same schedule: the second attempt lands.
+    const notifDoc = {};
+    let fallbackAttempts = 0;
+    const fakeRef = {
+      async set(data) {
+        if (data.telegramSent === true) {
+          throw new Error('simulated Firestore sent-state failure');
+        }
+        fallbackAttempts += 1;
+        if (fallbackAttempts === 1) {
+          throw new Error('simulated Firestore blip covering the first fallback attempt');
+        }
+        Object.assign(notifDoc, data);
+      },
+    };
+    const fakeDb = {
+      collection() {
+        return { doc: () => fakeRef };
+      },
+      async runTransaction(fn) {
+        return fn({
+          async get() { return { exists: false, data: () => ({}) }; },
+          set(_ref, data) { Object.assign(notifDoc, data); },
+        });
+      },
+    };
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      async json() { return { ok: true, result: { message_id: 1 } }; },
+    });
+    try {
+      const res = await notifyOrderOnce(
+        'ord_fallback_retry',
+        { orderId: 'LU-F1-1', customerName: 'Test', totalAmount: 99, type: 'Pickup', paymentMethod: 'Cash', items: [] },
+        '',
+        { db: fakeDb, persistBackoffMs: [0, 0, 0] },
+      );
+      assert.equal(res.sent, true);
+      assert.ok(fallbackAttempts >= 2, 'the delivered-chats fallback must retry past the first failure');
+      assert.deepEqual(notifDoc.deliveredChatIds, ['chatA', 'chatB'], 'delivered chats must land so a retry skips them');
+    } finally {
+      global.fetch = origFetch;
+      if (origToken === undefined) delete process.env.TELEGRAM_TOKEN; else process.env.TELEGRAM_TOKEN = origToken;
+      if (origChats === undefined) delete process.env.TELEGRAM_CHAT_ID; else process.env.TELEGRAM_CHAT_ID = origChats;
+    }
+  });
+
   test('reconcileMissedOrderNotifications caches settled orders to avoid repeat notif reads', async () => {
     const { reconcileMissedOrderNotifications } = require('../lib/orders/send_notification');
     const origToken = process.env.TELEGRAM_TOKEN;

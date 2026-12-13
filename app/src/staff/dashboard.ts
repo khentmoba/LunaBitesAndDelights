@@ -265,6 +265,10 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
   async function loadExceptions() {
     if (!getStaff() || exceptionsLoading) return;
     exceptionsLoading = true;
+    // Paint the busy RETRY state before awaiting: without this render the
+    // flag flips true and back to false between renders and the disabled
+    // RETRYING button never appears (review D2).
+    render();
     const res = await staffCall<{ success?: boolean; exceptions?: Record<string, unknown>[] }>(
       'getPaymentExceptions',
       { status: 'OPEN', limit: 20 },
@@ -340,7 +344,7 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     const auth = error !== null && errorIsAuth;
     const recent = orders.slice(0, 10);
     const sendingReport = isTelegramSummaryInFlight();
-    const sig = JSON.stringify({ stats, recent, error, auth, loading: loading && !hasCachedData, sendingReport, admin: staff?.isAdmin === true, user: staff?.username ?? '', exceptions, exceptionsError, resolvingId });
+    const sig = JSON.stringify({ stats, recent, error, auth, loading: loading && !hasCachedData, sendingReport, admin: staff?.isAdmin === true, user: staff?.username ?? '', exceptions, exceptionsError, exceptionsLoading, resolvingId });
     if (sig === lastRenderSig) return;
     lastRenderSig = sig;
     const activeAct = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('button[data-act]')?.dataset.act ?? null;
@@ -393,7 +397,7 @@ ${
 <div class="pexceptions">
   ${
     exceptionsError
-      ? `<div class="derr" role="alert">${icon('warning_amber_rounded')}<span class="derr__text">${esc(exceptionsError)}</span><button type="button" class="dtext" data-act="retry-exceptions">RETRY</button></div>`
+      ? `<div class="derr" role="alert">${icon('warning_amber_rounded')}<span class="derr__text">${esc(exceptionsError)}</span><button type="button" class="dtext" data-act="retry-exceptions"${exceptionsLoading ? ' disabled aria-busy="true"' : ''}>${exceptionsLoading ? 'RETRYING…' : 'RETRY'}</button></div>`
       : exceptions.map((e) => `<article class="pexception" data-exc-id="${esc(e.id)}">
     <div class="pexception__main">
       <p class="pexception__line">${esc(paymentExceptionLine(e))}</p>
