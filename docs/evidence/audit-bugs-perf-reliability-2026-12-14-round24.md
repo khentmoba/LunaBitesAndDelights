@@ -34,20 +34,31 @@ no-action items, noted at the end.
    no longer writes raw `"lat, lng"` coordinates as the order's address
    text — coordinates stay in `resolvedLat/Lng`, the card shows a
    "lookup unavailable / no street found" hint, and Confirm stays disabled
-   until a real `display_name` resolves. Search failures render a
+   until a real `display_name` resolves; `fetchAddress` returns `false` on
+   failure so `confirm()` bails rather than saving an empty address with
+   `pinned: true` (review round 1, D2). Search failures render a
    "Search unavailable — drag the pin instead" row instead of an empty
    list.
 4. **KDS render churn + focus loss** (`app/src/staff/kds.ts`): tab badges
    keep a per-index `lastBadgeHtml` cache (unchanged counts no longer
-   rewrite `innerHTML` on every tick/publish); wide↔tabs rebuilds capture
-   the focused card control by `data-card-id` + control selector and
-   restore it after the rebuild (dataset lookup, not `CSS.escape`, so the
-   jsdom test realm without a `CSS` global cannot throw).
-5. **GCash lease contention** (`app/src/pages/kiosk/gcash.astro`): an
-   `aborted` error from `createCheckoutSession` auto-retries `start()` once
-   after 2s (then takes the server's fast reuse path) instead of landing on
-   "Payment Error"; a second contention falls through to the existing error
-   state with manual RETRY.
+   rewrite `innerHTML` on every tick/publish), cleared alongside
+   `lastHtml.clear()` on both rebuild branches so fresh `[data-tabcount]`
+   spans are always written (review round 1, D3); wide↔tabs rebuilds
+   capture the focused card control by `data-card-id` + control selector
+   and restore it after the rebuild — dataset lookup, not `CSS.escape`, so
+   the jsdom test realm without a `CSS` global cannot throw, and
+   `[data-check]` restores by its captured value (review round 1, D4),
+   since item buttons are multi-instance per card.
+5. **GCash lease contention** (`app/src/pages/kiosk/gcash.astro`,
+   `app/src/kiosk/payment-host.ts`): an `aborted` error from
+   `createCheckoutSession` retries once after 2s (then takes the server's
+   fast reuse path) instead of landing on "Payment Error"; a second
+   contention falls through to the existing error state with manual RETRY.
+   The retry lives in `startCheckoutWithLeaseRetry` (`payment-host.ts`) —
+   review round 1, D1, found the first cut recursed into `start()` while
+   `starting` was still true, so the guard swallowed it and the budget was
+   spent for nothing; the extracted loop has no re-entrancy hole and is
+   covered behaviorally below.
 6. **`$()` diagnosability** (`app/src/kiosk/dom.ts`): throws
    `missing element: <selector>` when a lookup matches nothing, instead of
    deferring a far-away TypeError. One line's worth of change, same
@@ -76,8 +87,12 @@ no-action items, noted at the end.
   coordinates) — discriminated by fresh coordinates per case so the cache
   cannot mask a wrong mapping; `searchAddress` 503 → `unavailable` vs
   empty → `ok`; watchdog shows the banner + trail entry after 8s without
-  boot and stays silent when `__lunaKioskBooted` is set; GCash source
-  carries the `aborted` retry-once and `peso()` formatting.
+  boot and stays silent when `__lunaKioskBooted` is set;
+  `startCheckoutWithLeaseRetry` drives a first `aborted` rejection into
+  exactly one retry that returns the session, a second `aborted` propagates
+  (bounded), non-`aborted` errors pass through, `retriesLeft: 0` disables
+  the retry; GCash source carries the `peso()` formatting at both money
+  strings.
 - `node tool/screenshot.mjs --serve build/app` — rendered proof at the
   supported 390px viewport: `docs/evidence/audit-round24/cart-390.png` and
   `checkout-390.png` (empty-cart state renders correctly; no spurious

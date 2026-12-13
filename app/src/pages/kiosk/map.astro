@@ -321,6 +321,11 @@ async function fetchAddress(la: number, ln: number): Promise<boolean> {
       a.status === 'unavailable'
         ? 'Address lookup is unavailable right now. Move the pin or search your street, then try again.'
         : 'No street address found for this pin. Search your street instead.';
+    render();
+    // Failure is not success: confirm() bails on false so it can never save
+    // an empty address with pinned: true (checkout would read that as a
+    // located order and submit a blank rawAddress).
+    return false;
   }
   render();
   return true;

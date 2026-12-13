@@ -535,9 +535,9 @@ test('customer callables outlive their 120s server timeouts on every client path
   // client already reported failure (the staff paths pinned this already).
   const gcashSrc = readSrc('../../app/src/pages/kiosk/gcash.astro');
   assert.match(gcashSrc, /verifyCheckoutPayment[\s\S]{0,400}\},\s*150\);/, 'verifyCheckoutPayment (cancel) client deadline beats the 120s server timeout');
-  assert.match(gcashSrc, /createCheckoutSession[\s\S]{0,900}\},\s*150\);/, 'createCheckoutSession client deadline beats the 120s server timeout');
+  assert.match(gcashSrc, /createCheckoutSession[\s\S]{0,1400}\},\s*150\)/, 'createCheckoutSession client deadline beats the 120s server timeout');
   assert.match(gcashSrc, /verifyCheckoutPayment[\s\S]{0,400}\},\s*150\);[\s\S]*verifyCheckoutPayment/, 'both verify sites use 150s');
-  assert.equal((gcashSrc.match(/\},\s*150\);/g) ?? []).length, 3, 'all three GCash call sites use 150s');
+  assert.equal((gcashSrc.match(/\},\s*150\)[,;]/g) ?? []).length, 3, 'all three GCash call sites use 150s');
 
   const feedbackSrc = readSrc('../../app/src/kiosk/feedback.ts');
   assert.match(feedbackSrc, /submitFeedback[\s\S]{0,400}\},\s*150\);/, 'kiosk submitFeedback client deadline beats the 120s server timeout');

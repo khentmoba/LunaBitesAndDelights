@@ -1,19 +1,23 @@
-// Round-24 audit-fix behavioral proofs (findings #2/#3/#5/#6/#7).
+﻿// Round-24 audit-fix behavioral proofs (findings #2/#3/#5/#6/#7).
 // Runs real user-flow logic in-process: geo.ts discriminated results, the
 // dom.ts $() throw, the boot watchdog banner, and the GCash aborted-retry
 // classifier. Run: node tool/audit-proof-round24.mjs
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 
-const root = new URL('../', import.meta.url);
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = pathToFileURL(repoRoot + '/').href;
+const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
 
 // --- #6: $() throws loudly on a missing element -----------------------------
 {
   const dom = new JSDOM('<!doctype html><html><body><p id="x">hi</p></body></html>', { url: 'https://example.com/' });
   const prevDoc = globalThis.document;
   globalThis.document = dom.window.document;
-  const { $ } = await import(new URL('../app/src/kiosk/dom.ts', root).href);
+  const { $ } = await import(srcUrl('app/src/kiosk/dom.ts'));
   assert.equal($('[id="x"]').textContent, 'hi', 'existing element resolves');
   assert.throws(() => $('[data-nope]'), /missing element: \[data-nope\]/, '$ throws with the selector in the message');
   globalThis.document = prevDoc;
@@ -22,8 +26,8 @@ const root = new URL('../', import.meta.url);
 
 // --- #3: geo.ts discriminated results ---------------------------------------
 {
-  const geo = await import(new URL('../app/src/kiosk/geo.ts', root).href);
-  const spacing = await import(new URL('../app/src/kiosk/lookup-spacing.ts', root).href);
+  const geo = await import(srcUrl('app/src/kiosk/geo.ts'));
+  const spacing = await import(srcUrl('app/src/kiosk/lookup-spacing.ts'));
   const realFetch = globalThis.fetch;
   const run = async (label, fetchImpl, expect) => {
     spacing.resetLookupSpacing();
@@ -63,7 +67,7 @@ const root = new URL('../', import.meta.url);
 
 // --- #2: boot watchdog banner -------------------------------------------------
 {
-  const src = readFileSync(new URL('../app/public/kiosk/boot-watchdog.js', root), 'utf8');
+  const src = readFileSync(new URL('app/public/kiosk/boot-watchdog.js', root), 'utf8');
   const dom = new JSDOM('<!doctype html><html><head></head><body><main>checkout</main></body></html>', {
     url: 'https://lunabitesanddelights.web.app/kiosk/checkout/',
     runScripts: 'dangerously',
@@ -95,15 +99,62 @@ const root = new URL('../', import.meta.url);
   console.log('PASS #2 no banner when __lunaKioskBooted is set');
 }
 
-// --- #5/#7: GCash page source --- aborted retry-once + peso() formatting ----
+// --- #5: lease-contention retry executes (behavioral, drives the real loop) --
 {
-  const page = readFileSync(new URL('../app/src/pages/kiosk/gcash.astro', root), 'utf8');
+  const { startCheckoutWithLeaseRetry, checkoutErrorCodeOf } = await import(
+    srcUrl('app/src/kiosk/payment-host.ts')
+  );
+  const aborted = () => Object.assign(new Error('Checkout session is already being created. Please retry in a moment.'), { code: 'functions/aborted' });
+  const quick = { delayMs: 1 };
+
+  // First call contends (aborted), retry succeeds: exactly one retry, result returned.
+  let calls = 0;
+  const ok = await startCheckoutWithLeaseRetry(async () => {
+    calls += 1;
+    if (calls === 1) throw aborted();
+    return { checkoutUrl: 'https://paymongo.com/checkout/x', checkoutSessionId: 's1' };
+  }, { retriesLeft: 1, ...quick });
+  assert.equal(calls, 2, '#5 first aborted retried exactly once');
+  assert.equal(ok.checkoutSessionId, 's1', '#5 retry result returned');
+
+  // Contention twice: no second retry â€” the error surfaces (manual RETRY path).
+  let calls2 = 0;
+  await assert.rejects(
+    startCheckoutWithLeaseRetry(async () => { calls2 += 1; throw aborted(); }, { retriesLeft: 1, ...quick }),
+    /already being created/,
+    '#5 second aborted propagates',
+  );
+  assert.equal(calls2, 2, '#5 bounded: at most one retry');
+
+  // A non-aborted error is never retried.
+  let calls3 = 0;
+  await assert.rejects(
+    startCheckoutWithLeaseRetry(async () => { calls3 += 1; throw Object.assign(new Error('boom'), { code: 'functions/internal' }); }, { retriesLeft: 1, ...quick }),
+    /boom/,
+  );
+  assert.equal(calls3, 1, '#5 non-aborted errors pass through immediately');
+
+  // retriesLeft exhausted up front: no retry even on aborted.
+  let calls4 = 0;
+  await assert.rejects(
+    startCheckoutWithLeaseRetry(async () => { calls4 += 1; throw aborted(); }, { retriesLeft: 0, ...quick }),
+    /already being created/,
+  );
+  assert.equal(calls4, 1, '#5 retriesLeft=0 disables the retry');
+
+  assert.equal(checkoutErrorCodeOf(aborted()), 'aborted');
+  assert.equal(checkoutErrorCodeOf(new Error('x')), '');
+  console.log('PASS #5 startCheckoutWithLeaseRetry drives aborted -> one retry (behavioral)');
+}
+
+// --- #7: GCash page source --- peso() formatting at both money strings -------
+{
+  const page = readFileSync(new URL('app/src/pages/kiosk/gcash.astro', root), 'utf8');
   assert.ok(page.includes("import { cart, peso }"), '#7 peso imported');
-  assert.ok(!page.includes('₱${p.amount}') && !page.includes('₱${pending.amount}'), '#7 no raw ₱amount interpolation left');
+  assert.ok(!page.includes('â‚±${p.amount}') && !page.includes('â‚±${pending.amount}'), '#7 no raw â‚±amount interpolation left');
   assert.ok(page.includes('${peso(p.amount)}') && page.includes('${peso(pending.amount)}'), '#7 both money strings go through peso()');
-  assert.ok(page.includes("verifyErrorCodeOf(e) === 'aborted' && leaseRetriesLeft > 0"), '#5 one-shot aborted retry present');
-  assert.ok(page.includes('setTimeout(resolve, 2_000)'), '#5 retry waits 2s');
-  console.log('PASS #5/#7 gcash.astro aborted-retry + peso formatting (source)');
+  console.log('PASS #7 gcash.astro peso() formatting (source)');
 }
 
 console.log('\nAll round-24 behavioral proofs passed.');
+

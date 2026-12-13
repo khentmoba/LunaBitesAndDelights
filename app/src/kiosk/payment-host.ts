@@ -46,3 +46,39 @@ export function parseCheckoutSessionResponse(
   }
   return { checkoutUrl, sessionId };
 }
+
+/** Firebase callable error code, stripped of the `functions/` prefix. */
+export function checkoutErrorCodeOf(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const raw = (err as { code?: unknown }).code;
+  return typeof raw === 'string' ? raw.replace(/^functions\//, '') : '';
+}
+
+/**
+ * One-shot lease-contention retry for `createCheckoutSession`: the server
+ * refuses (`aborted`) while another tab/call holds this order's creation
+ * lease instead of making the second caller wait, so wait briefly and retry
+ * once — the retry then takes the server's fast reuse path and lands on the
+ * same session. `attempt` belongs to the current `start()` invocation chain
+ * (bounded in-page recursion through the `starting` guard), never unbounded:
+ * a second `aborted` falls through to the page's manual RETRY. Not
+ * stale-order handling: the session may be perfectly valid, just unwritten.
+ */
+export const CHECKOUT_LEASE_RETRY_DELAY_MS = 2_000;
+
+export async function startCheckoutWithLeaseRetry<T>(
+  call: () => Promise<T>,
+  opts: { attempt?: number; retriesLeft?: number; delayMs?: number; onRetry?: (() => void) | undefined } = {},
+): Promise<T> {
+  const attempt = opts.attempt ?? 0;
+  const retriesLeft = opts.retriesLeft ?? 1;
+  const delayMs = opts.delayMs ?? CHECKOUT_LEASE_RETRY_DELAY_MS;
+  try {
+    return await call();
+  } catch (e) {
+    if (checkoutErrorCodeOf(e) !== 'aborted' || attempt > 0 || retriesLeft <= 0) throw e;
+    opts.onRetry?.();
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return startCheckoutWithLeaseRetry(call, { attempt: attempt + 1, retriesLeft: retriesLeft - 1, delayMs, onRetry: opts.onRetry });
+  }
+}

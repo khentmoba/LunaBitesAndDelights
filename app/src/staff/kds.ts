@@ -509,7 +509,11 @@ ${staffNav('kds', getStaff())}
   // Focus a wholesale board rebuild (wide↔tabs flip, incl. the Completed
   // toggle) destroys: remember the card + control so it can be restored after
   // the new markup lands, instead of dropping a keyboard staffer to <body>.
-  let pendingFocusRestore: { cardId: string; selector: string } | null = null;
+  // `checkKey` carries the focused item button's data-check value: [data-check]
+  // is multi-instance per card (one button per item), so restoring by mere
+  // presence would land on the first item and a following Space would toggle
+  // the wrong one.
+  let pendingFocusRestore: { cardId: string; selector: string; checkKey: string | undefined } | null = null;
 
   function captureBoardFocus(): void {
     pendingFocusRestore = null;
@@ -522,6 +526,7 @@ ${staffNav('kds', getStaff())}
     if (!card?.dataset.cardId) return;
     // Identify the focused control within its card so the same button (not
     // just the card) regains focus after the rebuild.
+    const checkKey = active.getAttribute?.('data-check') ?? undefined;
     const control =
       active.matches('[data-status]') ? '[data-status]'
       : active.matches('[data-check]') ? '[data-check]'
@@ -533,7 +538,7 @@ ${staffNav('kds', getStaff())}
       : active.matches('a.kcard__phone') ? 'a.kcard__phone'
       : active.matches('a.kcard__map') ? 'a.kcard__map'
       : null;
-    if (control) pendingFocusRestore = { cardId: card.dataset.cardId, selector: control };
+    if (control) pendingFocusRestore = { cardId: card.dataset.cardId, selector: control, checkKey };
   }
 
   function restoreBoardFocus(): void {
@@ -544,7 +549,12 @@ ${staffNav('kds', getStaff())}
     // is a window global some test harnesses (and older WebViews) lack.
     const card = [...board.querySelectorAll<HTMLElement>('[data-card-id]')]
       .find((el) => el.dataset.cardId === restore.cardId);
-    card?.querySelector<HTMLElement>(restore.selector)?.focus({ preventScroll: true });
+    if (!card) return;
+    const target = restore.checkKey
+      ? [...card.querySelectorAll<HTMLElement>('[data-check]')]
+          .find((el) => el.getAttribute('data-check') === restore.checkKey)
+      : card.querySelector<HTMLElement>(restore.selector);
+    target?.focus({ preventScroll: true });
   }
 
   function renderBoard() {
@@ -557,6 +567,7 @@ ${staffNav('kds', getStaff())}
         layout = 'wide';
         layoutCols = cols.length;
         lastHtml.clear();
+        lastBadgeHtml.clear();
         board.className = 'kboard kboard--wide';
         board.innerHTML = cols
           .map(
@@ -586,6 +597,7 @@ ${staffNav('kds', getStaff())}
       layout = 'tabs';
       clearScrollLock();
       lastHtml.clear();
+      lastBadgeHtml.clear();
       board.className = 'kboard kboard--tabs';
       board.innerHTML = `
 <div class="ktabs" role="tablist">${COLUMNS.map((c, i) => `<button type="button" class="ktab" role="tab" id="ktab-${i}" aria-controls="kpane-${i}" data-tab="${i}"><span class="ktab__in"><span>${c.tab}</span><span data-tabcount="${i}"></span></span></button>`).join('')}</div>

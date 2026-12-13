@@ -99,7 +99,7 @@ import { DRAFT, PENDING, RECEIPT, load, normalizeDraft, save, validPending, type
 import { glyph } from '../../kiosk/icons';
 import { popTo, watchInactivity } from '../../kiosk/inactivity';
 import { verifyPaymentErrorMessage } from '../../kiosk/order';
-import { isStaleCheckoutOrderError, parseCheckoutSessionResponse } from '../../kiosk/payment-host';
+import { checkoutErrorCodeOf, isStaleCheckoutOrderError, parseCheckoutSessionResponse, startCheckoutWithLeaseRetry } from '../../kiosk/payment-host';
 
 const pending = load<PendingPayment>(PENDING);
 
@@ -113,13 +113,8 @@ const pending = load<PendingPayment>(PENDING);
  *  possibly-paid order to Cash is the worse failure. */
 const TERMINAL_VERIFY_CODES = new Set(['not-found', 'invalid-argument']);
 
-/** Firebase callable error code, stripped of the `functions/` prefix
- *  (mirrors errorCodeOf in receipt-status.ts). */
-function verifyErrorCodeOf(err: unknown): string {
-  if (!err || typeof err !== 'object') return '';
-  const raw = (err as { code?: unknown }).code;
-  return typeof raw === 'string' ? raw.replace(/^functions\//, '') : '';
-}
+/** Firebase callable error code, stripped of the `functions/` prefix. */
+const verifyErrorCodeOf = checkoutErrorCodeOf;
 
 /** Proof for the checkout callables (P2-3): the status token minted at
  * placement. Pre-upgrade handoffs carry it only inside the receipt (the
@@ -260,20 +255,26 @@ async function start(p: PendingPayment) {
     // 150s: the server timeout is 120s, so the client outlives it; worst
     // case is cold start + order/config reads + a stored-session re-check
     // (10s) then the PayMongo POST (10s) sequentially, under the server budget.
-    const data = await callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
-      orderDocId: p.orderDocId,
-      orderId: p.orderId,
-      // Server requires proof tied to this order (P2-3): the status token
-      // minted at placement, preferred over the printed display number.
-      ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
-      amount: p.amount,
-      // No client `items`: the server re-prices authoritatively from the
-      // persisted order (create_checkout.ts) and deliberately ignores any
-      // client items — sending them only bloats the call and invites a
-      // future maintainer to trust them.
-      customerName: p.customerName,
-      customerPhone: p.customerPhone,
-    }, 150);
+    const data = await startCheckoutWithLeaseRetry(
+      () => callFn<{ checkoutUrl?: string; checkoutSessionId?: unknown; alreadyPaid?: boolean; paidAmountMismatch?: boolean }>('createCheckoutSession', {
+        orderDocId: p.orderDocId,
+        orderId: p.orderId,
+        // Server requires proof tied to this order (P2-3): the status token
+        // minted at placement, preferred over the printed display number.
+        ...(proofToken(p) ? { statusToken: proofToken(p) } : {}),
+        amount: p.amount,
+        // No client `items`: the server re-prices authoritatively from the
+        // persisted order (create_checkout.ts) and deliberately ignores any
+        // client items — sending them only bloats the call and invites a
+        // future maintainer to trust them.
+        customerName: p.customerName,
+        customerPhone: p.customerPhone,
+      }, 150),
+      {
+        retriesLeft: leaseRetriesLeft,
+        onRetry: () => { leaseRetriesLeft -= 1; },
+      },
+    );
     if (data.alreadyPaid === true) {
       cart.clear();
       save(DRAFT, null);
@@ -304,21 +305,6 @@ async function start(p: PendingPayment) {
     // Browsers block window.open() after an async gap (no user activation), so
     // the visible OPEN PAYMENT PAGE button is the only reliable way to open it.
   } catch (e) {
-    // Lease contention (`aborted`): another tab/call is creating this order's
-    // checkout session right now. The server refuses a second creator while
-    // the first is in flight instead of making this caller wait, so wait
-    // briefly and retry once — the retry then takes the server's fast reuse
-    // path (`findReusableStoredCheckout`) and lands on the same session.
-    // Without this, a double-tap race or visibility-triggered re-entry put
-    // the shopper on a hard "Payment Error" for a session that was seconds
-    // from existing. Not stale-order handling: the session may be perfectly
-    // valid, just not yet written.
-    if (verifyErrorCodeOf(e) === 'aborted' && leaseRetriesLeft > 0) {
-      leaseRetriesLeft -= 1;
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      void start(p);
-      return;
-    }
     // A price moved between placement and checkout: the server refused the
     // session. Send the shopper back to checkout to review the refreshed
     // total instead of retrying the same stale snapshot forever.
