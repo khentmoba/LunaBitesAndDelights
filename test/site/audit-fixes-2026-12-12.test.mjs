@@ -67,7 +67,7 @@ test('P3-3/D1: blankDraftForNextShopper blanks PII but keeps dedupe anchors', as
 
 test('P3-1: staff service worker prunes cached fonts/logos and bumps its cache', () => {
   const sw = read('../../app/public/staff/sw.js');
-  assert.match(sw, /const CACHE = 'luna-staff-v8';/, 'staff cache bumped so returning tablets pick up the prune');
+  assert.match(sw, /const CACHE = 'luna-staff-v9';/, 'staff cache bumped so returning tablets pick up the prune');
   assert.match(sw, /const MAX_ASSET_ENTRIES = 40;/, 'font/logo cache is age-bounded');
   assert.match(sw, /function isFontAssetPath\(pathname\)/, 'font/logo path predicate is shared');
   assert.match(sw, /\} else if \(isFontAssetPath\(pathname\)\) \{/, 'cacheAndPrune prunes the font/logo branch, not only _astro/navigations');

@@ -12,7 +12,7 @@
 // font or menu image without a bump serves the old bytes on returning devices
 // until background revalidation lands. Reviewers: flag a fonts/images/img
 // change with no CACHE bump.
-const CACHE = 'luna-kiosk-v6';
+const CACHE = 'luna-kiosk-v7';
 const MAX_ASSET_ENTRIES = 260;
 const MAX_NAV_ENTRIES = 12;
 /** Offline fallback shells: an evicted page recovers to the splash instead of Response.error(). */

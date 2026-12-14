@@ -77,8 +77,8 @@ test('M5: workers prune via in-memory counters and skip enumeration under the ca
     assert.match(src, /if \((?:navCount|astroCount) !== null && (?:navCount|astroCount) <= MAX_/, `${name} skips enumeration while under the cap`);
     assert.match(src, /cache\.match\(req, \{ ignoreSearch: true \}\)/, `${name} checks existence before incrementing`);
   }
-  assert.match(kiosk, /const CACHE = 'luna-kiosk-v6';/, 'kiosk cache bumped with the counter change');
-  assert.match(staff, /const CACHE = 'luna-staff-v8';/, 'staff cache bumped with the counter change');
+  assert.match(kiosk, /const CACHE = 'luna-kiosk-v7';/, 'kiosk cache bumped with the counter change');
+  assert.match(staff, /const CACHE = 'luna-staff-v9';/, 'staff cache bumped with the counter change');
 });
 
 test('M5: workers increment only the counter for the class being written', () => {
