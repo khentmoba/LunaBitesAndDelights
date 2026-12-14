@@ -127,8 +127,13 @@ async function cacheAndPrune(req, res, isNav) {
   const existed = await cache.match(req, { ignoreSearch: true });
   await cache.put(req, res);
   if (!existed) {
-    if (navCount !== null) navCount++;
-    if (assetCount !== null) assetCount++;
+    // Count only the class being written; incrementing both inflated the
+    // counters and disabled the prune fast-path for the worker's whole life.
+    if (isNav) {
+      if (navCount !== null) navCount++;
+    } else if (assetCount !== null) {
+      assetCount++;
+    }
   }
   await seedCounts(cache);
   if (isNav) {

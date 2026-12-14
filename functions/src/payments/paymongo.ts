@@ -7,6 +7,7 @@ import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from '../ord
 import { matchesIdempotentOrderDocId } from '../orders/idempotency';
 import { verifyStatusToken } from '../orders/order_status';
 import { invalidateMissingStatusCount } from './payment_exceptions';
+import { feesTotalOf, normalizeStoredFees } from '../orders/fees';
 
 export interface VerifiedCheckoutSession {
   payments: any[];
@@ -434,11 +435,24 @@ export async function recordPaymentException(
   invalidateMissingStatusCount(db);
 }
 
-/** Expected PayMongo checkout total in PHP: prefers verifiedTotal (food-only) over totalAmount. */
+/**
+ * Expected PayMongo checkout total in PHP: prefers verifiedTotal (food-only).
+ * PayMongo only ever charges the food-only total, while totalAmount includes
+ * staff fees, so a fee-carrying legacy order without verifiedTotal derives
+ * its food-only expectation as totalAmount minus the stored fees instead of
+ * settling money against the fee-inclusive total (which would mis-queue as
+ * amount_mismatch). A fee-free order falls back to totalAmount unchanged.
+ */
 export function expectedPaidAmountPhp(orderData: Record<string, any>): number {
   const verified = Number(orderData.verifiedTotal);
   if (Number.isFinite(verified) && verified > 0) return verified;
-  return Number(orderData.totalAmount);
+  const totalAmount = Number(orderData.totalAmount);
+  const feesTotal = feesTotalOf(normalizeStoredFees(orderData.fees));
+  if (feesTotal > 0 && Number.isFinite(totalAmount)) {
+    const foodOnly = totalAmount - feesTotal;
+    if (foodOnly > 0) return foodOnly;
+  }
+  return totalAmount;
 }
 
 /**

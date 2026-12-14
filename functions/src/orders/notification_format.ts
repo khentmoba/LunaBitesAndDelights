@@ -1,5 +1,6 @@
 import { logger } from 'firebase-functions';
 import { escapeMd } from '../telegram_api';
+import { feesTotalOf, normalizeStoredFees } from './fees';
 
 const MAX_MAP_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -216,10 +217,16 @@ export function formatPaymentConfirmedMessage(
   const wasCancelled = data.status === 'Cancelled';
   // PayMongo charges the food-only verifiedTotal; totalAmount also carries
   // staff fees added after checkout, which the customer never paid online.
+  // Legacy fee-carrying orders without verifiedTotal derive food-only as
+  // totalAmount minus stored fees, mirroring expectedPaidAmountPhp — the
+  // same orders that now settle food-only must not display fee-inclusive.
   const verifiedTotal = Number(data.verifiedTotal);
+  const totalAmount = Number(data.totalAmount);
+  const feesTotal = feesTotalOf(normalizeStoredFees(data.fees));
+  const foodOnly = feesTotal > 0 && Number.isFinite(totalAmount) ? totalAmount - feesTotal : NaN;
   const amount = Number.isFinite(verifiedTotal) && verifiedTotal > 0
     ? verifiedTotal
-    : (data.totalAmount || 0);
+    : (Number.isFinite(foodOnly) && foodOnly > 0 ? foodOnly : (data.totalAmount || 0));
   return [
     wasCancelled ? `⚠️ *PAYMENT RECEIVED FOR CANCELLED ORDER*` : `✅ *PAYMENT CONFIRMED*`,
     `📄 *Order:* ${escapeMd(String(data.orderId || fallbackOrderLabel))}`,

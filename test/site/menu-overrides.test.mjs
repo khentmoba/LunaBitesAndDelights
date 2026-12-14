@@ -705,6 +705,88 @@ test('fetchMenuConfig single-flights concurrent cache callers and caches the sha
   }
 });
 
+test('fetchMenuConfig single-flight: a throwOnError joiner rejects on failure instead of inheriting the leader swallow', async () => {
+  // Regression (audit finding 4): a second caller got the leader promise
+  // verbatim, so a throw-on-error probe joining a plain flight received the
+  // swallowed empty shape and could not tell "couldn't load" from an empty
+  // menu. Fresh module: the shared caches are warm from earlier tests.
+  const fresh = await import(`../../app/src/kiosk/menu-overrides.ts?singleflight-throw=${Date.now()}`);
+  const prevFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return { status: 500, ok: false, json: async () => ({}) };
+  };
+  try {
+    const plain = fresh.fetchMenuConfig(globalThis.fetch);
+    const probe = fresh.fetchMenuConfig(globalThis.fetch, undefined, { throwOnError: true });
+    assert.equal(calls, 1, 'both callers still share one flight');
+    assert.deepEqual(await plain, { items: {}, customItems: {} }, 'plain caller swallows the failure');
+    await assert.rejects(() => probe, /HTTP 500/, 'throwOnError joiner sees the failure, not an empty menu');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('fetchMenuConfig single-flight: a joiner abort resolves empty for plain callers without cancelling the flight', async () => {
+  const fresh = await import(`../../app/src/kiosk/menu-overrides.ts?singleflight-abort=${Date.now() + 1}`);
+  const prevFetch = globalThis.fetch;
+  let calls = 0;
+  let resolveFetch;
+  const payload = {
+    fields: {
+      items: { mapValue: { fields: { e6: { mapValue: { fields: { price: { integerValue: '77' } } } } } } },
+    },
+  };
+  globalThis.fetch = () => {
+    calls += 1;
+    return new Promise((resolve) => {
+      resolveFetch = () => resolve({ status: 200, ok: true, json: async () => payload });
+    });
+  };
+  try {
+    const controller = new AbortController();
+    const leader = fresh.fetchMenuConfig(globalThis.fetch);
+    const joiner = fresh.fetchMenuConfig(globalThis.fetch, undefined, { signal: controller.signal });
+    assert.equal(calls, 1, 'the joiner shares the flight');
+    controller.abort();
+    assert.deepEqual(await joiner, { items: {}, customItems: {} }, 'aborted plain joiner resolves empty');
+    resolveFetch();
+    assert.deepEqual((await leader).items, { e6: { price: 77 } }, 'the flight itself was not cancelled');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('fetchMenuConfig single-flight: a pre-aborted throwOnError joiner rejects promptly without an unhandled flight rejection', async () => {
+  const fresh = await import(`../../app/src/kiosk/menu-overrides.ts?singleflight-preaborted=${Date.now() + 2}`);
+  const prevFetch = globalThis.fetch;
+  let rejectFetch;
+  globalThis.fetch = () => new Promise((_resolve, reject) => { rejectFetch = reject; });
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    const leader = fresh.fetchMenuConfig(globalThis.fetch);
+    const joiner = fresh.fetchMenuConfig(globalThis.fetch, undefined, {
+      throwOnError: true,
+      signal: controller.signal,
+    });
+    await assert.rejects(() => joiner, /abort/i, 'pre-aborted throwOnError joiner rejects immediately');
+    // The flight later fails; the joiner is already settled, so its mapped
+    // rejection must be handled internally (no unhandled rejection) while
+    // the leader's own throwOnError mapping still surfaces it.
+    const leaderThrow = fresh.fetchMenuConfig(globalThis.fetch, undefined, { throwOnError: true });
+    rejectFetch(new Error('network down'));
+    await assert.rejects(() => leaderThrow, /network down/);
+    assert.deepEqual(await leader, { items: {}, customItems: {} }, 'plain leader swallows the flight failure');
+    // One macrotask: any unhandled rejection would have surfaced by now
+    // (node --test fails the run on it); reaching here proves it was handled.
+    await new Promise((r) => setTimeout(r, 10));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
 test('fetchMenuConfig caches slim and full endpoints independently (no cross-endpoint eviction)', async () => {
   // Fresh module instance: the shared caches are warm from earlier tests.
   const fresh = await import(`../../app/src/kiosk/menu-overrides.ts?per-endpoint=${Date.now()}`);

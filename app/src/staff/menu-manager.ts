@@ -649,10 +649,14 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   }
 
   /** Updates one card in place; returns false when the card/section is not mounted. */
-  function updateCardInPlace(itemId: string): boolean {
+  function updateCardInPlace(itemId: string, cardsById?: Map<string, HTMLElement>): boolean {
     const entry = byId.get(itemId);
     if (!entry) return false;
-    const card = [...listEl.querySelectorAll<HTMLElement>('[data-menu-item]')].find((el) => el.dataset.menuItem === itemId) ?? null;
+    // A caller refreshing every visible card passes one Map built for the
+    // whole pass; scanning the full list per card made renderList O(n²).
+    const card = cardsById
+      ? (cardsById.get(itemId) ?? null)
+      : ([...listEl.querySelectorAll<HTMLElement>('[data-menu-item]')].find((el) => el.dataset.menuItem === itemId) ?? null);
     if (!card) return false;
     const template = document.createElement('template');
     template.innerHTML = cardHtml(entry);
@@ -727,7 +731,14 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         if (!sameCards) {
           list.innerHTML = g.entries.map((entry) => cardHtml(entry)).join('');
         } else {
-          for (const entry of g.entries) updateCardInPlace(entry.item.id);
+          // One index for this group's cards instead of a full-list scan per
+          // card (the old updateCardInPlace loop made renderList O(n²)).
+          const cardsById = new Map<string, HTMLElement>();
+          for (const c of list.querySelectorAll<HTMLElement>('[data-menu-item]')) {
+            const id = c.dataset.menuItem ?? '';
+            if (id && !cardsById.has(id)) cardsById.set(id, c);
+          }
+          for (const entry of g.entries) updateCardInPlace(entry.item.id, cardsById);
         }
       }
       if (!rebuilt) {

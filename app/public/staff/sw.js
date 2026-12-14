@@ -59,9 +59,15 @@ async function cacheAndPrune(req, res) {
   await cache.put(req, res);
   const pathname = new URL(req.url).pathname;
   if (!existed) {
-    if (astroCount !== null) astroCount++;
-    if (navCount !== null) navCount++;
-    if (assetCount !== null) assetCount++;
+    // Count only the class being written; incrementing all three inflated the
+    // counters and disabled the prune fast-paths for the worker's whole life.
+    if (pathname.startsWith('/_astro/')) {
+      if (astroCount !== null) astroCount++;
+    } else if (req.mode === 'navigate') {
+      if (navCount !== null) navCount++;
+    } else if (isFontAssetPath(pathname)) {
+      if (assetCount !== null) assetCount++;
+    }
   }
   await seedCounts(cache);
   if (pathname.startsWith('/_astro/')) {
