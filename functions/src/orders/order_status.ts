@@ -169,7 +169,7 @@ export const getOrderStatus = onCall(
   // 120s like every sibling callable: this does a read (plus a limiter
   // transaction on the token-invalid path), and on a cold instance the
   // 60s platform default can kill the first receipt polls mid-flight.
-  // The client deadline is 60s (receipt-status.ts), so the server outlives it.
+  // The client deadline is 150s (receipt-status.ts), fleet-wide convention.
   { timeoutSeconds: 120 },
   async (request) => {
     const d = (request.data ?? {}) as Record<string, unknown>;
