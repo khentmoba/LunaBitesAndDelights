@@ -668,3 +668,50 @@ test('B-3: syncCartWithOverrides drops a custom_ line missing from the live conf
   assert.deepEqual(synced.removedNames, ['Ghost Burger']);
   assert.equal(synced.updated.length, 0);
 });
+
+// --- 2026-12-14 audit round (bugs / performance / reliability) ---
+// Findings were verified against the code before fixing; the declined and
+// owner-gated items are pinned here so a future drive-by cannot silently
+// change the documented trade-offs.
+
+test('BUG-2: KDS cancel-reason radiogroup wires the shared APG keyboard pattern', () => {
+  const src = readFileSync(new URL('../../app/src/staff/kds.ts', import.meta.url), 'utf8');
+  assert.match(src, /import \{ applyRadioTabindex, wireRadioGroup \} from '\.\.\/kiosk\/radio-group\.ts'/, 'kds.ts must import the shared radio-group helpers');
+  assert.match(src, /wireRadioGroup\(d\.querySelector<HTMLElement>\('\.kcancel__list'\)!/, 'the cancel dialog wires arrow/Home/End navigation');
+  assert.match(src, /itemSelector: '\[data-reason\]'/, 'navigation domain is the reason buttons');
+  assert.match(src, /checkedIndex: \(\) => Math\.max\(0, CANCEL_REASONS\.indexOf\(reason\)\)/, 'roving tabindex follows the selected reason');
+  assert.match(src, /applyRadioTabindex\(Array\.from\(d\.querySelectorAll<HTMLElement>\('\[data-reason\]'\)\), idx\)/, 'the click path refreshes the roving tabindex (R1 D1)');
+});
+
+test('PERF-2: checkout skips the order-lines rebuild when the serialized lines are unchanged', () => {
+  const src = readFileSync(new URL('../../app/src/pages/kiosk/checkout.astro', import.meta.url), 'utf8');
+  assert.match(src, /let lastLinesKey = '';/, 'the memo key is declared beside renderCart');
+  assert.match(src, /if \(linesKey === lastLinesKey\) return;/, 'an unchanged emission skips the rebuild');
+  assert.match(src, /if \(empty\) \{ lastLinesKey = ''; return; \}/, 'emptying the cart resets the memo so returning items re-render');
+  // Fee-only changes must never be swallowed by the memo: the fee sheet and
+  // staff sync re-render fees through renderForm()/renderStaff() directly.
+  assert.match(src, /renderForm\(\);\s*\n\s*\}\);/, 'fee edits still re-render via renderForm');
+});
+
+test('PERF-1 (declined): storefront CSS stays inlined for single-RTT first paint', () => {
+  const inline = readFileSync(new URL('../../app/src/storefront/inline.ts', import.meta.url), 'utf8');
+  assert.match(inline, /STOREFRONT_BASE_CSS/, 'the shared inline stylesheet block still exists');
+  assert.match(inline, /single-RTT|first paint|inlined/, 'the inlining intent is documented in the module header');
+  const home = readFileSync(new URL('../../app/src/pages/index.astro', import.meta.url), 'utf8');
+  assert.match(home, /STOREFRONT_BASE_CSS/, 'the home page still inlines the shared CSS');
+});
+
+test('BUG-3 (accepted trade-off): durable receipt clears only at the splash boundary, never on menu mount', () => {
+  const splash = readFileSync(new URL('../../app/src/pages/kiosk/index.astro', import.meta.url), 'utf8');
+  assert.match(splash, /save\(RECEIPT, null\)/, 'a fresh splash session still clears the durable receipt');
+  const menu = readFileSync(new URL('../../app/src/pages/kiosk/menu.astro', import.meta.url), 'utf8');
+  assert.doesNotMatch(menu, /save\(RECEIPT, null\)/, 'menu mount must not clear the receipt (GCash-return recovery)');
+  assert.doesNotMatch(menu, /from '\.\.\/\.\.\/kiosk\/handoff'/, 'menu stays independent of the durable handoff store');
+});
+
+test('REL-4 (test-only, pinned): the non-transactional fake path stamps OPEN only when both reads fail', () => {
+  const src = readFileSync(new URL('../../functions/src/payments/paymongo.ts', import.meta.url), 'utf8');
+  assert.match(src, /const retried = await ref\.get\(\)\.catch\(\(\) => null\)/, 'the fake path retries the read once before stamping');
+  assert.match(src, /if \(retried\?\.exists\) priorStatus = String\(retried\.data\(\)\?\.status \|\| ''\)/, 'a RESOLVED seen on retry is preserved');
+  assert.match(src, /await ref\.set\(withStatus\(priorStatus\), \{ merge: true \}\)/, 'the committed row always carries a status (P-2)');
+});

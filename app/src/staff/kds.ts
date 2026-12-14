@@ -5,6 +5,7 @@ import { closeFeeSheet, openFeeSheet } from '../kiosk/fee-sheet.ts';
 import { peso, sameFeeList, type OrderFee } from '../kiosk/fees.ts';
 import { firebaseDb } from '../kiosk/firebase.ts';
 import { glyph, type IconName } from '../kiosk/icons.ts';
+import { applyRadioTabindex, wireRadioGroup } from '../kiosk/radio-group.ts';
 import { staffCall } from './call.ts';
 import { playOrderChime, setSound, soundEnabled, unlockAudio } from './chime.ts';
 import {
@@ -777,7 +778,7 @@ ${staffNav('kds', getStaff())}
   }
 
   function confirmCancel(id: string, num: string, paid = false) {
-    let reason = CANCEL_REASONS[0];
+    let reason: string = CANCEL_REASONS[0]!;
     const d = showDialog(`
 <h2 class="sdialog__title">CANCEL ORDER #${esc(num)}?</h2>
 <div class="sdialog__content">
@@ -789,12 +790,29 @@ ${staffNav('kds', getStaff())}
   <button type="button" class="sdialog__text" data-close>BACK</button>
   <button type="button" class="sdialog__go sdialog__go--danger" data-confirm>CONFIRM CANCEL</button>
 </div>`);
+    const selectReason = (idx: number) => {
+      const btn = d.querySelectorAll<HTMLElement>('[data-reason]')[idx];
+      const next = btn?.dataset.reason;
+      if (!next) return;
+      reason = next;
+      d.querySelectorAll<HTMLElement>('[data-reason]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.reason === reason)));
+      // Refresh the roving tabindex on the click path too (wireRadioGroup
+      // only reapplies it on its own keydown path), mirroring feedback.ts's
+      // selectChip — otherwise Tab re-entry lands on an unchecked radio (R1 D1).
+      applyRadioTabindex(Array.from(d.querySelectorAll<HTMLElement>('[data-reason]')), idx);
+    };
+    // Same APG radiogroup pattern as checkout tiles / feedback chips:
+    // roving tabindex + arrow/Home/End navigation (audit BUG-2).
+    wireRadioGroup(d.querySelector<HTMLElement>('.kcancel__list')!, {
+      itemSelector: '[data-reason]',
+      checkedIndex: () => Math.max(0, CANCEL_REASONS.indexOf(reason)),
+      select: selectReason,
+    });
     d.addEventListener('click', (e) => {
       const t = (e.target as HTMLElement).closest<HTMLElement>('button');
       if (!t) return;
       if (t.dataset.reason) {
-        reason = t.dataset.reason;
-        d.querySelectorAll<HTMLElement>('[data-reason]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.reason === reason)));
+        selectReason(CANCEL_REASONS.indexOf(t.dataset.reason));
       } else if (t.hasAttribute('data-close')) d.close();
       else if (t.hasAttribute('data-confirm')) {
         d.close();

@@ -132,10 +132,11 @@ function ldJsonBlocks(file) {
   return [...src.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
 }
 
-// Note: set-membership pins the price range and rejects impossible prices,
-// but a stale interior price that still equals another item's price passes.
-// Name-mapping would close that gap; it is blocked today by synthetic combo
-// items with no menu.ts counterpart, so the gap is accepted deliberately.
+// Note: set-membership (below) pins the price range and rejects impossible
+// prices, but a stale interior price that still equals another item's price
+// passes. The name-pinned check that follows closes that gap for every
+// MenuItem whose name maps to menu.ts; synthetic combos with no menu.ts
+// counterpart stay on the set-membership check (audit BUG-4).
 function offerPrices(node, out = []) {
   if (!node || typeof node !== 'object') return out;
   if (Array.isArray(node)) {
@@ -147,6 +148,51 @@ function offerPrices(node, out = []) {
     if (value && typeof value === 'object') offerPrices(value, out);
   }
   return out;
+}
+
+/** MenuItem name → Offer price pairs, for the name-pinned parity check. */
+function namedOfferPrices(node, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) namedOfferPrices(child, out);
+    return out;
+  }
+  if (node['@type'] === 'MenuItem' && typeof node.name === 'string'
+    && node.offers && typeof node.offers === 'object'
+    && (typeof node.offers.price === 'string' || typeof node.offers.price === 'number')) {
+    out.push([node.name, Number(node.offers.price)]);
+  }
+  for (const value of Object.values(node)) {
+    if (value && typeof value === 'object') namedOfferPrices(value, out);
+  }
+  return out;
+}
+
+// JSON-LD display names → menu.ts item names. Only unambiguous spellings
+// are listed: names the menu.ts carries under a different display label, or
+// whose JSON-LD name is shared by several menu items at one price, are
+// covered by set-membership only and must not be pinned here by accident.
+const LD_NAME_ALIASES = new Map([
+  ['Combo 1 · burger + fries', 'Combo 1 – Burger + Fries'],
+  ['Combo 2 · shawarma wrap + fries', 'Combo 2 – Shawarma Wrap + Fries'],
+  ['Super Combo 1 · burger + fries + drink', 'Super Combo 1 – Burger + Fries + Drink'],
+  ['Super Combo 2 · wrap + fries + drink', 'Super Combo 2 – Shawarma Wrap + Fries + Drink'],
+  ['Combo 3 · 2 burgers + regular fries + 2 drinks', 'Couple Snack Combo'],
+  ['Combo 4 · wrap + burger + fries', 'Combo 4 – Shawarma Wrap + Burger + Fries'],
+  ['Combo 6 · wrap + shawarma burger + drink', 'Combo 6 – Shawarma Wrap + Shawarma Burger + Drink'],
+  ['Combo Promo · halo-halo + fries + wrap', 'Combo Promo - Halo Halo + Fries + Shawarma Wrap'],
+  ['D1 · fries + drink', 'D1 – Fries + Drink'],
+  ['D2 · fries + hotdog + drink', 'D2 – Fries + Hotdog + Drink'],
+  ['D3 · fries + hotdog + cheesestick + drink', 'D3 – Fries + Hotdog + Cheesestick + Drink'],
+  ['D4 · fries + hotdog + cheesestick + fried siomai + drink', 'D4 – Fries + Hotdog + Cheesestick + Fried Siomai + Drink'],
+  ['Terra Fries · 3 flavors', 'Terra Fries'],
+  ['Coolers, any three', '3 for ₱100 Coolers'],
+  ['Coolers, solo · 8 flavors', 'Purple Taro'],
+]);
+
+/** Chargeable prices for one menu item name (menu.ts prices the name resolves to). */
+function pricesForName(name) {
+  return menuItems.filter((i) => i.name === name).flatMap((i) => linePrices(i));
 }
 
 test('storefront JSON-LD prices stay in parity with menu.ts', () => {
@@ -172,4 +218,44 @@ test('storefront JSON-LD prices stay in parity with menu.ts', () => {
   for (const price of prices) {
     assert.ok(allPrices.has(price), `JSON-LD Offer price ₱${price} is not a price menu.ts can charge`);
   }
+
+  // Name-pinned parity (audit BUG-4): set-membership alone cannot catch an
+  // item↔price swap. Every MenuItem whose JSON-LD name is unambiguous must
+  // carry exactly a price its menu.ts namesake can charge.
+  const named = menuBlocks.flatMap((b) => namedOfferPrices(b));
+  assert.ok(named.length > 20, 'menu/index.astro JSON-LD has too few named MenuItems to pin');
+  // MenuItems with no unambiguous menu.ts namesake stay on set-membership
+  // only. The set is closed (R2 D2): a menu.ts rename that unpins a
+  // previously pinned name must fail loud here instead of silently joining
+  // the skip set — widen the set deliberately, never by drift.
+  const SKIP_UNPINNED = new Set([
+    'Wrap, buy 1 take 1',
+    'Fries, buy 1 take 1',
+    'Fries & Nachos Overload · Buddy, 1–2 pax',
+    'Fries & Nachos Overload · Barkada, 3–5 pax',
+    'Sulit meals',
+    'Chicken poppers',
+  ]);
+  const consumedAliases = new Set();
+  const skipped = new Set();
+  for (const [ldName, price] of named) {
+    if (LD_NAME_ALIASES.has(ldName)) consumedAliases.add(ldName);
+    const menuName = LD_NAME_ALIASES.get(ldName) ?? ldName;
+    const allowed = pricesForName(menuName);
+    if (allowed.length === 0) { skipped.add(ldName); continue; }
+    assert.ok(
+      allowed.includes(price),
+      `JSON-LD "${ldName}" Offer price ₱${price} does not match menu.ts "${menuName}" (${allowed.join(', ')}) — item↔price swap?`,
+    );
+  }
+  assert.deepEqual(
+    [...consumedAliases].sort(),
+    [...LD_NAME_ALIASES.keys()].sort(),
+    'every LD_NAME_ALIASES key must be consumed by a JSON-LD MenuItem — a stale alias means the JSON-LD name drifted',
+  );
+  assert.deepEqual(
+    [...skipped].sort(),
+    [...SKIP_UNPINNED].sort(),
+    'the unpinned MenuItem set drifted — pin the new name or widen SKIP_UNPINNED deliberately (R2 D2)',
+  );
 });

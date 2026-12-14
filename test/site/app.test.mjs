@@ -468,6 +468,37 @@ test('marking rows fills the tally and builds the kiosk link with those picks', 
   assert.equal(doc.querySelector('.tally .stamp').getAttribute('href'), '/kiosk/menu/');
 });
 
+test('a section-only pick opens the tally without a misleading ₱0 (audit BUG-1)', () => {
+  const { window } = load();
+  const doc = window.document;
+  const sectionRow = [...doc.querySelectorAll('.row')].find(
+    (r) => r.querySelector('.row__name').textContent.trim() === 'Coolers, solo · 8 flavors',
+  );
+  assert.ok(sectionRow, 'the @drinks section row exists on the board');
+  const box = sectionRow.querySelector('.row__tick input');
+  box.checked = true;
+  box.dispatchEvent(new window.Event('change', { bubbles: true }));
+
+  // The pick still navigates (kiosk resolves it to a choice sheet) and the
+  // tally opens, but the live status must not claim "1 marked, ₱0" while the
+  // row shows ₱39: the section is reported as a section to choose below.
+  assert.equal(doc.querySelector('#tally').classList.contains('is-open'), true);
+  assert.match(doc.querySelector('.tally .stamp').getAttribute('href'), /pick=%40drinks/);
+  const status = doc.getElementById('tally-status').textContent;
+  assert.match(status, /1 section to choose below/, `status must name the section pick, got: ${status}`);
+  assert.doesNotMatch(status, /marked, ₱0/, 'status must not imply the marked section costs nothing');
+
+  // Mixed picks: the priced count/total stay exact and the section is named.
+  const wrap = [...doc.querySelectorAll('.row')].find(
+    (r) => r.querySelector('.row__name').textContent.trim() === 'Shawarma Wrap',
+  );
+  const wrapBox = wrap.querySelector('.row__tick input');
+  wrapBox.checked = true;
+  wrapBox.dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.match(doc.getElementById('tally-status').textContent, /1 priced, ₱60, 1 section to choose below/);
+  assert.equal(doc.querySelector('.tally__total').textContent, '₱60');
+});
+
 test('tapping a dish name opens its photo, one at a time, without marking it', () => {
   const { window } = load();
   const doc = window.document;

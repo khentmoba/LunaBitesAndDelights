@@ -424,12 +424,25 @@ const cartKey = () => cartFingerprint(orderItems(cart.items()), effectiveFees())
 /** Everything the customer owes: the food plus the fees staff put on it. */
 const orderTotal = () => cart.totalPrice() + feesTotal(effectiveFees());
 
+// The cart subscriber fires on every cart emission, including ones that do
+// not change the visible lines (e.g. a quantity edit that clamps back to the
+// same value). Rebuilding the list HTML unconditionally (audit PERF-2)
+// tore down and recreated up to 50 line nodes for a no-op emission; skip
+// the rebuild — and the fees re-render that only the totals depend on —
+// when the serialized lines are unchanged. The empty/filled toggles above
+// still run, and renderFees() on its other call sites (staff sync, fee
+// edits) still re-renders unconditionally, so a fee-only change (staff
+// edit, staff sign-in/out) is never swallowed by this memo.
+let lastLinesKey = '';
 function renderCart() {
   const items = cart.items();
   const empty = items.length === 0;
   $('[data-empty]').hidden = !empty;
   $('[data-filled]').hidden = empty;
-  if (empty) return;
+  if (empty) { lastLinesKey = ''; return; }
+  const linesKey = items.map((i) => [i.quantity, i.name.length, i.name, (i.variant ?? '').length, i.variant ?? '', i.price].join(':')).join('|');
+  if (linesKey === lastLinesKey) return;
+  lastLinesKey = linesKey;
   $('[data-lines]').innerHTML = items
     .map((i) => `<li class="co-line"><span class="co-line__qty">${i.quantity}x</span><span class="co-line__name">${esc(i.name)}${i.variant ? ` (${esc(i.variant)})` : ''}</span><span class="co-line__price">${peso(i.price * i.quantity)}</span></li>`)
     .join('');
