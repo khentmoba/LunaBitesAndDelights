@@ -50,6 +50,7 @@ import { menuSections } from '../../app/src/data/menu.ts';
 import {
   customItemToMenuItem,
   effectiveMenuItem,
+  fetchCustomItemPhotos,
   fetchMenuConfig,
   fetchPublicMenuConfig,
   mergeSlimCustomMenuItems,
@@ -101,6 +102,44 @@ test('parseFirestoreOverridesDoc parses outOfStock, single price, and variantPri
     c3: { price: 198 },
     s1: { variantPrices: { Solo: 70 } },
   });
+});
+
+test('M4: fetchCustomItemPhotos masks only the requested photo fields and validates them', async () => {
+  const seen = [];
+  const fakeFetch = async (url) => {
+    seen.push(String(url));
+    return {
+      ok: true,
+      json: async () => ({
+        fields: {
+          customItems: {
+            mapValue: {
+              fields: {
+                custom_a: { mapValue: { fields: { imageDataUrl: { stringValue: 'data:image/webp;base64,QUJD' } } } },
+                custom_b: { mapValue: { fields: { imageDataUrl: { stringValue: 'not-a-data-url' } } } },
+              },
+            },
+          },
+        },
+      }),
+    };
+  };
+  const photos = await fetchCustomItemPhotos(fakeFetch, ['custom_a', 'custom_b', 'bad id!']);
+  assert.deepEqual(photos, { custom_a: 'data:image/webp;base64,QUJD' }, 'only valid data-URL photos survive');
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /mask\.fieldPaths=customItems\.custom_a\.imageDataUrl/, 'first masked path present');
+  assert.match(seen[0], /customItems\.custom_b\.imageDataUrl/, 'second masked path present');
+  // The separators must survive as real params: encoding the joined mask
+  // turns them into %26/%3D and Firestore rejects the whole request (400).
+  assert.ok(!seen[0].includes('%26'), 'mask separators are not percent-encoded into one invalid path');
+  const maskParams = [...new URL(seen[0]).searchParams.getAll('mask.fieldPaths')];
+  assert.deepEqual(maskParams, ['customItems.custom_a.imageDataUrl', 'customItems.custom_b.imageDataUrl'], 'the URL parses to one mask.fieldPaths param per id');
+  assert.ok(!seen[0].includes('bad'), 'malformed ids never reach the URL');
+  // Empty/invalid input never fetches; a failed read resolves {} (best-effort).
+  let calls = 0;
+  assert.deepEqual(await fetchCustomItemPhotos(async () => { calls++; return { ok: false, json: async () => ({}) }; }, []), {});
+  assert.equal(calls, 0);
+  assert.deepEqual(await fetchCustomItemPhotos(async () => { throw new Error('down'); }, ['custom_a']), {});
 });
 
 test('effectiveMenuItem hides out-of-stock items and applies price overrides', () => {

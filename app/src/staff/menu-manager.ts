@@ -6,6 +6,7 @@ import {
 } from '../kiosk/menu-config-contract.ts';
 import {
   customItemToMenuItem,
+  fetchCustomItemPhotos,
   fetchMenuConfig,
   fetchPublicMenuConfig,
   mergeSlimCustomMenuItems,
@@ -799,12 +800,27 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       customItems = mergeSlimCustomMenuItems(customItems, slim.customItems);
       if (Object.values(customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
         try {
-          const full = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
+          // M4: masked read first (only the photos this device lacks); the
+          // full ~900 KB doc is the fallback only when the mask yields
+          // nothing for ids the slim doc says have photos.
+          const missingIds = Object.entries(customItems)
+            .filter(([, c]) => c.hasImage && !c.imageDataUrl)
+            .map(([id]) => id);
+          const masked = await fetchCustomItemPhotos(fetch, missingIds);
           if (disposed || seq !== fetchSeq) return finishStaleLoad();
           const withPhotos: CustomMenuItemsMap = {};
-          for (const [id, slimItem] of Object.entries(customItems)) {
-            const photo = full.customItems[id]?.imageDataUrl;
-            withPhotos[id] = photo ? { ...slimItem, imageDataUrl: photo } : slimItem;
+          if (missingIds.every((id) => masked[id])) {
+            for (const [id, slimItem] of Object.entries(customItems)) {
+              const photo = masked[id];
+              withPhotos[id] = photo ? { ...slimItem, imageDataUrl: photo } : slimItem;
+            }
+          } else {
+            const full = await fetchMenuConfig(fetch, undefined, { throwOnError: true, bypassCache: true });
+            if (disposed || seq !== fetchSeq) return finishStaleLoad();
+            for (const [id, slimItem] of Object.entries(customItems)) {
+              const photo = full.customItems[id]?.imageDataUrl ?? masked[id];
+              withPhotos[id] = photo ? { ...slimItem, imageDataUrl: photo } : slimItem;
+            }
           }
           customItems = withPhotos;
         } catch {

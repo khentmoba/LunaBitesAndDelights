@@ -351,7 +351,62 @@ export function mountDashboard(root: HTMLElement, getStaff: () => Staff | null):
     return `<div class="wcard stat" style="--c:${color}"><span class="tint-box">${icon(ico)}</span><p class="stat__value" data-fit>${esc(value)}</p><p class="stat__label">${esc(label)}</p></div>`;
   }
 
+  // L1: the payment-exceptions block is the only section that changes
+  // independently (resolve/retry/loading flips), so it patches in place
+  // instead of replacing the whole dashboard DOM (and re-running
+  // fitValues/diagonals layout reads) on every exceptions-only update —
+  // mirroring the KDS per-section guards. mainSig/lastRenderSig track the
+  // rest; excSig tracks the exceptions slice.
+  let mainSig = '';
+  let excSig = '';
+
+  function exceptionsSectionHtml(): string {
+    if (!exceptions.length && !exceptionsError) return '';
+    return `<h2 class="dsec">PAYMENT EXCEPTIONS</h2>
+<div class="pexceptions">
+  ${
+    exceptionsError
+      ? `<div class="derr" role="alert">${icon('warning_amber_rounded')}<span class="derr__text">${esc(exceptionsError)}</span><button type="button" class="dtext" data-act="retry-exceptions"${exceptionsLoading ? ' disabled aria-busy="true"' : ''}>${exceptionsLoading ? 'RETRYING…' : 'RETRY'}</button></div>`
+      : exceptions.map((e) => `<article class="pexception" data-exc-id="${esc(e.id)}">
+    <div class="pexception__main">
+      <p class="pexception__line">${esc(paymentExceptionLine(e))}</p>
+      <p class="pexception__meta">${e.lastSeenAt ? `Seen ${esc(e.lastSeenAt)}` : ''}</p>
+    </div>
+    <button type="button" class="dtext" data-act="resolve-exception" data-exc-session="${esc(e.sessionId)}" data-exc-id="${esc(e.id)}"${resolvingId === e.id ? ' disabled' : ''}>${resolvingId === e.id ? 'RESOLVING…' : 'MARK RESOLVED'}</button>
+  </article>`).join('')
+  }
+</div>`;
+  }
+
   function render() {
+    const staff = getStaff();
+    const auth = error !== null && errorIsAuth;
+    const recent = orders.slice(0, 10);
+    const sendingReport = isTelegramSummaryInFlight();
+    const exc = JSON.stringify({ exceptions, exceptionsError, exceptionsLoading, resolvingId });
+    const nextMainSig = JSON.stringify({ stats, recent, error, auth, loading: loading && !hasCachedData, sendingReport, admin: staff?.isAdmin === true, user: staff?.username ?? '' });
+    if (nextMainSig !== mainSig) {
+      mainSig = nextMainSig;
+      excSig = exc;
+      renderMain();
+      return;
+    }
+    // Main unchanged: patch only the exceptions section in place.
+    if (exc === excSig) return;
+    excSig = exc;
+    patchExceptionsSection();
+  }
+
+  function patchExceptionsSection(): void {
+    const host = el.querySelector<HTMLElement>('[data-exc-host]');
+    if (!host) {
+      renderMain();
+      return;
+    }
+    host.innerHTML = exceptionsSectionHtml();
+  }
+
+  function renderMain() {
     const staff = getStaff();
     const auth = error !== null && errorIsAuth;
     const recent = orders.slice(0, 10);
@@ -403,24 +458,7 @@ ${loading ? '<div class="dprogress" role="progressbar" aria-label="Loading dashb
 <div class="dgrid dgrid--actions">
   ${ACTIONS.map((a) => `<button type="button" class="wcard daction" data-act="${a.act}" style="--c:${a.color}"${a.act === 'telegram' && sendingReport ? ' aria-busy="true" aria-disabled="true"' : ''}><span class="tint-box">${icon(a.act === 'telegram' && sendingReport ? 'hourglass_empty_rounded' : a.icon)}</span><span class="daction__title">${a.act === 'telegram' && sendingReport ? 'Sending...' : a.title}</span><span class="daction__sub">${a.sub}</span></button>`).join('')}
 </div>
-${
-  exceptions.length || exceptionsError
-    ? `<h2 class="dsec">PAYMENT EXCEPTIONS</h2>
-<div class="pexceptions">
-  ${
-    exceptionsError
-      ? `<div class="derr" role="alert">${icon('warning_amber_rounded')}<span class="derr__text">${esc(exceptionsError)}</span><button type="button" class="dtext" data-act="retry-exceptions"${exceptionsLoading ? ' disabled aria-busy="true"' : ''}>${exceptionsLoading ? 'RETRYING…' : 'RETRY'}</button></div>`
-      : exceptions.map((e) => `<article class="pexception" data-exc-id="${esc(e.id)}">
-    <div class="pexception__main">
-      <p class="pexception__line">${esc(paymentExceptionLine(e))}</p>
-      <p class="pexception__meta">${e.lastSeenAt ? `Seen ${esc(e.lastSeenAt)}` : ''}</p>
-    </div>
-    <button type="button" class="dtext" data-act="resolve-exception" data-exc-session="${esc(e.sessionId)}" data-exc-id="${esc(e.id)}"${resolvingId === e.id ? ' disabled' : ''}>${resolvingId === e.id ? 'RESOLVING…' : 'MARK RESOLVED'}</button>
-  </article>`).join('')
-  }
-</div>`
-    : ''
-}
+<div data-exc-host>${exceptionsSectionHtml()}</div>
 <div class="dsec-row">
   <h2 class="dsec">RECENT ORDERS</h2>
   ${recent.length ? '<button type="button" class="dtext" data-act="history">View all</button>' : ''}

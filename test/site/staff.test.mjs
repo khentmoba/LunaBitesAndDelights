@@ -2371,6 +2371,103 @@ test('mountDashboard loadExceptions sequence guard drops stale responses (audit 
   }
 });
 
+test('L1: mountDashboard patches only the exceptions section on exceptions-only updates', async () => {
+  // An exceptions-only change (resolve/retry/loading) must NOT rebuild the
+  // whole dashboard DOM: the KPI grid node identity must survive, and only
+  // the [data-exc-host] section's contents change.
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/dashboard' });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  const prevAdd = globalThis.addEventListener;
+  const prevRem = globalThis.removeEventListener;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+
+  let excResolve;
+  globalThis.__dashL1Stubs = {
+    callFn: (name) => {
+      if (name === 'getSalesAnalytics') {
+        return Promise.resolve({ success: true, totalRevenue: 500, orderCount: 2, averageOrderValue: 250, totalItemsSold: 4 });
+      }
+      if (name === 'getActiveOrders') return Promise.resolve({ success: true, orders: [] });
+      if (name === 'getPaymentExceptions') return new Promise((r) => { excResolve = r; });
+      return Promise.resolve({ success: true });
+    },
+    snack: () => {},
+  };
+
+  const nonce = `l1=${Date.now()}-${Math.random()}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') && specifier === './nav.ts') {
+        const resolved = nextResolve(specifier, context);
+        return { ...resolved, url: `${resolved.url}?${nonce}`, shortCircuit: true };
+      }
+      if (context.parentURL?.includes('app/src/staff/dashboard.ts') || context.parentURL?.includes('app/src/staff/nav.ts') || context.parentURL?.includes('app/src/staff/call.ts')) {
+        if (specifier === '../kiosk/firebase.ts') return { url: 'stub://dash-l1-firebase', shortCircuit: true };
+        if (specifier === '../kiosk/snackbar.ts') return { url: 'stub://dash-l1-snack', shortCircuit: true };
+        if (specifier === './session.ts') return { url: 'stub://dash-l1-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://dash-l1-firebase') return { format: 'module', source: 'export const callFn = (...a) => globalThis.__dashL1Stubs.callFn(...a);', shortCircuit: true };
+      if (url === 'stub://dash-l1-snack') return { format: 'module', source: 'export const snack = (...a) => globalThis.__dashL1Stubs.snack(...a);', shortCircuit: true };
+      if (url === 'stub://dash-l1-session') return { format: 'module', source: 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {};', shortCircuit: true };
+      return nextLoad(url, context);
+    },
+  });
+
+  try {
+    const { mountDashboard } = await import(`../../app/src/staff/dashboard.ts?${nonce}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountDashboard(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    const kpiBefore = root.querySelector('.dgrid--kpi');
+    assert.ok(kpiBefore, 'KPI grid painted on first render');
+    const hostBefore = root.querySelector('[data-exc-host]');
+    assert.ok(hostBefore, 'exceptions host exists for in-place patching');
+
+    // Exceptions resolve with one tile: only the host section changes.
+    excResolve({
+      success: true,
+      exceptions: [{
+        id: 'exc-l1', sessionId: 'sess-l1', orderDocId: 'ord1', referenceNumber: 'REF-L1',
+        paidCentavos: 9900, expectedCentavos: 9900, reason: 'amount mismatch',
+        lastSeenAt: '2026-12-13T10:00:00.000Z',
+      }],
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(root.querySelector('.dgrid--kpi'), kpiBefore, 'KPI DOM node identity survives an exceptions-only update (no full rebuild)');
+    assert.equal(root.querySelector('[data-exc-host]'), hostBefore, 'exceptions host node identity survives');
+    assert.match(hostBefore.innerHTML, /sess-l1/, 'the patched section shows the new exception');
+    dispose();
+  } finally {
+    hooks.disable?.();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRem;
+    delete globalThis.__dashL1Stubs;
+    dom.window.close();
+  }
+});
+
 test('watchInactivity caps the modal-busy retry loop instead of throwing every second forever (audit 2026-12-13)', async () => {
   // Mirror the fake-clock harness in kiosk.test.mjs (real timers + query
   // busted imports leak module state between staff tests). A fee/item

@@ -635,6 +635,39 @@ test('geo lookups cache with a TTL and true-LRU eviction', async () => {
   }
 });
 
+test('M2: Google geocoder fallback resolves an address only on Nominatim unavailable', async () => {
+  const geo = await import('../../app/src/kiosk/geo.ts');
+
+  // The map page must consult Google only for the unavailable outcome, never
+  // override a genuine no-results answer.
+  const mapSrc = readFileSync(new URL('../../app/src/pages/kiosk/map.astro', import.meta.url), 'utf8');
+  assert.match(mapSrc, /if \(a\.status === 'unavailable' && googleGeocoder\)/, 'map page falls back to Google only on unavailable');
+  assert.match(mapSrc, /new maps\.Geocoder\(\)/, 'the page creates a Google Geocoder once Maps loads');
+
+  const okGeocoder = {
+    geocode: async () => ({
+      results: [{
+        formatted_address: '123 Rizal St, Magallanes, Agusan del Norte',
+        address_components: [
+          { long_name: 'Rizal St', types: ['route'] },
+          { long_name: 'Magallanes', types: ['locality'] },
+          { long_name: 'Agusan del Norte', types: ['administrative_area_level_1'] },
+        ],
+      }],
+    }),
+  };
+  const resolved = await geo.reverseGeocodeGoogle(okGeocoder, 9.02, 125.51);
+  assert.equal(resolved.status, 'ok');
+  assert.equal(resolved.full, '123 Rizal St, Magallanes, Agusan del Norte');
+  assert.match(resolved.short, /Rizal St/);
+
+  const empty = await geo.reverseGeocodeGoogle({ geocode: async () => ({ results: [] }) }, 9.03, 125.52);
+  assert.equal(empty.status, 'no-results', 'an empty Google response is no-results, never a fabricated address');
+
+  const failed = await geo.reverseGeocodeGoogle({ geocode: async () => { throw new Error('quota'); } }, 9.04, 125.53);
+  assert.equal(failed.status, 'unavailable', 'a throwing geocoder reads unavailable so retry paths still apply');
+});
+
 test('GCash checkout failure offers retry without discarding the pending order', () => {
   const src = readFileSync(new URL('../../app/src/pages/kiosk/gcash.astro', import.meta.url), 'utf8');
   assert.match(src, /data-retry[\s\S]*?RETRY CHECKOUT/);

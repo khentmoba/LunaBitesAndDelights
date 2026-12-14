@@ -12,6 +12,7 @@ const {
   parseFeedbackIdempotencyKey,
   feedbackIdempotencyDocId,
   feedbackPayloadFingerprint,
+  hashRateKeyPart,
   FEEDBACK_MAX_LIST_LIMIT,
 } = require('../lib/feedback/notes');
 
@@ -58,6 +59,98 @@ test('validateFeedbackInput rejects invalid categories and too-short messages', 
     () => validateFeedbackInput({ category: 'idea', message: 'x'.repeat(501) }),
     /too long/,
   );
+});
+
+test('M7: no-IP feedback rate buckets are scoped by a hashed idempotency key, never raw', () => {
+  const a = hashRateKeyPart('550e8400-e29b-41d4-a716-446655440000');
+  const b = hashRateKeyPart('550e8400-e29b-41d4-a716-446655440001');
+  assert.equal(a.length, 16);
+  assert.notEqual(a, b, 'distinct idempotency keys open distinct buckets');
+  assert.ok(!a.includes('550e8400'), 'the raw key never lands in a bucket key');
+  assert.equal(hashRateKeyPart('x'), hashRateKeyPart('x'), 'deterministic per instance of the same key');
+});
+
+test('D2: no-IP feedback charges the shared ceiling once per call and refunds it on dedupe', async () => {
+  // Review round 2 N2: the no-IP ceiling (FEEDBACK_NOIP_CEILING_MAX) bounds a
+  // key-rotating flood; without a counting-limiter test, a regression that
+  // drops the ceiling charge would pass CI silently.
+  const firestoreMod = require('firebase-admin/firestore');
+  const { submitFeedback, FEEDBACK_NOIP_CEILING_MAX } = require('../lib/feedback/notes');
+  const origGetFirestore = firestoreMod.getFirestore;
+  const store = new Map();
+  const docRef = (col, id) => ({
+    id,
+    async get() {
+      const data = store.get(`${col}/${id}`);
+      return { exists: data !== undefined, data: () => data };
+    },
+    async create(data) {
+      const key = `${col}/${id}`;
+      if (store.has(key)) {
+        const err = new Error('ALREADY_EXISTS');
+        err.code = 6;
+        throw err;
+      }
+      store.set(key, { ...data });
+    },
+    async update() {},
+  });
+  const fakeDb = {
+    collection(name) {
+      return { doc: (id) => docRef(name, id ?? `rand-${store.size}`) };
+    },
+  };
+  firestoreMod.getFirestore = () => fakeDb;
+  // Count limiter charges without a real Firestore: the ceiling and scoped
+  // keys share enforceFixedWindowRateLimit/releaseWindowSlot, both stubbed
+  // here to record (key, max) charges and refunds.
+  const securityMod = require('../lib/util/security');
+  const origEnforce = securityMod.enforceFixedWindowRateLimit;
+  const origRelease = securityMod.releaseWindowSlot;
+  const charges = [];
+  const releases = [];
+  securityMod.enforceFixedWindowRateLimit = async (key, max) => {
+    charges.push(`${key}|${max}`);
+    return 0;
+  };
+  securityMod.releaseWindowSlot = async (key) => {
+    releases.push(key);
+  };
+  const payload = {
+    category: 'bug',
+    message: 'Checkout button lagged',
+    contact: 'Ana',
+    page: '/kiosk/checkout',
+    orderNumber: '',
+    viewport: '390x844',
+    website: '',
+    idempotencyKey: 'ceiling-probe-0001',
+  };
+  // No IP anywhere: clientIpFromRequest returns '' (headers present but no
+  // x-forwarded-for/ip/socket address).
+  const rawRequest = { headers: { 'content-type': 'application/json' } };
+  try {
+    const first = await submitFeedback.run({ data: payload, rawRequest });
+    assert.equal(first.success, true);
+    assert.ok(
+      charges.some((c) => c === `feedback:noip-ceiling|${FEEDBACK_NOIP_CEILING_MAX}`),
+      'the shared no-IP ceiling is charged at its max',
+    );
+    assert.equal(releases.length, 0, 'a fresh note keeps both charges (no refund)');
+
+    charges.length = 0;
+    const retry = await submitFeedback.run({ data: { ...payload, viewport: '844x390' }, rawRequest });
+    assert.equal(retry.duplicate, true);
+    assert.ok(
+      charges.some((c) => c === `feedback:noip-ceiling|${FEEDBACK_NOIP_CEILING_MAX}`),
+      'the retry charges the ceiling again before deduping',
+    );
+    assert.ok(releases.includes('feedback:noip-ceiling'), 'the dedupe path refunds the ceiling slot');
+  } finally {
+    firestoreMod.getFirestore = origGetFirestore;
+    securityMod.enforceFixedWindowRateLimit = origEnforce;
+    securityMod.releaseWindowSlot = origRelease;
+  }
 });
 
 test('feedback idempotency keys parse strictly, derive stable doc ids, and bind to the payload', () => {

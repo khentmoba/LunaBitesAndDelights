@@ -197,6 +197,12 @@ export function mountReceiptFeedback(container: HTMLElement, orderNumber: string
         // deduped retry (minted lazily on the next submit).
         idempotencyFingerprint = '';
         idempotencyKey = '';
+        // L4: reset the sending state on success too (mirrors the catch branch
+        // and the storefront twin), so a bfcache restore can't wedge a disabled
+        // "SENDING..." button.
+        sending = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = 'SEND NOTE';
       } catch (err: unknown) {
         const msg = (err as { message?: string })?.message || '';
         showErr(

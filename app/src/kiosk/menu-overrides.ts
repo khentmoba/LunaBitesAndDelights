@@ -1,6 +1,8 @@
 import type { MenuItem } from '../data/menu.ts';
 import type { CartItem } from './cart.ts';
 import {
+  IMAGE_DATA_URL_RE,
+  MAX_IMAGE_DATA_URL_CHARS,
   normalizeMenuConfigData,
   type CustomMenuItem,
   type CustomMenuItemsMap,
@@ -93,6 +95,57 @@ const menuConfigInFlight = new Map<string, Promise<MenuConfigData>>();
 const menuConfigFetchSeq = new Map<string, number>();
 
 export const MENU_CONFIG_FETCH_TIMEOUT_MS = 8_000;
+
+/**
+ * Fetches only the `imageDataUrl` fields of the given custom items from the
+ * full overrides doc via a Firestore REST field mask (M4): rendering a few
+ * thumbnails must not download the whole ~900 KB doc (base64 photos for
+ * *every* custom item). Returns item id → photo data-URL (validated); items
+ * without a valid photo are omitted. Best-effort: any failure resolves `{}`.
+ */
+export async function fetchCustomItemPhotos(
+  fetchImpl: typeof fetch = fetch,
+  ids: readonly string[],
+  opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<Record<string, string>> {
+  const wanted = [...new Set(ids.filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)))];
+  if (wanted.length === 0) return {};
+  // Encode each field path separately: encoding the joined mask would
+  // percent-encode the '&' separators into one invalid path (HTTP 400,
+  // verified live against prod for >=2 ids), silently defeating the mask.
+  const query = wanted.map((id) => `mask.fieldPaths=${encodeURIComponent(`customItems.${id}.imageDataUrl`)}`).join('&');
+  const url = `${menuOverridesEndpoint()}?${query}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? MENU_CONFIG_FETCH_TIMEOUT_MS);
+  const onCallerAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  try {
+    const res = await fetchImpl(url, { signal: controller.signal });
+    if (!res.ok) return {};
+    const json: unknown = await res.json();
+    const photos: Record<string, string> = {};
+    const fields = (json as { fields?: Record<string, unknown> } | null)?.fields;
+    const custom = fields?.customItems as { mapValue?: { fields?: Record<string, { mapValue?: { fields?: Record<string, unknown> } }> } } | undefined;
+    const customFields = custom?.mapValue?.fields;
+    if (customFields && typeof customFields === 'object') {
+      for (const id of wanted) {
+        const entry = customFields[id]?.mapValue?.fields;
+        const raw = entry?.imageDataUrl as { stringValue?: unknown } | undefined;
+        const url2 = typeof raw?.stringValue === 'string' ? raw.stringValue.trim() : '';
+        if (url2 && IMAGE_DATA_URL_RE.test(url2) && url2.length <= MAX_IMAGE_DATA_URL_CHARS) photos[id] = url2;
+      }
+    }
+    return photos;
+  } catch {
+    return {};
+  } finally {
+    clearTimeout(timeout);
+    opts.signal?.removeEventListener('abort', onCallerAbort);
+  }
+}
 
 export interface FetchMenuConfigOptions {
   /** Throw on network or non-404 HTTP errors instead of returning empty config. */

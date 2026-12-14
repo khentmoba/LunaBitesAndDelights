@@ -38,6 +38,20 @@ export const NEW_PIN_RE = /^[0-9]{6,8}$/;
 export function isLegacyLengthPin(pin: string): boolean {
   return pin.length < 6;
 }
+
+/**
+ * Legacy-PIN sunset (audit H3): when `LUNA_LEGACY_PIN_CUTOFF` is set to a
+ * YYYY-MM-DD date (PHT), PIN logins with <6 digits are rejected after it.
+ * Unset = no cutoff (the current owner-timed state). The owner sets this once
+ * every staff account has rotated, via Firebase params/environment — never in
+ * code — so the date is auditable in the function configuration.
+ */
+export function legacyPinCutoffActive(now: Date = new Date(), env: Record<string, string | undefined> = process.env): boolean {
+  const raw = (env.LUNA_LEGACY_PIN_CUTOFF ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const cutoff = new Date(`${raw}T00:00:00+08:00`);
+  return Number.isFinite(cutoff.getTime()) && now.getTime() >= cutoff.getTime();
+}
 export const MAX_PASSWORD_LENGTH = 200;
 
 export function isValidPasswordInput(password: unknown): password is string {
@@ -350,6 +364,13 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   if (!PIN_RE.test(pin)) {
     throw new HttpsError('invalid-argument', GENERIC_PIN_FAIL);
   }
+  // H3: hard sunset for legacy 4-5 digit PINs once the owner sets the cutoff
+  // (see legacyPinCutoffActive). Until then legacy PINs log in and the success
+  // path below warns loudly + flags isLegacyPin so the client prompts a change.
+  if (isLegacyLengthPin(pin) && legacyPinCutoffActive()) {
+    logger.warn('Staff PIN login rejected: legacy <6-digit PIN after the LUNA_LEGACY_PIN_CUTOFF date');
+    throw new HttpsError('invalid-argument', GENERIC_PIN_FAIL);
+  }
   const clientIp = clientIpFromRequest(request.rawRequest);
   // No derivable IP (mis-proxied traffic): skip the per-IP lockout pair and
   // rely on the global attempt/failure budgets below. A shared shop-wide
@@ -505,10 +526,28 @@ async function verifyPinLoginReserved(
         }
       }
     } else {
-      // No fingerprint matches this PIN and every account is fingerprinted:
-      // the PIN belongs to nobody. One dummy scrypt keeps timing uniform
-      // with a real verification miss.
-      await verifyPasswordAsync(pin, DUMMY_SCRYPT_HASH);
+      // L3: an empty candidate set from a *cached* scan can be a stale
+      // snapshot (a never-indexed account provisioned out-of-band after the
+      // cache filled has no fingerprint to narrow by, so all cached docs
+      // miss). Refetch bypassing the cache once before concluding the PIN
+      // belongs to nobody; only a fresh-scan empty set earns the dummy.
+      const freshDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']);
+      staffScanCacheByDb.set(db, { attemptedAt: Date.now(), docs: freshDocs });
+      const freshCandidates = pinIndexScanCandidates(freshDocs, pinFp, legacyPinFp);
+      if (freshCandidates.length > 0) {
+        match = await findMatchingPinAccount(pin, freshCandidates);
+        if (match) {
+          const check = await pinAccountHashStale(match.entry.payload);
+          if (check.stale || !check.data) match = null;
+          else match.entry.payload.data = check.data;
+        }
+      }
+      if (!match) {
+        // No fingerprint matches this PIN and every account is fingerprinted:
+        // the PIN belongs to nobody. One dummy scrypt keeps timing uniform
+        // with a real verification miss.
+        await verifyPasswordAsync(pin, DUMMY_SCRYPT_HASH);
+      }
     }
   }
 
@@ -626,7 +665,7 @@ async function verifyPinLoginReserved(
     // beyond the matched user id already in the success line above.
     logger.warn(`Staff PIN login used a legacy <6-digit PIN for ${matchedUser.id}; migrate to a 6-8 digit PIN before the cutoff`);
   }
-  return { success: true, username: accountName, role, customToken };
+  return { success: true, username: accountName, role, customToken, isLegacyPin: isLegacyLengthPin(pin) };
 }
 
 async function verifyPasswordLogin(

@@ -547,7 +547,14 @@ export const createCheckoutSession = onCall(
     // callable; enforce live-session revocation exactly like
     // requireStaffAsync so a revoked token fails closed (see placeOrder).
     if (isStaff) await verifySessionNotRevoked(request, { failClosedOnInconclusive: true });
-    const clientIp = clientIpFromRequest(request.rawRequest) || 'unknown';
+    // M7: no derivable IP → scope by the (shape-validated later) order doc id
+    // so one mis-proxied source cannot exhaust the shared 'unknown' bucket
+    // for every no-IP caller (mirrors order_status probeRateKeyFor).
+    const rawClientIp = clientIpFromRequest(request.rawRequest);
+    const noIpOrderId = typeof request.data?.orderDocId === 'string' && request.data.orderDocId.trim().length > 0
+      ? request.data.orderDocId.trim()
+      : '';
+    const clientIp = rawClientIp || (noIpOrderId ? `noip-doc:${noIpOrderId}` : 'unknown');
     if (!isStaff) {
       await enforceFixedWindowRateLimit(
         `checkout:create:${clientIp}`,

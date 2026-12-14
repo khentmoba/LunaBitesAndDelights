@@ -17,6 +17,8 @@ interface VerifyResult {
   role?: string;
   customToken?: string;
   message?: string;
+  /** Legacy <6-digit PIN: signed in, but prompt an immediate PIN change (H3). */
+  isLegacyPin?: boolean;
 }
 
 /** Renders the gate into `root`; returns a cleanup function for listeners/timers. */
@@ -143,6 +145,11 @@ export function mountLogin(root: HTMLElement): () => void {
       // The snack is the page's, not the form's: a fast screen swap can tear
       // this login down before the token settles, and the greeting still counts.
       snack(`Welcome, ${name}! (${role.toUpperCase()})`, { color: 'var(--plate)', icon: glyph('verified_user_rounded'), square: true });
+      if (data.isLegacyPin) {
+        // H3: legacy 4-5 digit PINs still sign in until the owner-set cutoff,
+        // but the staffer must rotate to a 6-8 digit PIN now.
+        snack('Your PIN is short (4-5 digits). Please change it to a 6-8 digit PIN soon.', { color: 'var(--warning)', icon: glyph('warning_amber_rounded'), square: true });
+      }
       if (disposed) return;
     } catch (e) {
       if (disposed) return;

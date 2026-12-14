@@ -4,6 +4,9 @@
 // against the compiled helper, per CODING_STANDARDS.md.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { evaluateSwCacheBump, swCacheVersion, touchesSw, touchesSwAssets } from '../../tool/check-sw-cache-bump.mjs';
 
 // Fixtures reference real tracked files: file-refs.test.mjs requires every
@@ -64,9 +67,23 @@ test('staff public dir is guarded (SWR same-origin GETs)', () => {
   assert.equal(evaluateSwCacheBump(['app/public/staff/manifest.webmanifest']).ok, false);
 });
 
+test('M5: workers prune via in-memory counters and skip enumeration under the cap', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const kiosk = readFileSync(join(root, 'app/public/kiosk/kiosk-sw.js'), 'utf8');
+  const staff = readFileSync(join(root, 'app/public/staff/sw.js'), 'utf8');
+  for (const [name, src] of [['kiosk-sw.js', kiosk], ['sw.js (staff)', staff]]) {
+    assert.match(src, /let (?:navCount|astroCount) = null;/, `${name} keeps an approximate entry count`);
+    assert.match(src, /await seedCounts\(cache\);/, `${name} seeds counts once before pruning`);
+    assert.match(src, /if \((?:navCount|astroCount) !== null && (?:navCount|astroCount) <= MAX_/, `${name} skips enumeration while under the cap`);
+    assert.match(src, /cache\.match\(req, \{ ignoreSearch: true \}\)/, `${name} checks existence before incrementing`);
+  }
+  assert.match(kiosk, /const CACHE = 'luna-kiosk-v6';/, 'kiosk cache bumped with the counter change');
+  assert.match(staff, /const CACHE = 'luna-staff-v8';/, 'staff cache bumped with the counter change');
+});
+
 test('swCacheVersion extracts the CACHE constant from a worker source blob', () => {
-  assert.equal(swCacheVersion("const CACHE = 'luna-kiosk-v5';"), 'luna-kiosk-v5');
-  assert.equal(swCacheVersion('const CACHE = "luna-staff-v7";'), 'luna-staff-v7');
+  assert.equal(swCacheVersion("const CACHE = 'luna-kiosk-v6';"), 'luna-kiosk-v6');
+  assert.equal(swCacheVersion('const CACHE = "luna-staff-v8";'), 'luna-staff-v8');
   assert.equal(swCacheVersion('// no cache here\n'), null);
   assert.equal(swCacheVersion(null), null);
   assert.equal(swCacheVersion(undefined), null);

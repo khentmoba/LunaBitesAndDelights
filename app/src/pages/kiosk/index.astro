@@ -35,7 +35,7 @@ import '../../kiosk/boot';
 // arrive from bookmarks and the storefront; send each to its page.
 import { hasStoredStaffUser } from '../../kiosk/staff-hint';
 import { registerKioskServiceWorker } from '../../kiosk/inactivity';
-import { DRAFT, RECEIPT, blankDraftForNextShopper, load, save } from '../../kiosk/handoff';
+import { DRAFT, PENDING, RECEIPT, blankDraftForNextShopper, load, save } from '../../kiosk/handoff';
 
 registerKioskServiceWorker();
 
@@ -47,11 +47,17 @@ registerKioskServiceWorker();
 // hours. Clearing RECEIPT here preserves the F9 tab-kill recovery *inside* an
 // order (the receipt page itself, or an in-flow navigation back to the
 // splash while waiting, still re-reads storage before this point matters)
-// while ending the cross-session leak. PENDING stays durable: abandoning a
-// GCash handoff mid-flow must still resume. A prerendered copy must never
-// clear the receipt: speculative prerenders execute page JS before the
-// customer activates the page, so a prerender of /kiosk/ from the storefront
-// would wipe a live durable receipt the customer still needs.
+// while ending the cross-session leak. PENDING is cleared at this same
+// boundary (M3): the durable GCash handoff carries the previous shopper's
+// name/phone, receipt PII, and the 192-bit status token in localStorage for
+// 2h, and closing the tab kills the inactivity watcher that would otherwise
+// clear it — the next walk-up shopper reaching /kiosk/gcash/ would otherwise
+// resume the previous payment. Mid-flow resumption is safe: checkout's
+// draft anchors (pendingDocId/idempotencyKey) survive in sessionStorage and
+// dedupe a resubmit to the same order, which re-creates the handoff. A
+// prerendered copy must never clear storage: speculative prerenders execute
+// page JS before the customer activates the page, so a prerender of /kiosk/
+// from the storefront would wipe live durable hand-offs still needed.
 //
 // P3-3: an abandoned checkout draft (typed name/phone/address, never
 // submitted) lives in sessionStorage and would otherwise pre-fill the NEXT
@@ -67,6 +73,7 @@ registerKioskServiceWorker();
 // the anchors — the same posture as PENDING above.
 if (!(document as Document & { prerendering?: boolean }).prerendering) {
   save(RECEIPT, null);
+  save(PENDING, null);
   const blanked = blankDraftForNextShopper(load(DRAFT));
   if (blanked) save(DRAFT, blanked);
 }

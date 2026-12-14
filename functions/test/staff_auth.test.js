@@ -1,7 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hashPasswordAsync, verifyPasswordAsync } = require('../lib/util/security');
-const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, pinAccountHashStale, verifyStaff, ensureStaffSeeded, NEW_PIN_RE } = require('../lib/auth/verify_staff');
+const { findMatchingPinAccount, fetchAllStaffAccountDocs, pinIndexDocId, pinIndexScanCandidates, pinAccountHashStale, verifyStaff, ensureStaffSeeded, NEW_PIN_RE, legacyPinCutoffActive, isLegacyLengthPin } = require('../lib/auth/verify_staff');
 const { isCountableOrder } = require('../lib/util');
 
 describe('staff auth: scrypt PIN and password verification', () => {
@@ -136,6 +136,26 @@ describe('staff auth: scrypt PIN and password verification', () => {
     // Legacy fingerprint still matches during pepper transition.
     const legacy = pinIndexScanCandidates(docs, pinIndexDocId('1111', 'pepper'), fpA);
     assert.deepEqual(legacy.map((e) => e.id), ['staff1']);
+  });
+
+  test('H3/L3: legacy PIN cutoff is env-gated and the scan-cache bypass refetches fresh docs', async () => {
+    // Unset cutoff: legacy PINs still accepted (owner-timed state).
+    assert.equal(legacyPinCutoffActive(new Date('2027-01-01T00:00:00Z'), {}), false);
+    assert.equal(legacyPinCutoffActive(new Date('2027-01-01T00:00:00Z'), { LUNA_LEGACY_PIN_CUTOFF: 'not-a-date' }), false);
+    assert.equal(legacyPinCutoffActive(new Date('2026-12-31T15:59:00Z'), { LUNA_LEGACY_PIN_CUTOFF: '2027-01-01' }), false, 'before the PHT cutoff date');
+    assert.equal(legacyPinCutoffActive(new Date('2027-01-01T00:00:00+08:00'), { LUNA_LEGACY_PIN_CUTOFF: '2027-01-01' }), true, 'at/after the PHT cutoff date');
+    assert.equal(isLegacyLengthPin('1234'), true);
+    assert.equal(isLegacyLengthPin('123456'), false);
+
+    // L3 structural pin: an empty candidate set from the cached scan must
+    // trigger one uncached refetch before failing (a never-indexed account
+    // provisioned out-of-band would otherwise false-reject for the TTL).
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src = fs.readFileSync(path.join(__dirname, '../src/auth/verify_staff.ts'), 'utf8');
+    assert.match(src, /L3: an empty candidate set from a \*cached\* scan/, 'the bypass is documented at the call site');
+    assert.match(src, /const freshDocs = await fetchAllStaffAccountDocs\(db, \['pinHash', 'username', 'role', 'pinFingerprint'\]\);/, 'empty-candidate miss refetches bypassing the scan cache');
+    assert.match(src, /isLegacyPin: isLegacyLengthPin\(pin\)/, 'PIN success flags legacy-length PINs for the client prompt');
   });
 
   test('resetStaffCredentials hashes password and PIN and writes staff_accounts doc', async () => {

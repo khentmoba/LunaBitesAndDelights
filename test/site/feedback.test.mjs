@@ -449,6 +449,21 @@ test('storefront and menu note dialogs pass an AbortSignal to fetch so stalled r
   }
 });
 
+test('L4: kiosk receipt feedback resets its sending flag on the success path', async () => {
+  // Structural pin: the success branch must reset sending/button exactly like
+  // the catch branch (and the storefront twin), or a bfcache restore wedges a
+  // disabled "SENDING..." button. The receipt page itself is exercised by the
+  // emulator E2E; this pins the reset so it cannot silently regress.
+  const src = readFileSync(new URL('../../app/src/kiosk/feedback.ts', import.meta.url), 'utf8');
+  const successIdx = src.indexOf('formEl.hidden = true;');
+  assert.ok(successIdx > 0, 'success branch hides the form');
+  const successBranch = src.slice(successIdx, src.indexOf('} catch', successIdx));
+  assert.match(successBranch, /sending = false;/, 'success resets the sending flag');
+  assert.match(successBranch, /sendBtn\.disabled = false;/, 'success re-enables the button');
+  assert.match(successBranch, /sendBtn\.textContent = 'SEND NOTE';/, 'success restores the button label');
+  assert.match(src, /} catch \(err: unknown\) \{[\s\S]*?sending = false;/, 'the catch branch resets too (parity)');
+});
+
 test('applyNoteToggleState preserves fresh tab state when a note toggle finishes after a tab switch', async () => {
   const { applyNoteToggleState } = await import('../../app/src/staff/notes.ts');
   const note = {

@@ -484,13 +484,34 @@ export async function fetchActiveOrders(
         : snapshotTruncated;
       return { orders: activeOrders, scanned: snapshot.docs.length, truncated };
     }
-    // The unordered fallback read the whole scan budget: its unordered subset
-    // can miss still-active tickets entirely. Fall through to the ts-ordered
-    // paged scan below, which walks newest-first within the same scan budget.
-    // (An ordered-maxDocs overflow does not reach here: it serves the newest
-    // page above with truncated=true, so the board banner and adaptive poll
-    // backoff engage instead of silently dropping older tickets.)
-    logger.warn('getActiveOrders fast path truncated; falling back to ts-ordered scan', { scanned: snapshot.docs.length });
+    // L2: the unordered fallback read the whole scan budget. Instead of
+    // paying a second ts-ordered page on every poll (the old fallthrough —
+    // a missing `(status, ts)` index already costs ~2,001 reads/poll, and the
+    // fallthrough scan + covering poll doubles the bill while truncating
+    // silently), serve the newest-first page of the just-read subset right
+    // here with truncated=true: the board banner + poll backoff engage, the
+    // freshest tickets stay visible, and the call costs one page. (An
+    // ordered-maxDocs overflow takes the same serve-newest-page exit above.)
+    const eligible = snapshot.docs
+      .map((doc) => {
+        const data = doc.data();
+        const sortMs = Date.parse(toIsoTimestamp(data.ts ?? data.timestamp));
+        return {
+          hasMirrorTs: data.ts !== undefined,
+          sortMs: Number.isFinite(sortMs) ? sortMs : 0,
+          projected: summaryOnly
+            ? projectKdsMirrorSummary(doc.id, data)
+            : projectKdsMirrorOrder(doc.id, data),
+        };
+      })
+      .filter((entry) => !entry.hasMirrorTs || entry.sortMs >= lookbackMs)
+      .sort((a, b) => b.sortMs - a.sortMs);
+    const activeOrders = eligible.slice(0, maxDocs).map((entry) => entry.projected);
+    logger.warn(
+      `getActiveOrders unordered fast path truncated; serving newest-first subset (scanned ${snapshot.docs.length}, returned ${activeOrders.length})`,
+      { scanned: snapshot.docs.length },
+    );
+    return { orders: activeOrders, scanned: snapshot.docs.length, truncated: true };
   }
 
   const orders: Record<string, any>[] = [];
