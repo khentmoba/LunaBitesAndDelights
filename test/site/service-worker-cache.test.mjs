@@ -77,8 +77,24 @@ test('M5: workers prune via in-memory counters and skip enumeration under the ca
     assert.match(src, /if \((?:navCount|astroCount) !== null && (?:navCount|astroCount) <= MAX_/, `${name} skips enumeration while under the cap`);
     assert.match(src, /cache\.match\(req, \{ ignoreSearch: true \}\)/, `${name} checks existence before incrementing`);
   }
-  assert.match(kiosk, /const CACHE = 'luna-kiosk-v6';/, 'kiosk cache bumped with the counter change');
-  assert.match(staff, /const CACHE = 'luna-staff-v8';/, 'staff cache bumped with the counter change');
+  assert.match(kiosk, /const CACHE = 'luna-kiosk-v7';/, 'kiosk cache bumped with the counter change');
+  assert.match(staff, /const CACHE = 'luna-staff-v9';/, 'staff cache bumped with the counter change');
+});
+
+test('M5: workers increment only the counter for the class being written', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const kiosk = readFileSync(join(root, 'app/public/kiosk/kiosk-sw.js'), 'utf8');
+  const staff = readFileSync(join(root, 'app/public/staff/sw.js'), 'utf8');
+  // Kiosk: nav vs asset is selected by isNav; incrementing both on every new
+  // entry inflated both counters and disabled the prune fast-paths for the
+  // worker's whole life (counts only seed when null).
+  assert.match(kiosk, /if \(isNav\) \{\s*if \(navCount !== null\) navCount\+\+;/, 'kiosk increments only navCount for navigations');
+  assert.match(kiosk, /else if \(assetCount !== null\) \{\s*assetCount\+\+;/, 'kiosk increments only assetCount for assets');
+  // Staff: astro vs nav vs font asset are selected by branch; all three must
+  // not increment together.
+  assert.match(staff, /if \(pathname\.startsWith\('\/_astro\/'\)\) \{\s*if \(astroCount !== null\) astroCount\+\+;/, 'staff increments only astroCount for bundles');
+  assert.match(staff, /else if \(req\.mode === 'navigate'\) \{\s*if \(navCount !== null\) navCount\+\+;/, 'staff increments only navCount for navigations');
+  assert.match(staff, /else if \(isFontAssetPath\(pathname\)\) \{\s*if \(assetCount !== null\) assetCount\+\+;/, 'staff increments only assetCount for fonts/logos');
 });
 
 test('swCacheVersion extracts the CACHE constant from a worker source blob', () => {

@@ -94,8 +94,18 @@ describe('totals', () => {
 
   test('ignores junk item rows and missing items', () => {
     assert.equal(itemsTotalOf(undefined), 0);
-    assert.equal(itemsTotalOf([null, 'x', { price: 'abc', quantity: 2 }, { price: 10, quantity: 0 }]), 0);
+    assert.equal(itemsTotalOf([null, 'x', { price: 'abc', quantity: 2 }]), 0);
     assert.equal(itemsTotalOf([{ price: 10, quantity: 2 }, { price: 5, qty: 3 }]), 35);
+  });
+
+  test('counts a legacy line with a missing or zero quantity once, like every other reader', () => {
+    // daily_stats/send_notification/kds qtyOf all treat a missing/non-positive
+    // stored quantity as 1; updateOrderFees must not reprice such a line to
+    // ₱0 while the board, Telegram, and daily revenue still count it once.
+    assert.equal(itemsTotalOf([{ price: 10 }]), 10);
+    assert.equal(itemsTotalOf([{ price: 10, quantity: 0 }]), 10);
+    assert.equal(itemsTotalOf([{ price: 10, quantity: 0, qty: 3 }]), 30);
+    assert.equal(itemsTotalOf([{ price: 10, quantity: 'abc' }]), 10);
   });
 
   test('compares fee lists line by line', () => {

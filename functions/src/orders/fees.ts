@@ -86,8 +86,12 @@ export function itemsTotalOf(items: unknown): number {
     if (!item || typeof item !== 'object') continue;
     const i = item as Record<string, unknown>;
     const price = finiteNumber(i.price);
-    const qty = finiteNumber(i.quantity ?? i.qty);
-    if (price > 0 && qty > 0) total += price * qty;
+    // Mirror every other reader (daily_stats, send_notification, kds qtyOf):
+    // a legacy/hand-edited line with a missing or non-positive quantity counts
+    // as 1, it does not vanish from the fee-rebuilt total.
+    const rawQty = finiteNumber(i.quantity || i.qty);
+    const qty = rawQty > 0 ? rawQty : 1;
+    if (price > 0) total += price * qty;
   }
   return Math.round(total);
 }

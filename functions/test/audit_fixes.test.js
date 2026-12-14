@@ -337,6 +337,23 @@ test('B3: persistCheckoutSession preserves existing fees in totalAmount and expe
   assert.equal(expectedPaidAmountPhp({ totalAmount: 150 }), 150);
 });
 
+test('expectedPaidAmountPhp: a fee-carrying legacy order without verifiedTotal settles food-only', () => {
+  // PayMongo only ever charges the food-only total; totalAmount includes the
+  // staff fees. Without the fallback this expected the fee-inclusive total
+  // and queued verified money as amount_mismatch (audit finding 5).
+  assert.equal(
+    expectedPaidAmountPhp({ totalAmount: 240, fees: [{ label: 'Delivery fee', amount: 40 }] }),
+    200,
+  );
+  // verifiedTotal still wins when present, and a fee-free order is unchanged.
+  assert.equal(
+    expectedPaidAmountPhp({ totalAmount: 240, verifiedTotal: 190, fees: [{ label: 'Delivery fee', amount: 40 }] }),
+    190,
+  );
+  assert.equal(expectedPaidAmountPhp({ totalAmount: 150, fees: [] }), 150);
+  assert.equal(expectedPaidAmountPhp({ totalAmount: 150 }), 150);
+});
+
 test('D1: recordPaymentException writes durable OPEN record and markOrderPaidOnce reports refusal details', async () => {
   const written = new Map();
   const fakeDb = {

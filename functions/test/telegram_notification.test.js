@@ -472,6 +472,19 @@ describe('Telegram MarkdownV2 escaping and order notifications', () => {
       'Dec 8, 2026',
     );
     assert.ok(legacy.includes('Amount:* ₱99'), legacy);
+
+    // Legacy fee-carrying orders without verifiedTotal display the food-only
+    // figure they actually settled for, not fee-inclusive totalAmount.
+    const legacyFee = formatPaymentConfirmedMessage(
+      {
+        orderId: 'LU-PAY-3', customerName: 'Ben', type: 'Delivery', status: 'Pending',
+        totalAmount: 240, fees: [{ label: 'Delivery fee', amount: 40 }],
+      },
+      'fallback',
+      'Dec 8, 2026',
+    );
+    assert.ok(legacyFee.includes('Amount:* ₱200'), legacyFee);
+    assert.ok(!legacyFee.includes('₱240'), legacyFee);
   });
 
   test('Telegram send function timeouts exceed the worst-case split delivery budget', () => {

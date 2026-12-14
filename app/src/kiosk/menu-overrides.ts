@@ -90,7 +90,9 @@ const menuConfigMissingCache = new Map<string, number>();
  * every refresh despite the TTL. */
 const menuConfigCache = new Map<string, { data: MenuConfigData; expiresAt: number }>();
 /** One shared in-flight fetch per endpoint: overlapping page loads must not
- * race each other or let an older response overwrite a fresher cache entry. */
+ * race each other or let an older response overwrite a fresher cache entry.
+ * The stored promise always resolves the full outcome; each joiner maps it
+ * through its own throwOnError/signal/timeout (see fetchMenuConfig). */
 const menuConfigInFlight = new Map<string, Promise<MenuConfigData>>();
 const menuConfigFetchSeq = new Map<string, number>();
 
@@ -158,6 +160,78 @@ export interface FetchMenuConfigOptions {
   timeoutMs?: number;
 }
 
+/** Carries a fetch failure across the shared flight so each joiner can apply
+ * its own throwOnError choice; throwOnError joiners rethrow the cause. */
+class MenuConfigFlightError extends Error {
+  // ES2022 Error.cause; declared here so the flight can carry the original
+  // failure for throwOnError joiners to rethrow.
+  declare readonly cause: unknown;
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'Menu config fetch failed');
+    this.name = 'MenuConfigFlightError';
+    this.cause = cause;
+  }
+}
+
+/**
+ * Maps a shared single-flight promise onto one caller's options: a joiner
+ * that asked to throw on error rethrows failures and keeps the 404 sentinel
+ * (which the flight always carries), a plain joiner swallows failures to the
+ * empty shape and drops the sentinel (so its result is exactly the empty
+ * config), and the joiner's own abort signal/timeout can cut the wait
+ * without cancelling the flight the leader (and other joiners) still await.
+ */
+function joinMenuConfigFlight(
+  flight: Promise<MenuConfigData>,
+  opts: FetchMenuConfigOptions,
+): Promise<MenuConfigData> {
+  const empty = (): MenuConfigData => ({ items: {}, customItems: {} });
+  const mapData = (data: MenuConfigData): MenuConfigData => {
+    if (opts.throwOnError) return data;
+    if ((data as MenuConfigData & { __missingDoc?: boolean }).__missingDoc) {
+      const { __missingDoc: _drop, ...rest } = data as MenuConfigData & { __missingDoc?: boolean };
+      return rest;
+    }
+    return data;
+  };
+  const swallowOrThrow = (err: unknown): MenuConfigData => {
+    if (!opts.throwOnError) return empty();
+    throw err instanceof MenuConfigFlightError ? err.cause : err;
+  };
+  const mapped = flight.then(mapData, swallowOrThrow);
+  if (!opts.signal && opts.timeoutMs === undefined) return mapped;
+  return new Promise<MenuConfigData>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => finish(() => {
+      const err = opts.signal?.reason ?? new Error('Menu config fetch aborted');
+      if (opts.throwOnError) reject(err);
+      else resolve(empty());
+    });
+    const timer = setTimeout(onAbort, opts.timeoutMs ?? MENU_CONFIG_FETCH_TIMEOUT_MS);
+    // Attach before the pre-aborted branch: `settled` makes the double-settle
+    // safe, and an early return would leave a later `mapped` rejection
+    // unhandled (the CDP exception class the in-flight cleanup guards against).
+    mapped.then(
+      (data) => finish(() => resolve(data)),
+      (err) => finish(() => reject(err)),
+    );
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        onAbort();
+        return;
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 /** Fetches live menu overrides + custom items via Firestore REST API. */
 export async function fetchMenuConfig(
   fetchImpl: typeof fetch = fetch,
@@ -186,10 +260,13 @@ export async function fetchMenuConfig(
   }
   // Single-flight: a second cache-using caller for the same endpoint shares
   // the pending fetch instead of starting a competing one whose older
-  // snapshot could land in the cache after a fresher response.
+  // snapshot could land in the cache after a fresher response. Joiners still
+  // get their own throwOnError/signal/timeout semantics (audit): returning
+  // the flight verbatim made a throw-on-error probe inherit a plain caller's
+  // swallow and abort controller, so "couldn't load" read as "empty menu".
   if (useCache) {
     const pending = menuConfigInFlight.get(endpoint);
-    if (pending) return pending;
+    if (pending) return joinMenuConfigFlight(pending, opts);
   }
   const startedSeq = useCache ? (menuConfigFetchSeq.get(endpoint) ?? 0) + 1 : 0;
   if (useCache) menuConfigFetchSeq.set(endpoint, startedSeq);
@@ -216,18 +293,14 @@ export async function fetchMenuConfig(
         if (canCache()) {
           menuConfigMissingCache.set(endpoint, Date.now() + MENU_CONFIG_MISSING_CACHE_TTL_MS);
         }
-        if (opts.throwOnError) {
-          const missing = { items: {}, customItems: {} } as MenuConfigData & { __missingDoc?: boolean };
-          missing.__missingDoc = true;
-          return missing;
-        }
-        return { items: {}, customItems: {} };
+        // The flight always carries the sentinel; each caller maps it via
+        // joinMenuConfigFlight (throwOnError keeps it, plain drops it).
+        const missing = { items: {}, customItems: {} } as MenuConfigData & { __missingDoc?: boolean };
+        missing.__missingDoc = true;
+        return missing;
       }
       if (!res.ok) {
-        if (opts.throwOnError) {
-          throw new Error(`Menu config fetch failed (HTTP ${res.status})`);
-        }
-        return { items: {}, customItems: {} };
+        throw new Error(`Menu config fetch failed (HTTP ${res.status})`);
       }
       const json: unknown = await res.json();
       const parsed = parseFirestoreMenuConfig(json);
@@ -237,8 +310,9 @@ export async function fetchMenuConfig(
       }
       return parsed;
     } catch (err) {
-      if (opts.throwOnError) throw err;
-      return { items: {}, customItems: {} };
+      // Carry the failure through the shared flight; the leader maps it via
+      // joinMenuConfigFlight below (throwOnError rethrows, plain swallows).
+      throw new MenuConfigFlightError(err);
     } finally {
       clearTimeout(timeout);
       opts.signal?.removeEventListener('abort', onCallerAbort);
@@ -259,7 +333,9 @@ export async function fetchMenuConfig(
       () => { if (menuConfigInFlight.get(endpoint) === promise) menuConfigInFlight.delete(endpoint); },
     );
   }
-  return promise;
+  // The leader joins its own flight too, so its throwOnError/signal/timeout
+  // still apply (the flight itself always carries the full outcome).
+  return joinMenuConfigFlight(promise, opts);
 }
 
 /**

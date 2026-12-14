@@ -12,7 +12,7 @@
 // font or menu image without a bump serves the old bytes on returning devices
 // until background revalidation lands. Reviewers: flag a fonts/images/img
 // change with no CACHE bump.
-const CACHE = 'luna-kiosk-v6';
+const CACHE = 'luna-kiosk-v7';
 const MAX_ASSET_ENTRIES = 260;
 const MAX_NAV_ENTRIES = 12;
 /** Offline fallback shells: an evicted page recovers to the splash instead of Response.error(). */
@@ -127,8 +127,13 @@ async function cacheAndPrune(req, res, isNav) {
   const existed = await cache.match(req, { ignoreSearch: true });
   await cache.put(req, res);
   if (!existed) {
-    if (navCount !== null) navCount++;
-    if (assetCount !== null) assetCount++;
+    // Count only the class being written; incrementing both inflated the
+    // counters and disabled the prune fast-path for the worker's whole life.
+    if (isNav) {
+      if (navCount !== null) navCount++;
+    } else if (assetCount !== null) {
+      assetCount++;
+    }
   }
   await seedCounts(cache);
   if (isNav) {
