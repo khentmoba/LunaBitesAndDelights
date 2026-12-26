@@ -218,6 +218,67 @@ export async function findMatchingPinAccount<T>(
 }
 
 /**
+ * Queries staff_accounts by stored `pinFingerprint` (single-field index) so a
+ * PIN attempt only reads accounts whose fingerprint matches the attempted
+ * PIN. Returns null when the database handle lacks `where` (minimal test
+ * fakes), letting callers fall back to the bounded scan.
+ */
+async function fetchStaffAccountsByPinFingerprint(
+  db: Firestore,
+  fingerprints: readonly string[],
+): Promise<FirebaseFirestore.QueryDocumentSnapshot[] | null> {
+  const col = db.collection('staff_accounts') as FirebaseFirestore.CollectionReference & {
+    where?: (field: string, op: string, value: string) => FirebaseFirestore.Query;
+  };
+  if (typeof col.where !== 'function') return null;
+  const wanted = [...new Set(fingerprints.filter((fp) => typeof fp === 'string' && fp.length > 0))];
+  if (wanted.length === 0) return [];
+  const out: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+  const seen = new Set<string>();
+  for (const fp of wanted) {
+    let query = col.where('pinFingerprint', '==', fp);
+    if (typeof query.select === 'function') {
+      query = query.select('pinHash', 'username', 'role', 'pinFingerprint');
+    }
+    const snap = await query.get();
+    for (const doc of snap.docs) {
+      if (seen.has(doc.id)) continue;
+      // Guard against minimal fakes whose where() ignores the filter.
+      if (doc.data()?.pinFingerprint !== fp) continue;
+      seen.add(doc.id);
+      out.push(doc);
+    }
+  }
+  return out;
+}
+
+/**
+ * True when every staff account carries a non-empty `pinFingerprint`, so no
+ * legacy (never-fingerprinted) account can exist and the bounded collection
+ * scan can be skipped. Uses count aggregations (cheap) and fails closed to
+ * false when the handle lacks them.
+ */
+async function allStaffAccountsFingerprinted(db: Firestore): Promise<boolean> {
+  const col = db.collection('staff_accounts') as FirebaseFirestore.CollectionReference & {
+    where?: (field: string, op: string, value: string) => FirebaseFirestore.Query;
+    count?: () => { get(): Promise<{ data(): { count?: number } }> };
+  };
+  if (typeof col.where !== 'function' || typeof col.count !== 'function') return false;
+  try {
+    // Fingerprinted count first, then total: a legacy account added between
+    // the two queries raises total without raising fp, so the check fails
+    // closed to the legacy scan instead of skipping it.
+    const fpAgg = await col.where('pinFingerprint', '>', '').count().get();
+    const totalAgg = await col.count().get();
+    const fp = Number(fpAgg?.data?.()?.count);
+    const total = Number(totalAgg?.data?.()?.count);
+    return Number.isFinite(total) && Number.isFinite(fp) && total > 0 && fp >= total;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fallback-scan candidates for an index-miss PIN login, narrowed by stored
  * fingerprint. Returns only accounts that could possibly hold `pinFp`:
  * fingerprinted docs whose fingerprint equals the attempted PIN's (peppered
@@ -490,60 +551,93 @@ async function verifyPinLoginReserved(
   }
 
   if (!match) {
-    // Narrow the fallback by stored fingerprint instead of always scanning
-    // every account: the fingerprint is a hash of the account's own PIN, so
-    // only docs whose fingerprint equals this attempt's (peppered or legacy)
-    // could possibly hold it. That keeps the missing-index heal (verify the
-    // one fingerprinted account, then backfill its index doc below) while a
-    // wrong PIN against a fully fingerprinted collection costs one dummy
-    // verify instead of up to STAFF_SCAN_MAX_ACCOUNTS scrypts. Never-fingerprinted
-    // accounts (pre-backfill) have no fingerprint to narrow by, so they still
-    // go through the bounded scan — and shrink to zero as logins backfill.
-    const cachedScan = staffScanCacheByDb.get(db);
-    const staffAccountDocs = cachedScan && Date.now() - cachedScan.attemptedAt < STAFF_SCAN_CACHE_TTL_MS
-      ? cachedScan.docs
-      : await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']).then((docs) => {
-          staffScanCacheByDb.set(db, { attemptedAt: Date.now(), docs });
-          return docs;
-        });
-    const candidates = pinIndexScanCandidates(staffAccountDocs, pinFp, legacyPinFp);
-    if (candidates.length > 0) {
-      match = await findMatchingPinAccount(pin, candidates);
-      // A scan-cache hit can be up to STAFF_SCAN_CACHE_TTL_MS stale on this
-      // instance: a PIN rotation on another instance invalidates only its own
-      // cache, so the old PIN could still verify against the cached hash.
-      // Re-read the matched account before accepting — one get on the rare
-      // success path — and drop the match if the hash rotated under us
-      // (mirrors the backfill guard below).
-      if (match) {
-        const check = await pinAccountHashStale(match.entry.payload);
-        if (check.stale || !check.data) {
-          match = null;
+    // Verify a set of fingerprint-matched docs and re-read the winner so a
+    // PIN rotation on another instance cannot be accepted from a stale query.
+    const matchFromDocs = async (
+      docs: readonly FirebaseFirestore.QueryDocumentSnapshot[],
+    ): Promise<typeof match> => {
+      const found = await findMatchingPinAccount(
+        pin,
+        docs.map((doc) => ({
+          id: doc.id,
+          pinHash: doc.data().pinHash,
+          payload: { id: doc.id, docRef: doc.ref, data: doc.data() },
+        })),
+      );
+      if (!found) return null;
+      const check = await pinAccountHashStale(found.entry.payload);
+      if (check.stale || !check.data) return null;
+      found.entry.payload.data = check.data;
+      return found;
+    };
+    // O(1) fingerprint lookup: only accounts whose stored pinFingerprint
+    // matches this PIN can hold it. This replaces the old full-collection
+    // scan for every wrong PIN / unindexed login (up to 500 docs read twice
+    // per attempt on a large staff roster).
+    const fingerprintDocs = await fetchStaffAccountsByPinFingerprint(db, [pinFp, legacyPinFp]);
+    if (fingerprintDocs && fingerprintDocs.length > 0) {
+      match = await matchFromDocs(fingerprintDocs);
+    }
+    if (!match) {
+      // Legacy accounts (no stored pinFingerprint) cannot be found by the
+      // fingerprint query. Skip the scan entirely when every account is
+      // fingerprinted; otherwise scan once and cache only the legacy docs.
+      const allFingerprinted = await allStaffAccountsFingerprinted(db);
+      if (!allFingerprinted) {
+        const cachedScan = staffScanCacheByDb.get(db);
+        const cacheFresh = Boolean(cachedScan && Date.now() - cachedScan.attemptedAt < STAFF_SCAN_CACHE_TTL_MS);
+        let legacyDocs: FirebaseFirestore.QueryDocumentSnapshot[];
+        if (cacheFresh && cachedScan) {
+          legacyDocs = cachedScan.docs;
         } else {
-          // Refresh the cached payload so the token below mints from the
-          // current role/username, not the TTL-window snapshot.
-          match.entry.payload.data = check.data;
+          const allDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']);
+          legacyDocs = fingerprintDocs === null
+            // Minimal fake without where(): preserve the old fingerprint-narrowed scan.
+            ? allDocs.filter((doc) => {
+                const fp = typeof doc.data().pinFingerprint === 'string' ? doc.data().pinFingerprint : '';
+                return fp.length === 0 || fp === pinFp || fp === legacyPinFp;
+              })
+            : allDocs.filter((doc) => {
+                const fp = doc.data().pinFingerprint;
+                return typeof fp !== 'string' || fp.length === 0;
+              });
+          staffScanCacheByDb.set(db, { attemptedAt: Date.now(), docs: legacyDocs });
+        }
+        if (legacyDocs.length > 0) {
+          // A scan-cache hit can be up to STAFF_SCAN_CACHE_TTL_MS stale on
+          // this instance: a PIN rotation on another instance invalidates
+          // only its own cache, so the old PIN could still verify against
+          // the cached hash. matchFromDocs re-reads the matched account.
+          match = await matchFromDocs(legacyDocs);
+        } else if (cacheFresh) {
+          // L3: an empty candidate set from a *cached* scan can be stale (a
+          // never-fingerprinted account provisioned out-of-band after the
+          // cache filled has no fingerprint to narrow by, so all cached docs
+          // miss). Refetch bypassing the cache once before concluding the PIN
+          // belongs to nobody; only a fresh-scan empty set earns the dummy.
+          const freshDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']);
+          const freshLegacy = fingerprintDocs === null
+            ? freshDocs.filter((doc) => {
+                const fp = typeof doc.data().pinFingerprint === 'string' ? doc.data().pinFingerprint : '';
+                return fp.length === 0 || fp === pinFp || fp === legacyPinFp;
+              })
+            : freshDocs.filter((doc) => {
+                const fp = doc.data().pinFingerprint;
+                return typeof fp !== 'string' || fp.length === 0;
+              });
+          staffScanCacheByDb.set(db, { attemptedAt: Date.now(), docs: freshLegacy });
+          if (freshLegacy.length > 0) match = await matchFromDocs(freshLegacy);
         }
       }
-    } else {
-      // L3: an empty candidate set from a *cached* scan can be a stale
-      // snapshot (a never-indexed account provisioned out-of-band after the
-      // cache filled has no fingerprint to narrow by, so all cached docs
-      // miss). Refetch bypassing the cache once before concluding the PIN
-      // belongs to nobody; only a fresh-scan empty set earns the dummy.
-      const freshDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'username', 'role', 'pinFingerprint']);
-      staffScanCacheByDb.set(db, { attemptedAt: Date.now(), docs: freshDocs });
-      const freshCandidates = pinIndexScanCandidates(freshDocs, pinFp, legacyPinFp);
-      if (freshCandidates.length > 0) {
-        match = await findMatchingPinAccount(pin, freshCandidates);
-        if (match) {
-          const check = await pinAccountHashStale(match.entry.payload);
-          if (check.stale || !check.data) match = null;
-          else match.entry.payload.data = check.data;
-        }
+      if (!match && fingerprintDocs !== null) {
+        // A concurrent backfill/rotation can stamp a matching fingerprint
+        // after the first query (and after the legacy scan). Re-query once
+        // before concluding the PIN belongs to nobody.
+        const retryDocs = await fetchStaffAccountsByPinFingerprint(db, [pinFp, legacyPinFp]);
+        if (retryDocs && retryDocs.length > 0) match = await matchFromDocs(retryDocs);
       }
       if (!match) {
-        // No fingerprint matches this PIN and every account is fingerprinted:
+        // No fingerprint matches this PIN and no legacy account holds it:
         // the PIN belongs to nobody. One dummy scrypt keeps timing uniform
         // with a real verification miss.
         await verifyPasswordAsync(pin, DUMMY_SCRYPT_HASH);
@@ -875,22 +969,45 @@ export const updateStaffPin = onCall(
   // Narrow the conflict check by fingerprint like the login scan: a
   // fingerprinted account whose stored fingerprint differs from the new
   // PIN's provably cannot hold it, so only fingerprint-matching (or
-  // never-fingerprinted) accounts pay a scrypt verify.
+  // never-fingerprinted) accounts pay a scrypt verify. The fingerprint query
+  // is indexed; the bounded scan only runs for legacy accounts or minimal
+  // test fakes without where().
   const pepperForFp = staffPinPepperFromEnv();
   const newPinFpForScan = pinIndexDocId(newPin, pepperForFp);
   const legacyPinFpForScan = pepperForFp ? pinIndexDocId(newPin) : newPinFpForScan;
-  const allStaffDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'pinFingerprint']);
-  const conflictCandidates = allStaffDocs
-    .filter((other) => other.id !== username)
-    .filter((other) => {
-      const fp = typeof other.data().pinFingerprint === 'string' ? other.data().pinFingerprint : '';
-      return fp.length === 0 || fp === newPinFpForScan || fp === legacyPinFpForScan;
-    });
-  const conflict = await findMatchingPinAccount(
-    newPin,
-    conflictCandidates
-      .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id })),
-  );
+  const fingerprintDocs = await fetchStaffAccountsByPinFingerprint(db, [newPinFpForScan, legacyPinFpForScan]);
+  let conflict: { entry: { id: string; pinHash?: unknown; payload: string }; result: 'ok' | 'ok-legacy' } | null = null;
+  if (fingerprintDocs === null) {
+    // Minimal fake without where(): preserve the old bounded scan.
+    const allStaffDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'pinFingerprint']);
+    const conflictCandidates = allStaffDocs
+      .filter((other) => other.id !== username)
+      .filter((other) => {
+        const fp = typeof other.data().pinFingerprint === 'string' ? other.data().pinFingerprint : '';
+        return fp.length === 0 || fp === newPinFpForScan || fp === legacyPinFpForScan;
+      })
+      .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id }));
+    conflict = await findMatchingPinAccount(newPin, conflictCandidates);
+  } else {
+    const fingerprintCandidates = fingerprintDocs
+      .filter((other) => other.id !== username)
+      .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id }));
+    conflict = await findMatchingPinAccount(newPin, fingerprintCandidates);
+    if (!conflict && !(await allStaffAccountsFingerprinted(db))) {
+      // Legacy accounts (no stored pinFingerprint) cannot be found by the
+      // fingerprint query. Scan fresh (no scan cache) so a just-provisioned
+      // legacy account cannot slip past the uniqueness check.
+      const allStaffDocs = await fetchAllStaffAccountDocs(db, ['pinHash', 'pinFingerprint']);
+      const legacyCandidates = allStaffDocs
+        .filter((other) => other.id !== username)
+        .filter((other) => {
+          const fp = other.data().pinFingerprint;
+          return typeof fp !== 'string' || fp.length === 0;
+        })
+        .map((other) => ({ id: other.id, pinHash: other.data().pinHash, payload: other.id }));
+      conflict = await findMatchingPinAccount(newPin, legacyCandidates);
+    }
+  }
   if (conflict) {
     try {
       await recordLoginFailure(updateRateKey);

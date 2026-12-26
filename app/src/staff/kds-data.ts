@@ -1,4 +1,5 @@
 // The kitchen display's data rules: the order feed and the board's pure logic.
+import { formatPeso } from '../kiosk/format.ts';
 
 export interface KdsItem {
   name?: string;
@@ -308,7 +309,7 @@ export const numText = (v: unknown): string => {
  * never reads as ₱20000 against DESIGN.md's one-price-column rule.
  * Non-finite input coerces to ₱0 via numText's guard.
  */
-export const pesoText = (v: unknown): string => `₱${Math.trunc(Number(numText(v))).toLocaleString('en-PH')}`;
+export const pesoText = (v: unknown): string => formatPeso(Number(numText(v)));
 
 export const mapsDirectionsUrl = (lat: number, lng: number): string =>
   `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;

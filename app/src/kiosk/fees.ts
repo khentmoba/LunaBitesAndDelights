@@ -1,6 +1,7 @@
 // Manual order fees, priced by staff: a delivery fee the rider agreed on, a
 // lunch box, packaging. The rules live here so the kitchen board and the POS
 // checkout validate the same way the `updateOrderFees` callable does.
+import { formatPeso } from './format.ts';
 
 export interface OrderFee {
   label: string;
@@ -60,7 +61,7 @@ export function sanitizeFeeAmountInput(v: string): string {
   return `${whole}${raw[sep]}${fraction}`;
 }
 
-export const peso = (n: number): string => `₱${Math.trunc(n).toLocaleString('en-PH')}`;
+export const peso = (n: number): string => formatPeso(n);
 
 /**
  * Why the rules would reject adding this fee to `existing`, or null when they

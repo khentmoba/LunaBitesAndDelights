@@ -390,20 +390,21 @@ export function createKdsFeed(deps: KdsFeedDeps): KdsFeed {
     // so toggling History always re-renders); elapsed/age text is handled
     // by the board's own 30s ticker, not by this version. `emit()` below
     // still runs every publish, so mode/loading changes always propagate.
-    const nextSignature = `${showCompleted ? 'with-completed' : 'active-only'}|${kdsSnapshotSignature(orders)}`;
+    // Compute each order's signature once and reuse it for both the board
+    // signature and the per-card cache keys (the old code stringified every
+    // order twice on every publish).
+    const orderSignatures = orders.map((o) => kdsOrderSignature(o));
+    const nextSignature = `${showCompleted ? 'with-completed' : 'active-only'}|${orderSignatures.join('\n')}`;
     if (nextSignature !== publishedOrdersSignature) {
       publishedOrdersSignature = nextSignature;
       ordersVersion++;
     }
     // Per-card signatures keyed by order id, kept for kdsCardCacheKey so
-    // renderBoard does not rebuild each card's signature from scratch. Built
-    // from the per-order helper, never by splitting the joined board
-    // signature: a field (e.g. a multi-line delivery address) can itself
-    // contain the '\n' join separator and would shift every later slice.
+    // renderBoard does not rebuild each card's signature from scratch.
     cardSignatures = new Map<string, string>();
-    for (const o of orders) {
-      const id = String(o.id ?? '');
-      if (id) cardSignatures.set(id, kdsOrderSignature(o));
+    for (let i = 0; i < orders.length; i += 1) {
+      const id = String(orders[i]!.id ?? '');
+      if (id) cardSignatures.set(id, orderSignatures[i]!);
     }
     const now = clock.now();
     if (lastCacheWriteAt === null || now - lastCacheWriteAt >= CACHE_WRITE_THROTTLE_MS) {

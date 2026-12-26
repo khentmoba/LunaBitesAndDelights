@@ -35,17 +35,19 @@ import {
  */
 const SAFE_SERVER_MESSAGE = /order total is too large|a fee |fees can |each fee|fees must be a list|at most \d+ fees|valid PH mobile|delivery (map pin|address) is required|invalid (order type|payment method)/i;
 
+const PHT_STAMP = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Manila',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
 /** 'YYYY-MM-DD  HH:MM' in Philippine time, matching the server's day stamp. */
 function phtStamp(ms: number): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Manila',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(ms));
+  const parts = PHT_STAMP.formatToParts(new Date(ms));
   const v = (type: string): string => parts.find((p) => p.type === type)?.value ?? '';
   return `${v('year')}-${v('month')}-${v('day')}  ${v('hour')}:${v('minute')}`;
 }

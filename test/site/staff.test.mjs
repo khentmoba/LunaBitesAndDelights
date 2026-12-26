@@ -2793,6 +2793,129 @@ test('a live feed update never re-creates the KDS search box (invariant guard)',
   }
 });
 
+test('KDS board patches only changed cards instead of replacing the whole column', async () => {
+  const orders = Array.from({ length: 20 }, (_, i) => ({
+    ...feedOrder,
+    id: `ord_patch_${i}`,
+    orderNumber: `LU-PATCH-${i}`,
+    status: 'Pending',
+  }));
+  let call = 0;
+  const stub = {
+    callFn: async () => {
+      call += 1;
+      const next = call === 1
+        ? orders
+        : orders.map((o, i) => (i === 0 ? { ...o, status: 'Preparing' } : o));
+      return { success: true, orders: next, scanned: next.length, truncated: false };
+    },
+  };
+  const { root, cleanup } = await mountKdsForTest(stub);
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    const unchangedBefore = root.querySelector('[data-card-id="ord_patch_1"]');
+    assert.ok(unchangedBefore, 'unchanged card rendered');
+    root.querySelector('[data-act="sync"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      root.querySelector('[data-card-id="ord_patch_1"]'),
+      unchangedBefore,
+      'unchanged card keeps its DOM node across a board update',
+    );
+    assert.ok(root.querySelector('[data-card-id="ord_patch_0"]'), 'changed card still rendered');
+  } finally {
+    cleanup();
+  }
+});
+
+test('KDS keyed patching preserves order, scroll, and focus across reorder/removal/addition and empty transitions', async () => {
+  const t = (min) => new Date(Date.UTC(2026, 0, 1, 0, min)).toISOString();
+  const a = { ...feedOrder, id: 'ord_a', orderNumber: 'LU-A', status: 'Pending', customerName: 'A', timestamp: t(3) };
+  const b = { ...feedOrder, id: 'ord_b', orderNumber: 'LU-B', status: 'Pending', customerName: 'B', timestamp: t(2) };
+  const c = { ...feedOrder, id: 'ord_c', orderNumber: 'LU-C', status: 'Pending', customerName: 'C', timestamp: t(1) };
+  const d = { ...feedOrder, id: 'ord_d', orderNumber: 'LU-D', status: 'Pending', customerName: 'D', timestamp: t(2) };
+  let call = 0;
+  const stub = {
+    callFn: async () => {
+      call += 1;
+      if (call === 1) return { success: true, orders: [a, b, c], scanned: 3, truncated: false };
+      if (call === 2) return { success: true, orders: [{ ...c, customerName: 'C2', timestamp: t(4) }, a, d], scanned: 3, truncated: false };
+      if (call === 3 || call === 4) return { success: true, orders: [], scanned: 0, truncated: false };
+      return { success: true, orders: [a], scanned: 1, truncated: false };
+    },
+  };
+  const { dom, root, cleanup } = await mountKdsForTest(stub);
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    const listEl = root.querySelector('[data-list="Pending"]');
+    const cardA = root.querySelector('[data-card-id="ord_a"]');
+    const cardC = root.querySelector('[data-card-id="ord_c"]');
+    assert.ok(listEl && cardA && cardC, 'initial cards render');
+    listEl.scrollTop = 140;
+    const checkC = cardC.querySelector('[data-check="ord_c_0"]');
+    checkC.focus();
+    assert.equal(dom.window.document.activeElement, checkC, 'focused item button starts active');
+
+    root.querySelector('[data-act="sync"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(root.querySelector('[data-card-id="ord_b"]'), null, 'removed card is gone');
+    assert.equal(root.querySelector('[data-card-id="ord_a"]'), cardA, 'unchanged card keeps its DOM node');
+    const cardC2 = root.querySelector('[data-card-id="ord_c"]');
+    assert.ok(cardC2 && cardC2 !== cardC, 'changed card is replaced');
+    assert.match(cardC2.textContent || '', /C2/, 'changed card paints new content');
+    assert.ok(root.querySelector('[data-card-id="ord_d"]'), 'new card is added');
+    assert.deepEqual(
+      [...root.querySelectorAll('[data-list="Pending"] .klist > [data-card-id]')].map((el) => el.dataset.cardId),
+      ['ord_c', 'ord_a', 'ord_d'],
+      'DOM order follows the column order',
+    );
+    assert.equal(root.querySelector('[data-list="Pending"]').scrollTop, 140, 'scroll position is preserved');
+    assert.equal(
+      dom.window.document.activeElement,
+      root.querySelector('[data-card-id="ord_c"] [data-check="ord_c_0"]'),
+      'focus follows the replaced card to the same item button',
+    );
+
+    root.querySelector('[data-act="sync"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(root.querySelector('[data-list="Pending"] .kempty'), 'empty state renders');
+    assert.equal(root.querySelector('[data-list="Pending"] .klist'), null, 'stale list is removed');
+
+    root.querySelector('[data-act="sync"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(root.querySelector('[data-list="Pending"] .klist'), 'list returns from empty');
+    assert.equal(root.querySelector('[data-list="Pending"] .kempty'), null, 'empty state is removed');
+    assert.ok(root.querySelector('[data-card-id="ord_a"]'), 'card renders after empty transition');
+  } finally {
+    cleanup();
+  }
+});
+
+test('KDS keyed patching falls back to a full rebuild for orders without ids', async () => {
+  const noId1 = { ...feedOrder, id: undefined, orderNumber: 'LU-NOID-1', status: 'Pending', timestamp: new Date(Date.UTC(2026, 0, 1, 0, 2)).toISOString() };
+  const noId2 = { ...feedOrder, id: undefined, orderNumber: 'LU-NOID-2', status: 'Pending', timestamp: new Date(Date.UTC(2026, 0, 1, 0, 1)).toISOString() };
+  let call = 0;
+  const stub = {
+    callFn: async () => {
+      call += 1;
+      if (call === 1) return { success: true, orders: [noId1, noId2], scanned: 2, truncated: false };
+      return { success: true, orders: [{ ...noId1, status: 'Preparing' }, noId2], scanned: 2, truncated: false };
+    },
+  };
+  const { root, cleanup } = await mountKdsForTest(stub);
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(root.querySelectorAll('[data-list="Pending"] [data-card-id=""]').length, 2, 'both id-less cards render');
+    root.querySelector('[data-act="sync"]').click();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(root.querySelectorAll('[data-list="Pending"] [data-card-id=""]').length, 1, 'remaining id-less card stays in Pending');
+    assert.equal(root.querySelectorAll('[data-list="Preparing"] [data-card-id=""]').length, 1, 'moved id-less card renders in Preparing');
+  } finally {
+    cleanup();
+  }
+});
+
 test('the KDS surfaces a truncated order scan instead of showing a partial board as complete', async () => {
   let truncated = true;
   const stub = {
@@ -4543,6 +4666,158 @@ test('mountMenuManager: an unsaved typed price survives a re-render from another
     dispose();
   } finally {
     hooks.deregister();
+    clearStaffCaches();
+    globalThis.fetch = prev.fetch;
+    globalThis.AbortController = prev.AbortController;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.HTMLElement = prev.HTMLElement;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+    globalThis.addEventListener = prev.addEventListener;
+    globalThis.removeEventListener = prev.removeEventListener;
+    dom.window.close();
+  }
+});
+
+test('mountMenuManager keyed patching preserves unchanged cards, focus, search/empty transitions, and delete state', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://luna.test/staff/menu' });
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener, fetch: globalThis.fetch,
+    AbortController: globalThis.AbortController, sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  globalThis.AbortController = dom.window.AbortController;
+  const str = (value) => ({ stringValue: value });
+  const num = (value) => ({ integerValue: String(value) });
+  const bool = (value) => ({ booleanValue: value });
+  const mapVal = (fields) => ({ mapValue: { fields } });
+  const doc = (fields) => ({ fields });
+  const slimDoc = doc({
+    items: mapVal({}),
+    customItems: mapVal({
+      custom_test: mapVal({
+        id: str('custom_test'), name: str('Test Special'), description: str(''),
+        price: num(120), sectionId: str('drinks'), hasImage: bool(false),
+        createdAt: str('2026-12-04T06:00:00.000Z'), updatedAt: str('2026-12-04T06:00:00.000Z'),
+      }),
+    }),
+  });
+  globalThis.fetch = async () => ({ status: 200, ok: true, json: async () => slimDoc });
+  globalThis.__mmStubs = {
+    callFn: async (name) => {
+      if (name === 'updateMenuOverride') return { success: true, items: { e7: { outOfStock: true } } };
+      if (name === 'deleteCustomMenuItem') return { success: true, items: {}, customItems: {} };
+      return { success: true };
+    },
+  };
+  const stub = (url, source) => ({ url, source, format: 'module', shortCircuit: true });
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL ?? '';
+      const inGraph = parent.includes('app/src/staff/menu-manager.ts') || parent.includes('app/src/staff/nav.ts') || parent.includes('app/src/staff/call.ts');
+      if (inGraph && specifier === '../kiosk/firebase.ts') return { url: 'stub://mm-patch-firebase', shortCircuit: true };
+      if (inGraph && specifier === '../kiosk/snackbar.ts') return { url: 'stub://mm-patch-snack', shortCircuit: true };
+      if ((parent.includes('app/src/staff/call.ts') || parent.includes('app/src/staff/nav.ts') || parent.includes('app/src/staff/menu-manager.ts')) && specifier === './session.ts') {
+        return { url: 'stub://mm-patch-session', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'stub://mm-patch-firebase') return stub(url, 'export const callFn = (...a) => globalThis.__mmStubs.callFn(...a);');
+      if (url === 'stub://mm-patch-snack') return stub(url, 'export const snack = () => {};');
+      if (url === 'stub://mm-patch-session') {
+        return stub(url, 'export const fnError = () => null; export const isAuthCode = () => false; export const isAuthErrorText = () => false; export const staffErrorMessage = (_e, p) => p; export const logout = async () => {}; export const cachedStaff = () => null;');
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+  try {
+    clearStaffCaches();
+    const { mountMenuManager } = await import(`../../app/src/staff/menu-manager.ts?mm-patch=${Date.now()}-${Math.random()}`);
+    const root = dom.window.document.getElementById('root');
+    const dispose = mountMenuManager(root, () => ({ username: 'admin', role: 'admin', isAdmin: true }));
+    await tick();
+    await tick();
+
+    const cardC3 = root.querySelector('[data-menu-item="c3"]');
+    const customCard = root.querySelector('[data-menu-item="custom_test"]');
+    assert.ok(cardC3 && customCard, 'built-in and custom cards render');
+
+    // Delete confirm replaces only the custom card and restores focus to its delete button.
+    const deleteBtn = customCard.querySelector('[data-delete-custom="custom_test"]');
+    deleteBtn.focus();
+    deleteBtn.click();
+    await tick();
+    assert.equal(root.querySelector('[data-menu-item="c3"]'), cardC3, 'unchanged card keeps its DOM node');
+    const customCard2 = root.querySelector('[data-menu-item="custom_test"]');
+    assert.ok(customCard2 && customCard2 !== customCard, 'changed custom card is replaced');
+    assert.match(customCard2.textContent || '', /Confirm delete/, 'delete confirm state renders');
+    assert.equal(
+      dom.window.document.activeElement,
+      customCard2.querySelector('[data-delete-custom="custom_test"]'),
+      'focus is restored to the delete button after the card swap',
+    );
+
+    // Confirming delete removes the card and leaves the rest mounted.
+    customCard2.querySelector('[data-delete-custom="custom_test"]').click();
+    await tick();
+    await tick();
+    assert.equal(root.querySelector('[data-menu-item="custom_test"]'), null, 'deleted custom card is removed');
+    assert.equal(root.querySelector('[data-menu-item="c3"]'), cardC3, 'other cards stay mounted after delete');
+
+    // Toggle stock on e7: unchanged c3 stays mounted, e7 card is replaced, focus follows e7 toggle.
+    const toggleE7 = root.querySelector('[data-toggle-stock="e7"]');
+    assert.ok(toggleE7, 'e7 toggle renders');
+    toggleE7.focus();
+    toggleE7.click();
+    await tick();
+    await tick();
+    assert.equal(root.querySelector('[data-menu-item="c3"]'), cardC3, 'unchanged card stays mounted across a toggle');
+    const toggleE7After = root.querySelector('[data-toggle-stock="e7"]');
+    assert.ok(toggleE7After && toggleE7After !== toggleE7, 'toggled card is replaced');
+    assert.equal(toggleE7After.getAttribute('aria-checked'), 'false', 'toggled card paints out-of-stock state');
+    assert.equal(dom.window.document.activeElement, toggleE7After, 'focus follows the toggle button');
+
+    // Search filters to one card while preserving its DOM node, then empty state, then restore.
+    const flanCard = [...root.querySelectorAll('[data-menu-item]')].find((el) => /Mango Graham Ice Cream/.test(el.textContent || ''));
+    assert.ok(flanCard, 'Mango Graham Ice Cream card renders before search');
+    const search = root.querySelector('[data-menu-search]');
+    search.value = 'Mango Graham';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(root.querySelectorAll('[data-menu-item]').length, 1, 'search filters to one card');
+    assert.equal(root.querySelector('[data-menu-item]'), flanCard, 'surviving search card keeps its DOM node');
+
+    search.value = 'zzzz-no-match';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(root.querySelectorAll('[data-menu-item]').length, 0, 'no-match search clears cards');
+    assert.ok(root.querySelector('.smenu__empty'), 'empty state renders');
+
+    search.value = '';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 160));
+    assert.ok(root.querySelectorAll('[data-menu-item]').length > 1, 'clearing search restores the catalog');
+    assert.ok(root.querySelector('[data-menu-item="c3"]'), 'c3 card renders after the empty/search round trip');
+    dispose();
+  } finally {
+    hooks.deregister();
+    delete globalThis.__mmStubs;
     clearStaffCaches();
     globalThis.fetch = prev.fetch;
     globalThis.AbortController = prev.AbortController;

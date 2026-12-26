@@ -193,7 +193,37 @@ export function pruneKdsCardCache(cache: KdsCardCache, orders: readonly KdsOrder
   }
 }
 
+export interface KdsRenderedCard {
+  id: string;
+  html: string;
+}
+
+/**
+ * Renders one column as keyed card HTML instead of a single joined string.
+ * The board uses the keys to patch only the cards that actually changed
+ * instead of replacing the whole column's DOM on every order update (a
+ * 200-card column re-parse costs tens of ms on a low-end tablet).
+ */
+export function renderKdsColumnCards(
+  col: KdsColumnDef,
+  rows: KdsOrder[],
+  ctx: KdsCardRenderCtx,
+  cache?: KdsCardCache,
+): { emptyHtml: string; cards: KdsRenderedCard[] } {
+  if (!rows.length) {
+    return { emptyHtml: `<div class="kempty">${icon(col.emptyIcon)}<p>${col.empty}</p></div>`, cards: [] };
+  }
+  return {
+    emptyHtml: '',
+    cards: rows.map((o) => ({
+      id: String(o.id ?? ''),
+      html: cache ? renderKdsCardCached(o, ctx, cache) : renderKdsCard(o, ctx),
+    })),
+  };
+}
+
 export function renderKdsColumnList(col: KdsColumnDef, rows: KdsOrder[], ctx: KdsCardRenderCtx, cache?: KdsCardCache): string {
-  if (!rows.length) return `<div class="kempty">${icon(col.emptyIcon)}<p>${col.empty}</p></div>`;
-  return `<div class="klist">${rows.map((o) => (cache ? renderKdsCardCached(o, ctx, cache) : renderKdsCard(o, ctx))).join('')}</div>`;
+  const { emptyHtml, cards } = renderKdsColumnCards(col, rows, ctx, cache);
+  if (!cards.length) return emptyHtml;
+  return `<div class="klist">${cards.map((c) => c.html).join('')}</div>`;
 }
