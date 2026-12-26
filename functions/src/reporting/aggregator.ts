@@ -1,5 +1,5 @@
 import { getFirestore } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { itemKey, isCountableOrder, finiteNumber } from '../util';
 import { escapeMd } from '../telegram_api';
 import { dayFromDoc, isDailyStatsBackfilled, scanOrdersForDate } from './daily_stats';

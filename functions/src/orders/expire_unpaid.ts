@@ -1,6 +1,6 @@
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getFirestore, Firestore, FieldValue, FieldPath } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { toIsoTimestamp } from './kds';
 import { isMissingIndexError } from '../util';
 

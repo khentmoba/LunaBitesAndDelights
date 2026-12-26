@@ -1,6 +1,6 @@
 import { onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import * as crypto from 'crypto';
 import { paymongoSecret, paymongoWebhookSecret } from '../secrets';
 import { clientIpFromRequest, enforceFixedWindowRateLimit } from '../util/security';

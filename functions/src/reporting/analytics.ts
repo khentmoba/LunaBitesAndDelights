@@ -1,6 +1,6 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { phtDateLabel, emptyChannel, addToChannel, isCountableOrder, itemKey, finiteNumber } from '../util';
 import { requireStaffAsync } from '../util/security';
 import { dayFromDoc, emptyDay, isDailyStatsBackfilled, salesAnalyticsFromDay, scanOrdersForDate } from './daily_stats';

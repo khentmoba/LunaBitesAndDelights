@@ -3,7 +3,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getFirestore, Timestamp, Firestore } from 'firebase-admin/firestore';
 import { sendToAll, sendPhotoToAll, isPermanentTelegramError, hasTelegramConfig, telegramWorstCaseSendMs } from '../telegram_api';
 import { telegramToken, telegramChatIds, googleMapsApiKey } from '../secrets';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { ALNUM_DOC_ID, cleanStr, requireStaffAsync } from '../util/security';
 import { finiteNumber } from '../util';
 import { isOrderVisibleInKds } from './kds';

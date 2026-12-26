@@ -2,7 +2,7 @@
 // transition, KDS mirror update, and durable exception recording behind one
 // typed outcome so webhook, verify callable, and checkout reuse stay thin.
 import { getFirestore, DocumentReference } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import {
   firstPaymentId,
   hasPaidPaymentForAmount,

@@ -1,6 +1,6 @@
 import { FieldPath, FieldValue, Firestore, Query, QueryDocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { itemKey, isCountableOrder, finiteNumber, phtDateLabel, ChannelBucket } from '../util';
 
 export const STATS_META_DOC = 'stats_meta/dailyStats';

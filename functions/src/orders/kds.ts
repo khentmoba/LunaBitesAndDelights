@@ -1,6 +1,6 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { requireStaffAsync, validDocId, cleanStr, optStr } from '../util/security';
 import { finiteNumber, isMissingIndexError } from '../util';
 import { isDailyStatsBackfilled } from '../reporting/daily_stats';

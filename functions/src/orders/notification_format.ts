@@ -1,4 +1,4 @@
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { escapeMd } from '../telegram_api';
 import { feesTotalOf, normalizeStoredFees } from './fees';
 
