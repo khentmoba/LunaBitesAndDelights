@@ -1,0 +1,48 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "browse": {
+        "command": [
+          "node",
+          "C:/Users/Admin/.local/node_modules/@opencode/browse/dist/cli.mjs",
+          "mcp"
+        ],
+        "environment": {
+          "DO_NOT_TRACK": "1",
+          "OPENCODE_BROWSER_RUNTIME": "auto-update"
+        },
+        "type": "local"
+      },
+      "fastsh": {
+        "codemode": false,
+        "command": [
+          "C:\\Users\\Admin\\AppData\\Local\\fastsh\\fastsh.exe",
+          "mcp"
+        ],
+        "environment": {
+          "DO_NOT_TRACK": "1"
+        },
+        "type": "local"
+      },
+      "magpie": {
+        "type": "remote",
+        "url": "http://127.0.0.1:3425/mcp/magpie/hub/opencode"
+      }
+    }
+  },
+  "provider": {},
+  "providers": {
+    "magpie": {
+      "compatibility": {
+        "supportsPromptCacheKey": true
+      },
+      "name": "magpie",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "apiKey": "magpie",
+        "baseURL": "http://127.0.0.1:3425/v1"
+      }
+    }
+  }
+}

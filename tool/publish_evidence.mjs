@@ -17,9 +17,32 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BRANCH = 'evidence';
-const REPO = 'https://github.com/khentmoba/LunaBitesAndDelights';
+const DEFAULT_REPO = 'https://github.com/khentmoba/LunaBitesAndDelights';
 
-const url = (path) => `${REPO}/blob/${BRANCH}/${path}?raw=true`;
+/**
+ * Web URL for the repo whose evidence branch receives the files. Honors
+ * EVIDENCE_REPO_URL (forks, sandboxes, local bare remotes), then derives it
+ * from origin, then falls back to the upstream repo.
+ */
+export function evidenceRepoUrl({ env = process.env, cwd = root } = {}) {
+  const override = env.EVIDENCE_REPO_URL?.trim();
+  if (override) return override.replace(/\/+$/, '');
+  try {
+    const remote = execFileSync('git', ['remote', 'get-url', 'origin'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (/^https?:\/\//.test(remote)) return remote.replace(/\.git$/, '').replace(/\/+$/, '');
+    const ssh = remote.match(/^git@([^:]+):(.+?)(?:\.git)?$/);
+    if (ssh) return `https://${ssh[1]}/${ssh[2]}`;
+  } catch {
+    // No origin or git unavailable: use the upstream default.
+  }
+  return DEFAULT_REPO;
+}
+
+const url = (path) => `${evidenceRepoUrl()}/blob/${BRANCH}/${path}?raw=true`;
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
 

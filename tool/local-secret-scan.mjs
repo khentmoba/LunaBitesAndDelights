@@ -34,33 +34,36 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-// Same exclusions as .gitleaks.toml [allowlist].paths: known-safe public
-// identifiers and ephemeral per-run test tokens. The Firebase browser key
-// itself is also listed in `secrets`, so the raw-value exclusion below
-// covers it even if the path list ever drifts.
-const ALLOWLIST_PATHS = [
+// Exact .gitleaks.toml [allowlist].paths parity for diff scope. CI gitleaks
+// scans the PR diff, so the local gate must not blanket-exempt test trees
+// that CI still scans: PR #216/#206/#199/#190 all passed locally and failed
+// CI on fake test keys. The broader fixture exemptions below apply only to
+// `--all` (whole-tree scan), which is not a PR gate.
+const GITLEAKS_ALLOWLIST_PATHS = [
   /(^|\/)app\/src\/kiosk\/firebase\.ts$/,
   /(^|\/)tool\/parity\/shoot\.mjs$/,
   /(^|\/)docs\/DEPLOYMENT_STATE\.md$/,
   /(^|\/)docs\/evidence\/fix-firebase-auth-referrer-blocked\.md$/,
   /(^|\/)test\/site\/receipt-status\.test\.mjs$/,
   /(^|\/)functions\/test\/emulator\/derived-views\.test\.js$/,
-  // Historical Lighthouse report embeds a Maps JS key from the benchmark
-  // run; it is evidence output, not source. (CI gitleaks still scans the
-  // PR diff only, so this shapes --all, never the diff default.)
-  /(^|\/)docs\/evidence\/seo-benchmark-2026-11\/lighthouse-desktop\.json$/,
+  /(^|\/)functions\/test\/feedback_notes\.test\.js$/,
+  /(^|\/)tool\/local-secret-scan\.mjs$/,
+  /(^|\/)test\/site\/ci-local\.test\.mjs$/,
   /(^|\/)docs\/evidence\/ts-kiosk-order-e2e\.json$/,
   /(^|\/)docs\/evidence\/ts-staff-e2e\.json$/,
   /(^|\/)docs\/evidence\/misc-fees-e2e\.json$/,
   /(^|\/)build\//,
+];
+
+const ALL_ALLOWLIST_PATHS = [
+  ...GITLEAKS_ALLOWLIST_PATHS,
+  // Historical Lighthouse report embeds a Maps JS key from the benchmark
+  // run; it is evidence output, not source.
+  /(^|\/)docs\/evidence\/seo-benchmark-2026-11\/lighthouse-desktop\.json$/,
   /(^|\/)docs\/evidence\/audit-2026-12-11[^/]*\.md$/,
-  // Test fixtures use fake passwords / HMAC secrets that are not
-  // credentials. These paths are broader than .gitleaks.toml on purpose:
-  // the local gate is a *weaker* tripwire than CI (no full-history scan),
-  // and exempting known-fixture trees keeps `--all` usable without hiding
-  // the shapes a developer pastes into product code. Accepted tradeoff:
-  // a real credential pasted under functions/test/ only trips in CI,
-  // never locally. Tighten to .gitleaks.toml parity if that bites.
+  // Existing test fixtures use fake passwords / HMAC secrets that are not
+  // credentials. Exempting them keeps `--all` usable; diff scope still
+  // matches CI gitleaks.
   /(^|\/)functions\/test\//,
   /(^|\/)functions\/scripts\//,
   /(^|\/)tool\/parity\//,
@@ -73,8 +76,19 @@ const ALLOWLIST_SECRETS = [
 ];
 
 /** path is repo-relative with forward slashes (git style). */
-export function isAllowlistedPath(path) {
-  return ALLOWLIST_PATHS.some((re) => re.test(path));
+export function isAllowlistedPath(path, { all = false } = {}) {
+  return (all ? ALL_ALLOWLIST_PATHS : GITLEAKS_ALLOWLIST_PATHS).some((re) => re.test(path));
+}
+
+function shannonEntropy(value) {
+  const counts = new Map();
+  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const n of counts.values()) {
+    const p = n / value.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
 }
 
 /** One high-precision rule: id, regex (global), and a value extractor. */
@@ -144,6 +158,16 @@ export const SECRET_PATTERNS = [
     re: /\b(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key)\b\s*[:=]\s*['"]([^'"]{12,})['"]/gi,
     value: (m) => m[1],
   },
+  {
+    // Mirrors gitleaks' generic-api-key shape closely enough to catch the
+    // fake test keys that passed locally and failed CI (e.g.
+    // `idempotencyKey: 'test-ceiling-key-0001'`, RFC 4122 example UUIDs).
+    // Entropy >= 3.5 matches gitleaks' default threshold.
+    id: 'generic-api-key',
+    re: /\b([A-Za-z0-9_.-]{0,40}(?:key|api|token|secret|client|passwd|password|auth|access)[A-Za-z0-9_.-]{0,20})\b\s*[:=]\s*['"]([^'"]{10,})['"]/gi,
+    value: (m) => m[2],
+    accept: (value) => shannonEntropy(value) >= 3.5,
+  },
 ];
 
 const PLACEHOLDER_RE = /^(?:<[^>]*>|\$\{[^}]*\}|process\.env\.[A-Za-z0-9_]+|env\.[A-Za-z0-9_]+|import\.meta\.env\.[A-Za-z0-9_]+|undefined|null|true|false|changeme|placeholder|your[_-].*|xxx+|example.*)$/i;
@@ -166,8 +190,8 @@ function isAllowlistedSecret(value) {
  * `{ rule, line, column, snippet }` with 1-based positions and a redacted
  * snippet (never the raw secret value).
  */
-export function scanText(text, { path: filePath = '' } = {}) {
-  if (isAllowlistedPath(filePath)) return [];
+export function scanText(text, { path: filePath = '', all = false } = {}) {
+  if (isAllowlistedPath(filePath, { all })) return [];
   const findings = [];
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -185,6 +209,7 @@ export function scanText(text, { path: filePath = '' } = {}) {
         // (ALLOWLIST_SECRETS). Any other AIza-shaped Google key still
         // trips the google-api-key rule — no blanket AIza skip.
         if (!value || isPlaceholder(value) || isAllowlistedSecret(value)) continue;
+        if (rule.accept && !rule.accept(value)) continue;
         const col = m.index + 1;
         const snippet = redact(line.slice(Math.max(0, m.index - 12), m.index + m[0].length + 12), value);
         findings.push({ rule: rule.id, line: i + 1, column: col, snippet });
@@ -285,7 +310,7 @@ export function scanAllScope() {
   for (const rel of tracked) {
     const text = readRepoFile(rel);
     if (text == null) continue;
-    for (const f of scanText(text, { path: rel })) {
+    for (const f of scanText(text, { path: rel, all: true })) {
       findings.push({ path: rel, ...f });
     }
   }
@@ -325,7 +350,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.error(`  ${f.path}:${f.line}:${f.column} [${f.rule}] ${redactLine(f.snippet)}`);
     }
     if (findings.length > 50) console.error(`  … and ${findings.length - 50} more`);
-    console.error('Full gitleaks (CI) remains the authority; this local gate only trips on high-precision shapes. Remove the credential, rotate it if it was ever pushed, then re-run.');
+    console.error('Full gitleaks (CI) remains the authority; this local gate mirrors its diff-scope shapes. Remove the credential (or reword a fake test key / add the path to .gitleaks.toml), rotate it if it was ever pushed, then re-run.');
     process.exit(1);
   }
   console.log(`PASS  local secret scan (${all ? 'whole tree' : base ? `diff ${base}...HEAD + untracked` : 'working tree (git diff HEAD) + untracked'})`);

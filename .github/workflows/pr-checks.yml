@@ -254,7 +254,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ]; then
-            CHANGED_FILES="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+            if [ "$HEAD_SHA" = "WORKTREE" ]; then
+              CHANGED_FILES="$(git diff --name-only "$BASE_SHA"; git ls-files --others --exclude-standard)"
+            else
+              CHANGED_FILES="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+            fi
             export CHANGED_FILES
           fi
           node tool/check_pr_proof.mjs

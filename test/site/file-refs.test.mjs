@@ -1,7 +1,8 @@
 // Every repo path named in a live doc or code comment must exist, so a moved or
 // deleted file cannot leave a pointer that sends the next agent nowhere.
 // History is exempt: specs/, review and critique packets, evidence write-ups,
-// and paths into the deleted Flutter tree (*.dart).
+// and paths into the deleted Flutter tree (*.dart). evals/agent is a snapshot
+// of external skills whose relative paths resolve inside each skill folder.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
-const HISTORY = /^(specs|\.specify|\.agent|docs\/evidence|\.impeccable\/(review|critique|mocks))\//;
+const HISTORY = /^(specs|\.specify|\.agent|docs\/evidence|\.impeccable\/(review|critique|mocks)|evals\/agent)\//;
 const CODE = /^(app\/src|functions\/(src|scripts|test)|tool|test|\.github)\/.*\.(ts|mjs|js|cjs|astro|ya?ml)$/;
 const BUILD_OUTPUT = /^(functions\/lib|build|app\/dist)\//;
 const PATH = /(?<![\w/.@-])((?:app|functions|tool|test|docs|scripts|specs|legacy-redirect|\.github|\.impeccable)\/[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)/g;
