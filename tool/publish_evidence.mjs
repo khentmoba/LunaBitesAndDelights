@@ -43,11 +43,21 @@ function targetPath(file) {
 
 const git = (args, opts = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', ...opts }).trim();
 
-function publishOnce(entries) {
+/** Fetches the evidence branch tip in one round trip; '' when the branch does not exist yet. */
+function remoteTip() {
   const remote = `refs/remotes/origin/${BRANCH}`;
-  const exists = git(['ls-remote', '--heads', 'origin', BRANCH]) !== '';
-  if (exists) git(['fetch', '-q', 'origin', `+refs/heads/${BRANCH}:${remote}`]);
-  const parent = exists ? git(['rev-parse', remote]) : '';
+  try {
+    git(['fetch', '-q', 'origin', `+refs/heads/${BRANCH}:${remote}`]);
+    return git(['rev-parse', remote]);
+  } catch (err) {
+    // Distinguish a missing branch (first publish) from a real fetch failure.
+    if (git(['ls-remote', '--heads', 'origin', BRANCH]) === '') return '';
+    throw err;
+  }
+}
+
+function publishOnce(entries) {
+  const parent = remoteTip();
   const index = join(tmpdir(), `evidence-index-${process.pid}`);
   const env = { ...process.env, GIT_INDEX_FILE: index };
   try {
@@ -56,18 +66,25 @@ function publishOnce(entries) {
     // same path: its ?raw=true URL is what earlier PRs embedded, so an
     // overwrite would change their evidence under review. Identical
     // content (same blob) stays a no-op success via the tree comparison.
+    // One index listing instead of one git process per published file.
+    const existingByPath = new Map();
+    const staged = git(['ls-files', '--stage', '-z'], { env });
+    for (const record of staged.split('\0')) {
+      if (!record) continue;
+      const tab = record.indexOf('\t');
+      if (tab === -1) continue;
+      const blob = record.slice(0, tab).split(/\s+/)[1];
+      if (blob) existingByPath.set(record.slice(tab + 1), blob);
+    }
     for (const entry of entries) {
-      const existing = git(['ls-files', '--stage', '--', entry.path], { env });
-      if (!existing) continue;
-      const existingBlob = existing.split(/\s+/)[1];
-      if (existingBlob && existingBlob !== entry.blob) {
-        const ext = extname(entry.path);
-        const suffixed = `${entry.path.slice(0, -ext.length)}-${entry.blob.slice(0, 7)}${ext}`;
-        throw new Error(
-          `Refusing to publish ${entry.path}: a different file already exists at that path on the ${BRANCH} branch. ` +
-          `Rename yours (e.g. ${suffixed}) and publish again.`,
-        );
-      }
+      const existingBlob = existingByPath.get(entry.path);
+      if (!existingBlob || existingBlob === entry.blob) continue;
+      const ext = extname(entry.path);
+      const suffixed = `${entry.path.slice(0, -ext.length)}-${entry.blob.slice(0, 7)}${ext}`;
+      throw new Error(
+        `Refusing to publish ${entry.path}: a different file already exists at that path on the ${BRANCH} branch. ` +
+        `Rename yours (e.g. ${suffixed}) and publish again.`,
+      );
     }
     git(['update-index', '--add', '--index-info'], { env, input: entries.map((e) => `100644 ${e.blob}\t${e.path}`).join('\n') });
     const tree = git(['write-tree'], { env });
@@ -103,7 +120,17 @@ function main(args) {
     }
     seen.add(targets[i]);
   }
-  const entries = files.map((f, i) => ({ path: targets[i], blob: git(['hash-object', '-w', f]) }));
+  // One git process for all blobs instead of one per file (bulk publishes
+  // of hundreds of screenshots spent ~40s spawning git).
+  const blobs = files.some((f) => f.includes('\n'))
+    ? files.map((f) => git(['hash-object', '-w', f]))
+    : git(['hash-object', '-w', '--stdin-paths'], { input: `${files.join('\n')}\n` })
+        .split(/\r?\n/)
+        .filter(Boolean);
+  if (blobs.length !== files.length) {
+    throw new Error(`git hash-object returned ${blobs.length} blob(s) for ${files.length} file(s).`);
+  }
+  const entries = files.map((f, i) => ({ path: targets[i], blob: blobs[i] }));
   // Another push can land between fetch and push; retry on the new tip.
   for (let attempt = 1; ; attempt++) {
     try {
