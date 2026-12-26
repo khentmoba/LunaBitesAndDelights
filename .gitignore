@@ -14,6 +14,10 @@
 app/.astro/
 # Compiled Cloud Functions (built by `npm run build` and the functions predeploy)
 functions/lib/
+# ESLint incremental cache
+.eslintcache
+app/.eslintcache
+functions/.eslintcache
 
 # Dependencies and Firebase local state
 node_modules/
