@@ -48,6 +48,8 @@ test('ci-local reads every pr-checks job with its working directory', () => {
     assert.ok(installs.length > 0, `${job.job} has npm ci fallback steps`);
     assert.ok(installs.every((s) => s.if === "steps.deps.outputs.valid != 'true'"), `${job.job} npm ci only runs when cache verification fails`);
   }
+  const siteCheckout = loadSteps().find((j) => j.job === 'site').setup.find((s) => s.uses === 'actions/checkout');
+  assert.equal(siteCheckout.with.filter, 'blob:none', 'site job uses a blobless partial clone instead of downloading full history blobs');
 });
 
 test('verify-node-modules validates lockfile, runtime, and marker packages before skipping npm ci', () => {

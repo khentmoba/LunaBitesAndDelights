@@ -123,6 +123,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+          # Full commit history is needed for the PR-range gitleaks scan and
+          # the BASE...HEAD diff checks, but historical blobs are not: a
+          # blobless partial clone fetches only the trees/commits plus the
+          # blobs the checkout and PR diff actually read.
+          filter: blob:none
 
       - name: Cache gitleaks binary
         id: gitleaks-cache
