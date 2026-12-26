@@ -12,9 +12,35 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = pathToFileURL(repoRoot + '/').href;
 const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
 
+const openWindows = [];
+const track = (dom) => {
+  openWindows.push(dom.window);
+  return dom;
+};
+
+/** Captures jsdom timers so the 8s watchdog timeout can be fired on demand. */
+function fakeTimers(dom) {
+  const timeouts = [];
+  dom.window.setTimeout = (fn, ms = 0, ...args) => {
+    timeouts.push({ fn, ms, args });
+    return timeouts.length;
+  };
+  dom.window.setInterval = () => 0;
+  dom.window.clearTimeout = () => {};
+  dom.window.clearInterval = () => {};
+  return {
+    runTimeouts(minMs = 0) {
+      for (const t of timeouts) if (t.ms >= minMs) t.fn(...t.args);
+    },
+  };
+}
+
+let exitCode = 0;
+try {
+
 // --- #6: $() throws loudly on a missing element -----------------------------
 {
-  const dom = new JSDOM('<!doctype html><html><body><p id="x">hi</p></body></html>', { url: 'https://example.com/' });
+  const dom = track(new JSDOM('<!doctype html><html><body><p id="x">hi</p></body></html>', { url: 'https://example.com/' }));
   const prevDoc = globalThis.document;
   globalThis.document = dom.window.document;
   const { $ } = await import(srcUrl('app/src/kiosk/dom.ts'));
@@ -68,13 +94,14 @@ const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
 // --- #2: boot watchdog banner -------------------------------------------------
 {
   const src = readFileSync(new URL('app/public/kiosk/boot-watchdog.js', root), 'utf8');
-  const dom = new JSDOM('<!doctype html><html><head></head><body><main>checkout</main></body></html>', {
+  const dom = track(new JSDOM('<!doctype html><html><head></head><body><main>checkout</main></body></html>', {
     url: 'https://lunabitesanddelights.web.app/kiosk/checkout/',
     runScripts: 'dangerously',
-  });
-  // jsdom timers inside the window are real; run the watchdog in that realm.
+  }));
+  // Fire the watchdog's 8s timeout on demand instead of sleeping 8.5s.
+  const timers = fakeTimers(dom);
   dom.window.eval(src);
-  await new Promise((r) => setTimeout(r, 8500)); // past the 8s timeout
+  timers.runTimeouts(8000);
   const banner = dom.window.document.querySelector('[data-boot-error]');
   assert.ok(banner, 'banner appears when the page module never boots');
   assert.match(banner.textContent ?? '', /didn't load/i);
@@ -88,23 +115,25 @@ const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
   console.log('PASS #2 watchdog banner + trail entry after 8s without boot');
 
   // Booted page: flag set before the timeout -> no banner.
-  const dom2 = new JSDOM('<!doctype html><html><body><main>x</main></body></html>', {
+  const dom2 = track(new JSDOM('<!doctype html><html><body><main>x</main></body></html>', {
     url: 'https://lunabitesanddelights.web.app/kiosk/cart/',
     runScripts: 'dangerously',
-  });
+  }));
   dom2.window.eval('window.__lunaKioskBooted = true;');
+  const timers2 = fakeTimers(dom2);
   dom2.window.eval(src);
-  await new Promise((r) => setTimeout(r, 300));
+  timers2.runTimeouts(8000);
   assert.equal(dom2.window.document.querySelector('[data-boot-error]'), null, 'no banner on a booted page');
   console.log('PASS #2 no banner when __lunaKioskBooted is set');
 
   // Page-chunk resource failure fires the banner immediately (D5): a failed
   // /_astro/ script (capture-phase error) shows it without waiting 8s, and a
   // non-_astro script error does not.
-  const dom3 = new JSDOM('<!doctype html><html><body><main>x</main></body></html>', {
+  const dom3 = track(new JSDOM('<!doctype html><html><body><main>x</main></body></html>', {
     url: 'https://lunabitesanddelights.web.app/kiosk/menu/',
     runScripts: 'dangerously',
-  });
+  }));
+  fakeTimers(dom3);
   dom3.window.eval(src);
   const fireScriptError = (srcAttr) => {
     // Connected element: a detached target never propagates to the window
@@ -122,9 +151,6 @@ const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
   const b3 = dom3.window.document.querySelector('[data-boot-error]');
   assert.ok(b3, 'failed /_astro chunk shows the banner immediately');
   console.log('PASS #2 _astro chunk resource error shows banner immediately (D5)');
-  dom.window.close();
-  dom2.window.close();
-  dom3.window.close();
 }
 
 // --- #5: lease-contention retry executes (behavioral, drives the real loop) --
@@ -185,6 +211,15 @@ const srcUrl = (rel) => pathToFileURL(join(repoRoot, rel)).href;
 }
 
 console.log('\nAll round-24 behavioral proofs passed.');
-// jsdom windows keep timers alive (watchdog polls); exit explicitly.
-process.exit(0);
+} catch (err) {
+  console.error(err);
+  exitCode = 1;
+} finally {
+  for (const w of openWindows) {
+    try { w.close(); } catch {}
+  }
+}
+// jsdom windows keep timers alive (watchdog polls); exit explicitly so a
+// failed assertion can never hang the process.
+process.exit(exitCode);
 
