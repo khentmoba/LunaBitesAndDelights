@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, ciSkipBanner, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
+import { buildWaves, ciSummary, ciSkipBanner, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
 import { scanText, scanDiffScope } from '../../tool/local-secret-scan.mjs';
 import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
@@ -107,6 +107,23 @@ test('isDepsCurrent trusts a verified cache marker even when restored mtimes are
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('ci-local groups independent steps into parallel waves', () => {
+  const jobs = Object.fromEntries(loadSteps().map((j) => [j.job, j]));
+  const names = (job) => buildWaves(jobs[job]).map((w) => w.map((s) => s.name));
+  const site = names('site');
+  assert.ok(site[0].every((n) => n === 'npm ci'), 'site installs run first');
+  assert.ok(site[1].includes('Astro type check') && site[1].includes('Build the storefront') && site[1].includes('Lint (promise checks)'));
+  assert.ok(site[2].includes('Storefront tests'), 'storefront tests run after the build');
+  const functions = names('functions');
+  assert.ok(functions[1].includes('TypeScript build'), 'functions build runs before tests/lint');
+  assert.ok(functions[2].includes('Unit tests') && functions[2].includes('Lint (promise checks)'));
+  const rules = names('rules');
+  assert.ok(rules[1].includes('Firestore rules tests (emulator)') && rules[1].includes('Derived views tests (Functions + Firestore emulators)'));
+  const e2e = names('e2e');
+  assert.ok(e2e[1].includes('Ensure Chrome for the parity suites'));
+  assert.ok(e2e[2].includes('E2E order + staff + fees + nav flows (emulator, real Chrome)'));
 });
 
 test('ci-local keeps step env and flags steps that need PR context', () => {

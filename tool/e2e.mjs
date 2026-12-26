@@ -101,18 +101,17 @@ export function runCommand(cmd, args, { env = process.env, cwd = root, timeoutMs
   }
 }
 
-function ensureBuilds(siteDir) {
+export function functionsNeedBuild() {
   const fnOut = join(root, 'functions', 'lib', 'index.js');
   const fnInputsMtime = newestMtimeMs([
     join(root, 'functions', 'src'),
     join(root, 'functions', 'package.json'),
     join(root, 'functions', 'tsconfig.json'),
   ]);
-  if (!existsSync(fnOut) || statSync(fnOut).mtimeMs < fnInputsMtime) {
-    console.log('▶ Building functions...');
-    runCommand('npm', ['--prefix', 'functions', 'run', 'build']);
-  }
+  return !existsSync(fnOut) || statSync(fnOut).mtimeMs < fnInputsMtime;
+}
 
+export function appEmuNeedsBuild(siteDir = emuSiteDir) {
   const emuMarker = join(siteDir, 'index.html');
   const appInputsMtime = newestMtimeMs([
     join(root, 'app', 'src'),
@@ -121,7 +120,16 @@ function ensureBuilds(siteDir) {
     join(root, 'app', 'package.json'),
     join(root, 'app', 'tsconfig.json'),
   ]);
-  if (!existsSync(emuMarker) || statSync(emuMarker).mtimeMs < appInputsMtime) {
+  return !existsSync(emuMarker) || statSync(emuMarker).mtimeMs < appInputsMtime;
+}
+
+function ensureBuilds(siteDir) {
+  if (functionsNeedBuild()) {
+    console.log('▶ Building functions...');
+    runCommand('npm', ['--prefix', 'functions', 'run', 'build']);
+  }
+
+  if (appEmuNeedsBuild(siteDir)) {
     console.log(`▶ Building emulator storefront into ${siteDir}...`);
     runCommand('npm', ['--prefix', 'app', 'run', 'build'], {
       env: { ...process.env, PUBLIC_FIREBASE_EMULATORS: '1', LUNA_APP_OUT_DIR: siteDir },
