@@ -53,7 +53,7 @@ jobs:
         run: npm run lint
 
       - name: Unit tests
-        run: npm test
+        run: npm run test:unit
 
       # Runtime deps only, as in the site job: dev tooling never ships, and
       # typescript-eslint pulls picomatch, whose ReDoS advisory has no fixed release yet.
