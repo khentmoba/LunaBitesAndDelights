@@ -25,12 +25,15 @@ test('ci-local reads every pr-checks job with its working directory', () => {
   assert.deepEqual(Object.keys(jobs).sort(), ['e2e', 'functions', 'rules', 'site']);
   assert.ok(jobs.e2e.some((s) => s.endsWith('npm run e2e')), 'e2e job runs every emulator-backed suite (order, staff, fees, nav)');
   for (const step of ['functions: npm run build', 'functions: npm run lint', 'functions: npm test']) assert.ok(jobs.functions.includes(step), step);
-  for (const step of ['functions: npm run test:rules', 'functions: npm run test:derived']) assert.ok(jobs.rules.includes(step), step);
+  assert.ok(jobs.rules.includes('functions: npm run test:emulator'), 'rules job runs both emulator suites in one boot');
   const functionsScripts = JSON.parse(fs.readFileSync(new URL('../../functions/package.json', import.meta.url), 'utf8')).scripts;
   assert.match(functionsScripts['test:rules'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:derived'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:rules'], /--ephemeral-emulators/);
   assert.match(functionsScripts['test:derived'], /--ephemeral-emulators/);
+  assert.match(functionsScripts['test:emulator'], /--ephemeral-emulators/);
+  assert.match(functionsScripts['test:emulator'], /firestore-rules\.test\.js/);
+  assert.match(functionsScripts['test:emulator'], /derived-views\.test\.js/);
   for (const step of ['app: npm run check', 'app: npm run lint', 'app: npm run build', '.: node --test "test/site/*.test.mjs"']) assert.ok(jobs.site.includes(step), step);
   assert.ok(jobs.site.some((s) => s.startsWith('.: npm ci')), 'site installs root dependencies');
   assert.ok(!jobs.functions.some((s) => s.includes('npm outdated')), 'informational npm outdated step is gone');
