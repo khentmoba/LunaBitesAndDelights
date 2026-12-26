@@ -13,6 +13,7 @@ import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConf
 import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
 import { parseShotSpec } from '../../tool/screenshot.mjs';
 import { verifyNodeModules, recordNodeModules, REQUIRED_PACKAGES } from '../../tool/verify-node-modules.mjs';
+import { evidenceFetchArgs } from '../../tool/publish_evidence.mjs';
 import { assertEmulatorBuild, connectCdp } from '../../tool/parity/cdp.mjs';
 import { ORDER_E2E_CART } from '../../tool/parity/order_e2e.mjs';
 import { menuSections } from '../../app/src/data/menu.ts';
@@ -499,6 +500,14 @@ test('local secret scan trips on high-precision shapes and ignores placeholders/
     `working-tree diff scope must catch planted secret: ${JSON.stringify(diffFindings)}`,
   );
   assert.equal(fs.readFileSync(target, 'utf8'), original, 'test must not mutate tracked menu.ts');
+});
+
+test('publish_evidence fetches the evidence branch blobless with a normal-fetch fallback', () => {
+  const blobless = evidenceFetchArgs();
+  assert.ok(blobless.includes('--filter=blob:none'), 'default fetch skips historical blobs');
+  assert.ok(blobless.includes('+refs/heads/evidence:refs/remotes/origin/evidence'));
+  const fallback = evidenceFetchArgs('evidence', { filter: false });
+  assert.ok(!fallback.includes('--filter=blob:none'), 'fallback works on servers without partial clone');
 });
 
 test('ci-local retries npm ci once so a transient Windows lock does not fail the run', () => {
