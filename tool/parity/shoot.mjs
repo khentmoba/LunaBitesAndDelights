@@ -6,12 +6,15 @@
 //   cd functions && npx firebase-tools emulators:exec --project demo-lunaexpress \
 //     --only auth,firestore,functions "node ../tool/parity/shoot.mjs"
 //
+// Screens poll their own readiness selector/expression and captures run in
+// parallel (--concurrency=N, default min(8, max(2, CPU count))) instead of
+// fixed settle sleeps.
 // Output: docs/evidence/parity/<target>/<screen>-<width>.png
 import { createRequire } from 'node:module';
 import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { connectCdp as cdp, killChromeTree, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -32,31 +35,31 @@ if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_
 const VIEWPORTS = [[320, 640, 2], [390, 844, 2], [768, 1024, 2], [1440, 900, 1]];
 
 const SCREENS = [
-  { name: 'storefront-home', path: '/', full: true },
-  { name: 'storefront-menu', path: '/menu/', full: true },
-  { name: 'storefront-404', path: '/404.html', full: true },
-  { name: 'kiosk-splash', path: '/kiosk/', settle: 2500 },
-  { name: 'kiosk-menu', path: '/kiosk/menu' },
-  { name: 'kiosk-cart-empty', path: '/kiosk/cart' },
-  { name: 'kiosk-cart', path: '/kiosk/cart?cart=1' },
-  { name: 'kiosk-checkout', path: '/kiosk/checkout?cart=1' },
+  { name: 'storefront-home', path: '/', full: true, ready: '#hero-title' },
+  { name: 'storefront-menu', path: '/menu/', full: true, ready: '#menu-title' },
+  { name: 'storefront-404', path: '/404.html', full: true, ready: 'main.card h1' },
+  { name: 'kiosk-splash', path: '/kiosk/', ready: '.splash__start' },
+  { name: 'kiosk-menu', path: '/kiosk/menu', ready: '.menu .tile' },
+  { name: 'kiosk-cart-empty', path: '/kiosk/cart', ready: '[data-empty]:not([hidden])' },
+  { name: 'kiosk-cart', path: '/kiosk/cart?cart=1', ready: '[data-filled]:not([hidden]) [data-rows] .row' },
+  { name: 'kiosk-checkout', path: '/kiosk/checkout?cart=1', ready: '[data-filled]:not([hidden]) [data-confirm]' },
   // `ready` selectors prove the fixture painted (not the redirect target):
   // the receipt headline and the GCash summary/ready button only exist once
   // the seeded handoff was accepted.
-  { name: 'kiosk-receipt', path: '/kiosk/receipt', session: () => ({ 'luna.receipt': TS_RECEIPT }), ready: '[data-headline]' },
-  { name: 'kiosk-gcash', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), script: 'window.open = () => null;', callables: () => ({ createCheckoutSession: { checkoutUrl: 'https://checkout.paymongo.com/cs_parity', checkoutSessionId: 'cs_parity' } }), ready: '[data-summary]' },
-  { name: 'kiosk-checkout-delivery', path: '/kiosk/checkout?cart=1', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }) },
-  { name: 'staff-console', path: '/kiosk/menu?staff=1', settle: 4000, session: () => ({}), script: "addEventListener('load', () => setTimeout(() => document.querySelector('[data-console]')?.click(), 1500));" },
-  { name: 'kiosk-map', path: '/kiosk/map', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), script: () => MAP_STUBS },
-  { name: 'staff-login', path: '/staff/' },
-  { name: 'staff-payments', path: '/staff/payments?staff=1', settle: 7000 },
-  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }), ready: '[data-summary]' },
+  { name: 'kiosk-receipt', path: '/kiosk/receipt', session: () => ({ 'luna.receipt': TS_RECEIPT }), ready: '[data-headline]:not(:empty)' },
+  { name: 'kiosk-gcash', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), script: 'window.open = () => null;', callables: () => ({ createCheckoutSession: { checkoutUrl: 'https://checkout.paymongo.com/cs_parity', checkoutSessionId: 'cs_parity' } }), ready: '[data-summary]:not(:empty)' },
+  { name: 'kiosk-checkout-delivery', path: '/kiosk/checkout?cart=1', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), ready: '[data-filled]:not([hidden]) [data-confirm]', readyExpr: "document.querySelector('textarea[name=address]')?.value?.length > 0" },
+  { name: 'staff-console', path: '/kiosk/menu?staff=1', session: () => ({}), script: "(() => { const t = setInterval(() => { const b = document.querySelector('[data-console]'); if (b && !b.hidden) { clearInterval(t); b.click(); } }, 50); setTimeout(() => clearInterval(t), 15000); })();", readyExpr: "!!document.querySelector('.scon__panel')" },
+  { name: 'kiosk-map', path: '/kiosk/map', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), script: () => MAP_STUBS, ready: '[data-map]', readyExpr: "document.querySelector('[data-address]')?.classList.contains('has-address')" },
+  { name: 'staff-login', path: '/staff/', ready: '[data-digit="1"]' },
+  { name: 'staff-payments', path: '/staff/payments?staff=1', readyExpr: "[...document.querySelectorAll('.spay-card')].some((c) => c.textContent.trim().length > 0)" },
+  { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }), ready: '[data-summary]:not(:empty)' },
   { name: 'staff-kds', path: '/staff/kds?staff=1', ready: '.kds [data-board] [data-list]' },
-  { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', settle: 7000 },
-  { name: 'staff-analytics', path: '/staff/analytics?staff=1', settle: 7000 },
-  { name: 'staff-lifetime', path: '/staff/lifetime?staff=1', settle: 7000 },
-  { name: 'staff-menu', path: '/kiosk/menu?staff=1', settle: 4000 },
-  { name: 'staff-checkout', path: '/kiosk/checkout?cart=1&staff=1', settle: 5000 },
+  { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', ready: '.dash .stat', readyExpr: "!!document.querySelector('.dhead__hi') && !!document.querySelector('.otile__num')" },
+  { name: 'staff-analytics', path: '/staff/analytics?staff=1', ready: '.rep .rep__main', readyExpr: "!!document.querySelector('.rep__main .rcard') || !!document.querySelector('.rep__main .rnone')" },
+  { name: 'staff-lifetime', path: '/staff/lifetime?staff=1', ready: '.rep .rep__main', readyExpr: "!!document.querySelector('.rep__main .rcard') || !!document.querySelector('.rep__main .rnone')" },
+  { name: 'staff-menu', path: '/kiosk/menu?staff=1', ready: '.menu .tile', readyExpr: "!!document.querySelector('[data-staff]:not([hidden])')" },
+  { name: 'staff-checkout', path: '/kiosk/checkout?cart=1&staff=1', ready: '[data-filled]:not([hidden]) [data-confirm]', readyExpr: "!!document.querySelector('[data-add-fee]:not([hidden])')" },
 ];
 
 const TS_CART = [
@@ -130,6 +133,16 @@ async function staffSession() {
     },
   };
 }
+let staffSessionPromise = null;
+function cachedStaffSession() {
+  if (!staffSessionPromise) {
+    staffSessionPromise = staffSession().catch((err) => {
+      staffSessionPromise = null;
+      throw err;
+    });
+  }
+  return staffSessionPromise;
+}
 // Runs in the page: the row firebase/auth's IndexedDB persistence reads on start.
 const persistStaffUser = ({ key, value }) => new Promise((resolve, reject) => {
   const open = indexedDB.open('firebaseLocalStorageDb', 1);
@@ -143,7 +156,7 @@ const persistStaffUser = ({ key, value }) => new Promise((resolve, reject) => {
   };
 });
 
-let chrome, serverToClose; const profileDir = join(tmpdir(), `luna-parity-${process.pid}`);
+let chrome, serverToClose, browser; const profileDir = join(tmpdir(), `luna-parity-${process.pid}`);
 try {
   mkdirSync(outDir, { recursive: true });
   initializeApp({ projectId: process.env.GCLOUD_PROJECT });
@@ -165,7 +178,7 @@ try {
   const launched = await waitForChromeDebugPort({ chromePath, profileDir, extraFlags: ['--enable-unsafe-swiftshader'] });
   chrome = launched.chrome;
   const debugPort = launched.debugPort;
-  const browser = launched.browser;
+  browser = launched.browser;
   const errors = [];
   const timedOut = [];
   const manifest = { target, capturedAt: new Date().toISOString(), viewports: VIEWPORTS, screens: [] };
@@ -220,7 +233,7 @@ try {
       if (/[?&]staff=1/.test(path)) {
         await s.send('Page.navigate', { url: `http://127.0.0.1:${port}/404.html` });
         for (let i = 0; i < 100 && (await evaluate('document.readyState').catch(() => '')) !== 'complete'; i++) await sleep(50);
-        await evaluate(`(${persistStaffUser})(${JSON.stringify(await staffSession())})`);
+        await evaluate(`(${persistStaffUser})(${JSON.stringify(await cachedStaffSession())})`);
         referrer = `http://127.0.0.1:${port}/kiosk/`;
       }
       await s.send('Page.navigate', { url: `http://127.0.0.1:${port}${path}`, ...(referrer ? { referrer } : {}) });
@@ -233,22 +246,41 @@ try {
       }
       if (!ready) timedOut.push(`${screen.name}-${w}`);
       await evaluate(`document.fonts ? document.fonts.ready.then(() => true) : true`).catch(() => {});
-      // A fixed settle sleep can capture a loading state on a slow/loaded
-      // emulator (the KDS initial fallback alone is 4s), so screens naming a
-      // `ready` selector poll for it instead; the sleep stays only as a
-      // paint-drain after readiness (or for screens without one).
-      if (screen.ready) {
+      // Poll the screen's own readiness selector/expression instead of a
+      // fixed settle sleep; only screens without one fall back to a short drain.
+      if (screen.ready || screen.readyExpr) {
         const readyT0 = Date.now();
         let painted = false;
         while (!painted && Date.now() - readyT0 < 45000) {
-          painted = await evaluate(`!!document.querySelector(${JSON.stringify(screen.ready)})`).catch(() => false);
+          painted = await evaluate(`(() => {
+            const sels = ${JSON.stringify(Array.isArray(screen.ready) ? screen.ready : screen.ready ? [screen.ready] : [])};
+            if (!sels.every((sel) => !!document.querySelector(sel))) return false;
+            ${screen.readyExpr ? `if (!(${screen.readyExpr})) return false;` : ''}
+            return true;
+          })()`).catch(() => false);
           if (!painted) await sleep(100);
         }
         if (!painted) timedOut.push(`${screen.name}-${w}`);
-        await sleep(250);
       } else {
-        await sleep(screen.settle ?? (path.startsWith('/kiosk/') || path.startsWith('/staff/') ? 2500 : 800));
+        await sleep(screen.settle ?? 250);
       }
+      // Wait for fonts, animations, images and two frames so the capture has
+      // the same settled paint the old fixed sleeps were approximating.
+      await evaluate(`(async () => {
+        if (document.fonts?.ready) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000))]);
+        const anims = (document.getAnimations ? document.getAnimations() : []).filter((a) => {
+          try {
+            const timing = a.effect?.getTiming?.();
+            return !timing || (timing.iterations !== Infinity && timing.iterations !== 'Infinity');
+          } catch { return false; }
+        });
+        if (anims.length) await Promise.race([Promise.all(anims.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, 2000))]);
+        const imgs = [...document.images].filter((i) => !i.complete);
+        if (imgs.length) await Promise.race([Promise.all(imgs.map((i) => new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); }))), new Promise((r) => setTimeout(r, 2000))]);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return true;
+      })()`).catch(() => {});
+      await sleep(100);
       await evaluate(`document.querySelectorAll('.firebase-emulator-warning').forEach((e) => e.remove()); true`).catch(() => {});
       const shot = { format: 'png' };
       if (screen.full) {
@@ -259,25 +291,68 @@ try {
       const { data } = await s.send('Page.captureScreenshot', shot);
       const file = `${screen.name}-${w}.png`;
       writeFileSync(join(outDir, file), Buffer.from(data, 'base64'));
-      manifest.screens.push({ name: screen.name, width: w, file, path, ready });
       console.log(`captured ${file}${ready ? '' : ' (TIMED OUT waiting for first frame)'}`);
+      return { name: screen.name, width: w, file, path, ready };
     } finally {
       s.ws.close();
       await browser.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
     }
   }
 
+  async function captureWithRetry(screen, path, vp) {
+    try {
+      return await capture(screen, path, vp);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (!/CDP .* timed out|WebSocket|socket|Target\.|Inspected target navigated|chrome/i.test(msg)) throw err;
+      await sleep(250);
+      return capture(screen, path, vp);
+    }
+  }
+
+  const tasks = [];
   for (const screen of SCREENS) {
     if (only && !only.has(screen.name)) continue;
-    for (const vp of VIEWPORTS) await capture(screen, screen.path, vp);
+    for (const vp of VIEWPORTS) tasks.push({ screen, vp });
   }
-  manifest.timedOut = timedOut;
-  manifest.errors = errors;
+  const defaultConcurrency = Math.min(8, Math.max(2, availableParallelism()));
+  const requested = args.concurrency === undefined ? defaultConcurrency : Number(args.concurrency);
+  const concurrency = Number.isFinite(requested) && requested > 0
+    ? Math.max(1, Math.min(8, Math.floor(requested)))
+    : defaultConcurrency;
+  const results = new Array(tasks.length);
+  const failures = [];
+  let nextTask = 0;
+  let aborted = false;
+  const worker = async () => {
+    for (;;) {
+      if (aborted) return;
+      const i = nextTask++;
+      if (i >= tasks.length) return;
+      const { screen, vp } = tasks[i];
+      try {
+        results[i] = await captureWithRetry(screen, screen.path, vp);
+      } catch (err) {
+        aborted = true;
+        failures.push({ task: `${screen.name}-${vp[0]}`, error: err });
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
+  if (failures.length) {
+    const detail = failures.map((f) => `${f.task}: ${f.error?.stack || f.error}`).join('\n');
+    throw new Error(`shoot capture failed:\n${detail}`);
+  }
+  manifest.screens = results.filter(Boolean);
+  manifest.timedOut = [...timedOut].sort();
+  manifest.errors = [...errors].sort();
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   if (errors.length) console.log(`page errors:\n${errors.join('\n')}`);
   if (timedOut.length) { console.log(`timed out: ${timedOut.join(', ')}`); process.exitCode = 1; }
   browser.ws.close();
 } finally {
+  try { browser?.ws?.close(); } catch {}
   if (chrome) await killChromeTree(chrome);
   serverToClose?.close();
   for (let i = 0; i < 5; i++) { try { rmSync(profileDir, { recursive: true, force: true }); break; } catch { await sleep(400); } }
