@@ -38,6 +38,7 @@ The old local runner ran `site` in parallel with `functions` → `rules`, then `
 - **Robust build freshness:** successful-build stamp prevents a failed/partial `lib/` from looking fresh; directory mtimes catch deletions/renames; `package-lock.json` is included.
 - **Parallel-load E2E tolerance:** order/staff/fees wait budgets raised (order 60s/30s, staff/fees 30s) so parallel CPU contention does not turn a slow paint into a flaky timeout.
 - **Tests:** 28 tests in `test/site/ci-local.test.mjs` and 2 tests in `functions/test/build_if_needed.test.js` pass.
+- **Rebased onto #220 dependency-cache workflow:** parallel waves include the new `Verify cached … dependencies` and `Record … dependency cache markers` steps in order (verify → record → build/tests), while the `npm ci` fallback steps are handled by the shared parallel install phase.
 
 ## Before / after (measured locally, same worktree)
 

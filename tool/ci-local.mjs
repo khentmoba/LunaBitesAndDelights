@@ -438,19 +438,26 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
 // storefront build before storefront tests).
 const PARALLEL_WAVES = {
   site: [
-    ['Secret scan (gitleaks)', 'Service-worker cache bump guard', 'Astro type check', 'Lint (promise checks)', 'Fail on high/critical runtime vulnerabilities'],
+    ['Secret scan (gitleaks)', 'Service-worker cache bump guard', 'Verify cached site dependencies'],
+    ['Record site dependency cache markers'],
+    ['Astro type check', 'Lint (promise checks)', 'Fail on high/critical runtime vulnerabilities'],
     ['Build the storefront'],
     ['Storefront tests', 'Verify PR proof and attribution'],
   ],
   functions: [
+    ['Verify cached functions dependencies'],
+    ['Record functions dependency cache marker'],
     ['TypeScript build'],
-    ['Lint (promise checks)', 'Unit tests', 'Report outdated npm deps (informational)', 'Fail on high/critical runtime vulnerabilities'],
+    ['Lint (promise checks)', 'Unit tests', 'Fail on high/critical runtime vulnerabilities'],
   ],
   rules: [
+    ['Verify cached rules dependencies'],
+    ['Record rules dependency cache markers'],
     ['Firestore rules tests (emulator)', 'Derived views tests (Functions + Firestore emulators)'],
   ],
   e2e: [
-    ['Ensure Chrome for the parity suites'],
+    ['Ensure Chrome for the parity suites', 'Verify cached e2e dependencies'],
+    ['Record e2e dependency cache markers'],
     ['E2E order + staff + fees + nav flows (emulator, real Chrome)'],
   ],
 };

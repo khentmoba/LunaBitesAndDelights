@@ -113,19 +113,26 @@ test('ci-local groups independent steps into parallel waves', () => {
   const jobs = Object.fromEntries(loadSteps().map((j) => [j.job, j]));
   const names = (job) => buildWaves(jobs[job]).map((w) => w.map((s) => s.name));
   const site = names('site');
-  assert.ok(site[0].every((n) => n === 'npm ci'), 'site installs run first');
-  assert.ok(site[1].includes('Astro type check') && site[1].includes('Lint (promise checks)') && site[1].includes('Fail on high/critical runtime vulnerabilities'));
-  assert.ok(!site[1].includes('Build the storefront'), 'astro check and build do not share app/.astro concurrently');
-  assert.deepEqual(site[2], ['Build the storefront'], 'build runs after astro check');
-  assert.ok(site[3].includes('Storefront tests'), 'storefront tests run after the build');
+  assert.ok(site[0].every((n) => n.startsWith('Install ')), 'site installs run first');
+  assert.ok(site[1].includes('Verify cached site dependencies'));
+  assert.ok(site[2].includes('Record site dependency cache markers'), 'cache marker is recorded after verify/install');
+  assert.ok(site[3].includes('Astro type check') && site[3].includes('Lint (promise checks)') && site[3].includes('Fail on high/critical runtime vulnerabilities'));
+  assert.ok(!site[3].includes('Build the storefront'), 'astro check and build do not share app/.astro concurrently');
+  assert.deepEqual(site[4], ['Build the storefront'], 'build runs after astro check');
+  assert.ok(site[5].includes('Storefront tests'), 'storefront tests run after the build');
   const functions = names('functions');
-  assert.ok(functions[1].includes('TypeScript build'), 'functions build runs before tests/lint');
-  assert.ok(functions[2].includes('Unit tests') && functions[2].includes('Lint (promise checks)'));
+  assert.ok(functions[1].includes('Verify cached functions dependencies'));
+  assert.ok(functions[2].includes('Record functions dependency cache marker'));
+  assert.ok(functions[3].includes('TypeScript build'), 'functions build runs before tests/lint');
+  assert.ok(functions[4].includes('Unit tests') && functions[4].includes('Lint (promise checks)'));
   const rules = names('rules');
-  assert.ok(rules[1].includes('Firestore rules tests (emulator)') && rules[1].includes('Derived views tests (Functions + Firestore emulators)'));
+  assert.ok(rules[1].includes('Verify cached rules dependencies'));
+  assert.ok(rules[2].includes('Record rules dependency cache markers'));
+  assert.ok(rules[3].includes('Firestore rules tests (emulator)') && rules[3].includes('Derived views tests (Functions + Firestore emulators)'));
   const e2e = names('e2e');
-  assert.ok(e2e[1].includes('Ensure Chrome for the parity suites'));
-  assert.ok(e2e[2].includes('E2E order + staff + fees + nav flows (emulator, real Chrome)'));
+  assert.ok(e2e[1].includes('Ensure Chrome for the parity suites') && e2e[1].includes('Verify cached e2e dependencies'));
+  assert.ok(e2e[2].includes('Record e2e dependency cache markers'));
+  assert.ok(e2e[3].includes('E2E order + staff + fees + nav flows (emulator, real Chrome)'));
 });
 
 test('ci-local buildWaves keeps unknown steps sequential after known waves', () => {
