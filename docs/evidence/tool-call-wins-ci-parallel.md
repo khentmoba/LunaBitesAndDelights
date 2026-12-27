@@ -19,30 +19,41 @@ The old local runner ran `site` in parallel with `functions` → `rules`, then `
 
 ## Change
 
-- `tool/ci-local.mjs` now installs missing deps for the selected jobs in parallel before loading the workflow, prebuilds `functions/lib` and the emulator storefront (`build/app-emu`) once, then runs all selected jobs with independent steps in parallel waves (`buildWaves`):
-  - `site`: secret scan, astro check, lint, build, audit together; storefront tests + proof after the build.
+- `tool/ci-local.mjs` installs missing deps for the selected jobs in parallel before loading the workflow, prebuilds `functions/lib` and the emulator storefront (`build/app-emu`) once, then runs all selected jobs with independent steps in parallel waves (`buildWaves`):
+  - `site`: secret scan, astro check, lint, audit together; build after astro check; storefront tests + proof after the build.
   - `functions`: build first; lint, unit tests, outdated, audit together.
   - `rules`: rules tests + derived views tests together.
   - `e2e`: Ensure Chrome, then e2e; runs alongside the other jobs because its builds are prebuilt before the wave starts.
 - `--serial` / `--verbose` keeps the old sequential step order; `--job`, `--fast`, `--no-install`, `--install`, `--strict`, `--timeout-ms` behavior is preserved.
-- `tool/e2e.mjs` exports `functionsNeedBuild()` / `appEmuNeedsBuild()` so the prebuild phase uses the same freshness checks as `npm run e2e`.
-- `functions/scripts/build-if-needed.js` + `functions/package.json`: `npm test` and `test:derived` skip the duplicate `tsc` when `functions/lib` is already fresh (standalone runs still build when stale).
-- `test/site/ci-local.test.mjs` adds a wave-grouping test; `docs/ARCHITECTURE.md` documents the new scheduling.
+- `tool/e2e.mjs` exports `functionsNeedBuild()` / `appEmuNeedsBuild()` so the prebuild phase uses the same freshness checks as `npm run e2e`; `newestMtimeMs` now includes directory mtimes so deletions/renames invalidate.
+- `functions/scripts/build-if-needed.js` + `functions/scripts/build-stamp.js` + `functions/package.json`: `npm run build` writes `lib/.build-stamp` only after a successful `tsc`; `npm test` and `test:derived` skip the duplicate `tsc` only when the stamp is fresh (source edits, directory mtime changes, package-lock/tsconfig changes, missing stamp, or missing `lib/index.js` all trigger a rebuild).
+- `test/site/ci-local.test.mjs` adds wave-grouping, unknown-step fallback, `dirsForJobArg`, port-race detection, and prebuild-failure gating tests; `functions/test/build_if_needed.test.js` pins build-stamp freshness/invalidation.
+- `docs/ARCHITECTURE.md` documents the new scheduling.
+
+## Hardening (risk Medium → Low)
+
+- **No concurrent `.astro` writes:** `Astro type check` and `Build the storefront` are serialized (check → build → tests) instead of sharing `app/.astro` concurrently.
+- **Prebuild failure gating:** if the functions build or emulator storefront build fails, dependent `Derived views tests` / `e2e` steps fail fast with the prebuild tail instead of racing a second rebuild.
+- **Emulator port-race retry:** emulator steps retry once after 500ms when the failure tail matches a port-bind race (`isEmulatorPortRace`), covering concurrent rules/e2e emulator sessions.
+- **Robust build freshness:** successful-build stamp prevents a failed/partial `lib/` from looking fresh; directory mtimes catch deletions/renames; `package-lock.json` is included.
+- **Parallel-load E2E tolerance:** order/staff/fees wait budgets raised (order 60s/30s, staff/fees 30s) so parallel CPU contention does not turn a slow paint into a flaky timeout.
+- **Tests:** 28 tests in `test/site/ci-local.test.mjs` and 2 tests in `functions/test/build_if_needed.test.js` pass.
 
 ## Before / after (measured locally, same worktree)
 
 | Check | Before | After |
 |---|---|---|
-| Full `npm run ci` | **160.9s** | **61.3s** (2.6x) |
-| `site` job | ~27s | **17.4s** |
+| Full `npm run ci` | **160.9s** | **59.1s** (2.7x) |
+| `site` job | ~27s | **22.0s** (serialized check→build→tests) |
 | `functions` job | ~28s | **11.5s** |
-| `rules` job (without the separate TTL PR) | ~62s | **~48s** (parallel rules + derived; derived 48s) |
-| `e2e` step | 70s (run alone) | **55–57s** (runs alongside rules/site/functions) |
-| `--setup-only` with only `functions/node_modules` missing | root serial then app/functions | **20.3s** (root/app skipped, functions installed) |
+| `rules` job (without the separate TTL PR) | ~62s | **~48s** (parallel rules + derived) |
+| `e2e` step | 70s (run alone) | **54–57s** (runs alongside rules/site/functions) |
+| `--setup-only` with only `functions/node_modules` missing | root serial then app/functions | **20.3s** |
 | `--job=site --serial` | 26s | **26.0s** (sequential path preserved) |
+| `--job=rules,e2e` parallel | — | **48.8s**, both pass |
 
-All 15 executed steps pass; `test/site/ci-local.test.mjs` 24 tests pass.
+All 15 executed steps pass; full `npm run ci` re-run after hardening passed in 59.1s.
 
 ## Risk
 
-Medium: scheduling changes in the local CI runner. The sequential `--serial`/`--verbose` path is unchanged, prebuilds use the same freshness checks as `tool/e2e.mjs`, and the wave map is pinned by tests.
+Low: shared build artifacts are prebuilt once or serialized, dependent steps fail fast on prebuild failure, emulator port races retry once, build freshness uses a success stamp plus directory mtimes, and the sequential `--serial`/`--verbose` path remains available.

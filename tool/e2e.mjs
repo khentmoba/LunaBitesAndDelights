@@ -61,10 +61,8 @@ function newestMtimeMs(paths) {
   const walk = (current) => {
     if (!existsSync(current)) return;
     const st = statSync(current);
-    if (!st.isDirectory()) {
-      if (st.mtimeMs > newest) newest = st.mtimeMs;
-      return;
-    }
+    if (st.mtimeMs > newest) newest = st.mtimeMs;
+    if (!st.isDirectory()) return;
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       walk(join(current, entry.name));
     }

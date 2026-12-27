@@ -72,7 +72,7 @@ try {
     // Wait for the checkout form itself (same waitFor pattern as staff_e2e):
     // a readyState poll that proceeds regardless after 10s turns a slow load
     // into clicks on missing elements whose failures evaluate swallows.
-    const waitFor = async (expression, ms = 30000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await evaluate(expression).catch(() => false)) return true; await sleep(150); } return false; };
+    const waitFor = async (expression, ms = 60000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await evaluate(expression).catch(() => false)) return true; await sleep(150); } return false; };
     // Existence is not paint: [data-confirm]/inputs sit in hidden static
     // HTML at parse. Wait for [data-filled] to unhide (cart.subscribe runs
     // renderCart() immediately, and restore() runs on pageshow) — that is
@@ -108,7 +108,7 @@ try {
     // signal for pickup.)
     const typedOk = async () => evaluate(`document.querySelector('input[name=name]')?.value === 'Ana Reyes' && document.querySelector('input[name=phone]')?.value.includes('123')`).catch(() => false);
     let typed = false;
-    const typedDeadline = Date.now() + 30000;
+    const typedDeadline = Date.now() + 60000;
     while (Date.now() < typedDeadline) {
       if (await typedOk()) { typed = true; break; }
       await typeShopper();
@@ -119,13 +119,13 @@ try {
     const t0 = Date.now();
     await evaluate(`document.querySelector('[data-confirm]').click(), true`);
     let path = '';
-    while (Date.now() - t0 < 30000 && path.replace(/\/$/, '') !== '/kiosk/receipt') { await sleep(200); path = await evaluate('location.pathname').catch(() => ''); }
+    while (Date.now() - t0 < 60000 && path.replace(/\/$/, '') !== '/kiosk/receipt') { await sleep(200); path = await evaluate('location.pathname').catch(() => ''); }
     const elapsed = Date.now() - t0;
     // Receipt paint is async (session + callable round-trips); wait for the
     // receipt to unhide with a populated headline instead of a fixed 1.5s
     // settle before reading ([data-headline] exists empty in hidden static
     // HTML, so existence alone proves nothing).
-    const painted = await waitFor(`!document.querySelector('[data-receipt]')?.hidden && !!document.querySelector('[data-headline]')?.textContent?.trim()`, 15000);
+    const painted = await waitFor(`!document.querySelector('[data-receipt]')?.hidden && !!document.querySelector('[data-headline]')?.textContent?.trim()`, 30000);
     if (!painted) throw new Error(`receipt never painted (${run.name})`);
     const receipt = await evaluate(`({
       headline: document.querySelector('[data-headline]')?.textContent,

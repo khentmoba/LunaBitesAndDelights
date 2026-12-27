@@ -323,6 +323,22 @@ function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP
   });
 }
 
+/** True when an emulator step failed because an ephemeral port was claimed concurrently. */
+export function isEmulatorPortRace(text) {
+  return /EADDRINUSE|address already in use|port\s+\d+.*(?:in use|already)|Could not start (?:Firestore|Functions|Auth) Emulator|failed to bind|listen EADDRINUSE/i.test(String(text ?? ''));
+}
+
+/** Runs a step, retrying emulator steps once when a concurrent run grabbed their port. */
+async function runStepWithPortRetry(step, opts) {
+  const isEmulator = /emulators:exec/.test(step.run ?? '');
+  let res = await runStep(step.run, step.cwd, step.env, opts);
+  if (isEmulator && res.code !== 0 && isEmulatorPortRace(res.tail.join('\n'))) {
+    await new Promise((r) => setTimeout(r, 500));
+    res = await runStep(step.run, step.cwd, step.env, opts);
+  }
+  return res;
+}
+
 async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit = false, installLocks }) {
   const jobLines = ['', `## ${j.job}`];
   let failed = 0;
@@ -390,8 +406,10 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
     }
     if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
     const t0 = Date.now();
-    const runner = isNpmCi ? runNpmCiWithRetry : runStep;
-    const stepPromise = runner(s.run, s.cwd, s.env, { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) });
+    const stepOpts = { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) };
+    const stepPromise = isNpmCi
+      ? runNpmCiWithRetry(s.run, s.cwd, s.env, stepOpts)
+      : runStepWithPortRetry(s, stepOpts);
     if (isNpmCi) installLocks.set(s.cwd, stepPromise);
     const { code, tail } = await stepPromise;
     const secs = ((Date.now() - t0) / 1000).toFixed(0);
@@ -420,7 +438,8 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
 // storefront build before storefront tests).
 const PARALLEL_WAVES = {
   site: [
-    ['Secret scan (gitleaks)', 'Service-worker cache bump guard', 'Astro type check', 'Lint (promise checks)', 'Build the storefront', 'Fail on high/critical runtime vulnerabilities'],
+    ['Secret scan (gitleaks)', 'Service-worker cache bump guard', 'Astro type check', 'Lint (promise checks)', 'Fail on high/critical runtime vulnerabilities'],
+    ['Build the storefront'],
     ['Storefront tests', 'Verify PR proof and attribution'],
   ],
   functions: [
@@ -509,6 +528,18 @@ async function preparePrebuilds(jobs, { verbose, timeoutMs, timeoutExplicit }) {
   return shared;
 }
 
+export function prebuildFailureForStep(j, s, shared) {
+  const e2eStep = j.job === 'e2e' && s.name === 'E2E order + staff + fees + nav flows (emulator, real Chrome)';
+  const derivedStep = j.job === 'rules' && s.name === 'Derived views tests (Functions + Firestore emulators)';
+  if ((e2eStep || derivedStep) && shared.functionsBuild && shared.functionsBuild.code !== 0) {
+    return { label: 'functions build', result: shared.functionsBuild };
+  }
+  if (e2eStep && shared.appEmuBuild && shared.appEmuBuild.code !== 0) {
+    return { label: 'emulator storefront build', result: shared.appEmuBuild };
+  }
+  return null;
+}
+
 async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, shared) {
   const jobLines = ['', `## ${j.job}`];
   let failed = 0;
@@ -548,6 +579,17 @@ async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, 
         const b = shared.functionsBuild;
         return record(s, { code: b.code, tail: b.tail, secs: b.secs });
       }
+      const prebuildFailure = prebuildFailureForStep(j, s, shared);
+      if (prebuildFailure) {
+        return record(s, {
+          code: 1,
+          tail: [
+            `${prebuildFailure.label} failed; skipping ${s.name} to avoid a concurrent rebuild`,
+            ...(prebuildFailure.result.tail ?? []),
+          ],
+          secs: '0',
+        });
+      }
       if (fast && isFastSkippedStep(s)) {
         return record(s, {
           code: 0,
@@ -580,7 +622,7 @@ async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, 
         });
       }
       const t0 = Date.now();
-      const { code, tail } = await runStep(s.run, s.cwd, s.env, {
+      const { code, tail } = await runStepWithPortRetry(s, {
         verbose,
         timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }),
       });
@@ -686,7 +728,7 @@ async function main() {
   process.exit(failed || (strict && skippedNonInstall > 0) ? 1 : 0);
 }
 
-function dirsForJobArg(jobArg) {
+export function dirsForJobArg(jobArg) {
   if (!jobArg) return ['.', 'app', 'functions'];
   const map = {
     site: ['.', 'app'],

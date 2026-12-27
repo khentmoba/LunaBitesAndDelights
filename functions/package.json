@@ -1,7 +1,7 @@
 {
   "name": "functions",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-stamp.js",
     "lint": "eslint --cache",
     "build:watch": "tsc --watch",
     "serve": "npm run build && firebase emulators:start --only functions",
