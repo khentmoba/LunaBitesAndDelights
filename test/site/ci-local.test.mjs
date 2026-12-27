@@ -32,6 +32,7 @@ test('ci-local reads every pr-checks job with its working directory', () => {
   assert.match(functionsScripts['test:rules'], /--ephemeral-emulators/);
   assert.match(functionsScripts['test:derived'], /--ephemeral-emulators/);
   assert.match(functionsScripts['test:emulator'], /--ephemeral-emulators/);
+  assert.match(functionsScripts['test:emulator'], /LUNA_MENU_CONFIG_CACHE_TTL_MS=100/);
   assert.match(functionsScripts['test:emulator'], /firestore-rules\.test\.js/);
   assert.match(functionsScripts['test:emulator'], /derived-views\.test\.js/);
   for (const step of ['app: npm run check', 'app: npm run lint', 'app: npm run build', '.: node --test "test/site/*.test.mjs"']) assert.ok(jobs.site.includes(step), step);

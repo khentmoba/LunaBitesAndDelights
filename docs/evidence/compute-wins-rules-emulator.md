@@ -27,7 +27,9 @@ suite uses project `lunaexpress-test`; the derived-views suite uses
 ## Verification
 
 - `npm run test:emulator` (functions): 21/21 tests pass, 44.1 s including the
-  functions build (vs 60.2 s for the two separate runs, ~16 s saved).
+  functions build (vs 60.2 s for the two separate runs, ~16 s saved). After
+  rebasing onto the `LUNA_MENU_CONFIG_CACHE_TTL_MS=100` test speedup, the
+  combined run takes 28.4 s locally (the script preserves that env).
 - `node --test test/site/ci-local.test.mjs`: 23/23 pass.
 - `npm run ci`: all executed steps pass (see PR checks).
 
