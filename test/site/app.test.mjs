@@ -36,11 +36,6 @@ function inlineStyleOf(html) {
   return m ? m[1] : '';
 }
 
-function inlineScriptOf(html) {
-  const matches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  return matches.length ? matches[matches.length - 1][1] : '';
-}
-
 /// Reads the built storefront JS bundle referenced by <script type="module">
 /// (Astro emits /_astro/<page>.<hash>.js, ESM with side-effect imports of
 /// shared chunks). jsdom cannot load module scripts, so this inlines the

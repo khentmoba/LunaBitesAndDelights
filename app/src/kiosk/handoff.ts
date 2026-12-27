@@ -46,8 +46,6 @@ export interface Receipt {
   serverTimeMs?: number;
   isWalkIn: boolean;
   orderType: OrderType;
-  /** Legacy receipts carried a Telegram flag the server never reported; accepted on read, no longer written. */
-  telegramSent?: boolean;
   /** Manual charges staff put on the order, when there were any. */
   fees?: OrderFee[];
   /** Firestore document ID + scoped token for live receipt status polling. */
@@ -244,7 +242,7 @@ export function normalizeDraft(raw: unknown): CheckoutDraft | null {
   return out;
 }
 
-/** sessionStorage is user-writable and survives app updates: reject bad shapes. */
+/** Stored hand-offs are user-writable and survive app updates: reject bad shapes. */
 export function validReceipt(value: unknown): value is Receipt {
   if (!value || typeof value !== 'object') return false;
   const r = value as Partial<Receipt>;
@@ -257,7 +255,6 @@ export function validReceipt(value: unknown): value is Receipt {
     && (r.serverTimeMs === undefined || (typeof r.serverTimeMs === 'number' && Number.isFinite(r.serverTimeMs)))
     && (r.orderType === 'Pickup' || r.orderType === 'Delivery' || r.orderType === 'Walk-In' || r.orderType === 'Others')
     && typeof r.isWalkIn === 'boolean'
-    && (r.telegramSent === undefined || typeof r.telegramSent === 'boolean')
     && (r.fees === undefined || (Array.isArray(r.fees) && r.fees.every(isOrderFee)))
     && (r.docId === undefined || (typeof r.docId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(r.docId)))
     && (r.statusToken === undefined || (typeof r.statusToken === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(r.statusToken)))
@@ -344,23 +341,4 @@ export function resolveStaffCheckoutSync(
   if (loading) return 'defer';
   if (wasStaff === nextStaff) return 'noop';
   return 'apply';
-}
-
-/**
- * True when `lat`/`lng` are the draft's already-pinned location (within
- * float noise). Retained for callers/tests that need to tell a re-confirmed
- * pin from a moved one; the map page no longer branches on it — both keep the
- * pending idempotency state because the server fingerprints fulfilment
- * corrections (including pin moves) out of the dedupe identity.
- */
-export function isSamePinnedLocation(
-  draft: Pick<CheckoutDraft, 'pinned' | 'lat' | 'lng'> | null | undefined,
-  lat: number,
-  lng: number,
-): boolean {
-  return Boolean(
-    draft?.pinned
-    && Math.abs(draft.lat - lat) <= 1e-6
-    && Math.abs(draft.lng - lng) <= 1e-6,
-  );
 }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 /// Reads the built storefront JS bundle referenced by <script type="module">
 /// (Astro emits /_astro/<page>.<hash>.js, ESM with side-effect imports of
@@ -1315,4 +1315,114 @@ test('staff photo upload guard rejects oversized and non-image files before deco
     () => assertImageFileWithinLimits({ type: 'application/pdf', size: 1024 }),
     /choose a JPG, PNG, or WebP/,
   );
+});
+
+test('kiosk menu refresh clears stale overrides and custom cards when the live config becomes verified-empty', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const file = join(root, 'build', 'app', 'kiosk', 'menu', 'index.html');
+  assert.ok(existsSync(file), 'build/app/kiosk/menu/index.html must exist after build');
+  const html = readFileSync(file, 'utf8');
+  const scripts = [...html.matchAll(/<script[^>]*type="module"[^>]*src="([^"]+)"/gi)].map((m) => m[1]);
+  const pageScript = scripts.find((s) => s.includes('/menu.astro')) || scripts[scripts.length - 1];
+  assert.ok(pageScript, 'kiosk menu page must reference its module script');
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/kiosk/menu/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  window.CSS = { escape: (s) => String(s) };
+  let phase = 'overrides';
+  const nonEmpty = {
+    fields: {
+      items: {
+        mapValue: {
+          fields: {
+            c3: { mapValue: { fields: { price: { integerValue: '198' } } } },
+            e6: { mapValue: { fields: { outOfStock: { booleanValue: true } } } },
+          },
+        },
+      },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: {
+              mapValue: {
+                fields: {
+                  name: { stringValue: 'Iced Matcha Cooler' },
+                  price: { integerValue: '59' },
+                  sectionId: { stringValue: 'drinks' },
+                  subGroupId: { stringValue: 'header_coolers' },
+                  createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const empty = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: { mapValue: { fields: {} } },
+    },
+  };
+  const fetchStub = async () => ({ status: 200, ok: true, json: async () => (phase === 'overrides' ? nonEmpty : empty) });
+  window.fetch = fetchStub;
+  const waitFor = async (fn, ms = 1500) => {
+    const start = Date.now();
+    while (Date.now() - start < ms) {
+      if (fn()) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(fn(), 'condition not met before timeout');
+  };
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    location: globalThis.location,
+    sessionStorage: globalThis.sessionStorage,
+    localStorage: globalThis.localStorage,
+    CustomEvent: globalThis.CustomEvent,
+    Event: globalThis.Event,
+    CSS: globalThis.CSS,
+    fetch: globalThis.fetch,
+    getComputedStyle: globalThis.getComputedStyle,
+  };
+  globalThis.window = window;
+  globalThis.document = window.document;
+  globalThis.location = window.location;
+  globalThis.sessionStorage = window.sessionStorage;
+  globalThis.localStorage = window.localStorage;
+  globalThis.CustomEvent = window.CustomEvent;
+  globalThis.Event = window.Event;
+  globalThis.CSS = window.CSS;
+  globalThis.fetch = fetchStub;
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  try {
+    const scriptUrl = pathToFileURL(join(root, 'build', 'app', pageScript.replace(/^\//, ''))).href;
+    await import(`${scriptUrl}?test=${Date.now()}`);
+    await waitFor(() => window.document.querySelector('.card[data-item="c3"] .price')?.textContent === '₱198');
+    assert.equal(window.document.querySelector('.card[data-item="e6"]').hidden, true, 'e6 hidden by out-of-stock override');
+    assert.ok(window.document.querySelector('[data-custom-card][data-item="custom_matcha1"]'), 'custom card injected');
+
+    phase = 'empty';
+    const ps = new window.Event('pageshow');
+    Object.defineProperty(ps, 'persisted', { value: true });
+    window.dispatchEvent(ps);
+
+    await waitFor(() => window.document.querySelector('.card[data-item="c3"] .price')?.textContent === '₱169');
+    assert.equal(window.document.querySelector('.card[data-item="e6"]').hidden, false, 'restocked row is visible again');
+    assert.equal(window.document.querySelector('[data-custom-card]'), null, 'deleted custom card is removed');
+  } finally {
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.location = prev.location;
+    globalThis.sessionStorage = prev.sessionStorage;
+    globalThis.localStorage = prev.localStorage;
+    globalThis.CustomEvent = prev.CustomEvent;
+    globalThis.Event = prev.Event;
+    globalThis.CSS = prev.CSS;
+    globalThis.fetch = prev.fetch;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+    dom.window.close();
+  }
 });

@@ -3811,12 +3811,13 @@ test('openStaffConsole sends the picked past date as dateLabel to triggerManualR
   });
 
   try {
-    const { openStaffConsole, phtDateLabelOf } = await import(`../../app/src/staff/console.ts?t=${Date.now() + 1}`);
+    const { openStaffConsole } = await import(`../../app/src/staff/console.ts?t=${Date.now() + 1}`);
+    const { phtDateLabel } = await import('../../app/src/kiosk/order.ts');
     openStaffConsole(() => {});
     const dialog = dom.window.document.querySelector('dialog.scon');
     assert.ok(dialog, 'staff console dialog opens');
 
-    const yesterday = phtDateLabelOf(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    const yesterday = phtDateLabel(new Date(Date.now() - 24 * 60 * 60 * 1000));
     const input = dialog.querySelector('#scon-report-date');
     assert.ok(input, 'past-day resend date input renders');
     input.value = yesterday;

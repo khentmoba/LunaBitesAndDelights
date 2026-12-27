@@ -234,12 +234,12 @@ function readRepoFile(relPath) {
  * to a tracked file is scanned, not just untracked files. With `--base`:
  * the committed range `<baseRef>...HEAD`, added lines only.
  */
-export function collectDiffFiles(baseRef = null) {
+export function collectDiffFiles(baseRef = null, gitImpl = git) {
   const files = new Set();
   const added = new Map(); // path -> [added lines]
   const diff = baseRef
-    ? git(['diff', `${baseRef}...HEAD`, '--unified=0', '--no-color'])
-    : git(['diff', 'HEAD', '--unified=0', '--no-color']);
+    ? gitImpl(['diff', `${baseRef}...HEAD`, '--unified=0', '--no-color'])
+    : gitImpl(['diff', 'HEAD', '--unified=0', '--no-color']);
   let current = null;
   for (const line of diff.split(/\r?\n/)) {
     if (line.startsWith('+++ b/')) {
@@ -254,7 +254,7 @@ export function collectDiffFiles(baseRef = null) {
   for (const [p, lines] of added) {
     if (lines.length) files.add(p);
   }
-  const untracked = git(['ls-files', '--others', '--exclude-standard'])
+  const untracked = gitImpl(['ls-files', '--others', '--exclude-standard'])
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -262,12 +262,12 @@ export function collectDiffFiles(baseRef = null) {
   return { files: [...files], added };
 }
 
-export function scanDiffScope({ baseRef = null } = {}) {
-  const { files, added } = collectDiffFiles(baseRef);
+export function scanDiffScope({ baseRef = null, gitImpl = git, readFile = readRepoFile } = {}) {
+  const { files, added } = collectDiffFiles(baseRef, gitImpl);
   const findings = [];
   for (const rel of files) {
     const isAdded = added.has(rel);
-    const text = isAdded ? added.get(rel).join('\n') : readRepoFile(rel);
+    const text = isAdded ? added.get(rel).join('\n') : readFile(rel);
     if (text == null) continue;
     for (const f of scanText(text, { path: rel })) {
       findings.push({ path: rel, ...f });

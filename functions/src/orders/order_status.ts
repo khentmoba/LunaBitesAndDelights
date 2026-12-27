@@ -84,19 +84,6 @@ export function resetProbeMemCounts(): void {
   probeMemCounts.clear();
 }
 
-/**
- * @deprecated Rate-limit bucket key for one token-valid poll against
- * `docId` (pure, testable). Retained for the retired write-charged
- * accounting (audit M3): token-valid polls no longer charge OR read this
- * bucket — the earlier read-only check against it was a dead guard
- * (nothing increments it), removed in review D2. Token possession plus
- * function concurrency (maxInstances 10) is the real bound; token-invalid
- * probes still pay the per-IP/per-doc probe charge above.
- */
-export function orderStatusRateKey(docId: string): string {
-  return `order_status:doc:${docId || 'unknown'}`;
-}
-
 const ALLOWED_STATUSES = new Set(['Pending', 'Preparing', 'Ready', 'Completed', 'Cancelled']);
 
 export interface PublicOrderStatus {

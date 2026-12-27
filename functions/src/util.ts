@@ -9,8 +9,7 @@ export function phtDateLabel(d = new Date()): string {
 /**
  * Detects Firestore missing-composite-index errors (gRPC code 9 FAILED_PRECONDITION).
  * Shared by the callables that degrade to a bounded single-field scan until
- * their composite index deploys (feedbacks, KDS fast path; the payments
- * reader keeps its own inline twin).
+ * their composite index deploys (feedbacks, KDS fast path, payments reader).
  */
 export function isMissingIndexError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;

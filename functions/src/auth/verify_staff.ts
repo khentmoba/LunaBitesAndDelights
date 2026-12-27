@@ -465,13 +465,11 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
   // throw from a sibling (e.g. token mint) must not refund twice.
   let slotRefunded = false;
   // Release the reservation exactly once (single-shot flag above). Both the
-  // success path and the throw path refund the same live-window slot — there
-  // is no separate "uncapped" variant (releaseWindowSlotIfCurrent is an alias
-  // of releaseWindowSlot; see util/security.ts) — and only the window the slot
-  // was charged in: a success landing after rollover must not decrement the
-  // fresh window. The throw path refunds for the same reason: an
-  // infrastructure flake must not burn the shared budget (global budget 20)
-  // even in a contested window.
+  // success path and the throw path refund the same live-window slot, and
+  // only the window the slot was charged in: a success landing after rollover
+  // must not decrement the fresh window. The throw path refunds for the same
+  // reason: an infrastructure flake must not burn the shared budget (global
+  // budget 20) even in a contested window.
   const releaseReservedSlot = async (): Promise<void> => {
     if (slotRefunded) return;
     slotRefunded = true;
@@ -480,9 +478,8 @@ async function verifyPinLogin(db: Firestore, request: CallableRequest, pin: stri
       logger.warn('Failed to refund reserved PIN login slot', err);
     });
   };
-  const refundReservedSlot = (): Promise<void> => releaseReservedSlot();
   try {
-    return await verifyPinLoginReserved(db, request, pin, pinRateKey, refundReservedSlot);
+    return await verifyPinLoginReserved(db, request, pin, pinRateKey, releaseReservedSlot);
   } catch (err) {
     await releaseReservedSlot();
     throw err;
@@ -494,7 +491,7 @@ async function verifyPinLoginReserved(
   request: CallableRequest,
   pin: string,
   pinRateKey: string | null,
-  refundReservedSlot: () => Promise<void>,
+  releaseReservedSlot: () => Promise<void>,
 ) {
   const pepper = staffPinPepperFromEnv();
   const pinFp = pinIndexDocId(pin, pepper);
@@ -739,7 +736,7 @@ async function verifyPinLoginReserved(
     pinRateKey ? clearLoginAttempts(pinRateKey) : Promise.resolve(),
     // Best-effort: credentials are already verified, so a transient counter
     // failure must not reject the login (the slot simply stays reserved).
-    refundReservedSlot(),
+    releaseReservedSlot(),
     matchedUser.docRef
       ? matchedUser.docRef.update({ lastLoginAt: FieldValue.serverTimestamp() }).catch((err) => {
           // Best-effort audit write: keep it non-fatal, but log it so a
@@ -825,8 +822,7 @@ async function verifyPasswordLogin(
   // verdict (transient Firestore error, token-mint failure) must refund it:
   // an infrastructure flake is not a bad password and must not lock the
   // account out for the window (mirrors verifyPinLogin). Both paths refund the
-  // same live-window slot (releaseWindowSlotIfCurrent is an alias of
-  // releaseWindowSlot), generation-checked so a success landing after
+  // same live-window slot, generation-checked so a success landing after
   // rollover cannot decrement the fresh window; the flag keeps the refund
   // single-shot.
   let slotRefunded = false;

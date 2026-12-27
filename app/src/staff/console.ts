@@ -20,13 +20,6 @@ const consoleBtn = (act: string, ico: IconName, title: string, color: string) =>
 const actionItem = (act: string, ico: IconName, title: string, sub: string, color: string) =>
   `<button type="button" class="scon__item" data-act="${act}" style="--c:${color}"><span class="scon__circle">${icon(ico)}</span><span class="scon__text"><span class="scon__title">${esc(title)}</span><span class="scon__sub">${esc(sub)}</span></span>${icon('arrow_forward_ios_rounded', 'scon__arrow')}</button>`;
 
-/** YYYY-MM-DD for `date`, in Asia/Manila (the sales-day timezone). Delegates
- *  to the kiosk order.ts helper (UTC+8 arithmetic) — never locale format(),
- *  whose ISO ordering is an engine quirk older Safari does not honor (F9). */
-export function phtDateLabelOf(date: Date = new Date()): string {
-  return phtDateLabel(date);
-}
-
 /** Opens the console. `onLogout` runs after the staff session ends. */
 export function openStaffConsole(onLogout: () => void): void {
   let generating = false;
@@ -49,7 +42,7 @@ export function openStaffConsole(onLogout: () => void): void {
   }
   <div class="scon__resend">
     <label class="scon__resend-label" for="scon-report-date">Resend a missed day:</label>
-    <input class="scon__resend-input" id="scon-report-date" type="date" value="${esc(reportDate)}" max="${phtDateLabelOf()}" aria-label="Report date to resend (blank means today)">
+    <input class="scon__resend-input" id="scon-report-date" type="date" value="${esc(reportDate)}" max="${phtDateLabel()}" aria-label="Report date to resend (blank means today)">
     <button type="button" class="scon__resend-clear" data-act="report-date-clear" ${reportDate ? '' : 'hidden'}>Today</button>
   </div>
   ${actionItem('logout', 'logout_rounded', 'LOGOUT STAFF PORTAL', 'Exit staff mode and clear active POS state', ERROR)}
@@ -85,7 +78,7 @@ export function openStaffConsole(onLogout: () => void): void {
     const input = ev.target as HTMLInputElement | null;
     if (input?.id !== 'scon-report-date') return;
     const value = input.value;
-    const today = phtDateLabelOf();
+    const today = phtDateLabel();
     // Future/impossible dates clamp to today (server re-validates too).
     reportDate = /^\d{4}-\d{2}-\d{2}$/.test(value) && value <= today ? value : '';
     render();

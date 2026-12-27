@@ -1182,7 +1182,7 @@ test('B-01: createCheckoutSession amount guard rejects a stale client amount bef
 });
 
 test('R-06: window-scoped refunds never decrement a rolled-over window', async () => {
-  const { releaseWindowSlot, releaseWindowSlotIfCurrent } = require('../lib/util/security');
+  const { releaseWindowSlot } = require('../lib/util/security');
   const firestoreMod = require('firebase-admin/firestore');
   const origGetFirestore = firestoreMod.getFirestore;
   const writes = [];
@@ -1211,15 +1211,6 @@ test('R-06: window-scoped refunds never decrement a rolled-over window', async (
     await releaseWindowSlot('k', 5 * 60 * 1000, liveWindow);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].count, 2, 'live-window refund decrements by one');
-    writes.length = 0;
-    // Regression (audit P2): a success refunds exactly its own reservation,
-    // so the count drops by exactly one even above the old ceiling of 5 —
-    // sealing the ratchet where every success past 5 failures netted +1.
-    const busyWindow = Date.now();
-    stored = { count: 8, windowStart: busyWindow };
-    await releaseWindowSlotIfCurrent('k', 15 * 60 * 1000, busyWindow);
-    assert.equal(writes.length, 1, 'success above the old ceiling refunds its own slot');
-    assert.equal(writes[0].count, 7, '8 charged - 1 refunded = 7; earlier failures stay counted');
     writes.length = 0;
     // Generation check: a slot charged in window A must not refund into the
     // fresh window B just because B is still live (rollover between reserve

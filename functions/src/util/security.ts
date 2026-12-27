@@ -483,32 +483,6 @@ export async function releaseWindowSlot(key: string, windowMs: number, reservedW
   });
 }
 
-/**
- * Refunds a reserved failure slot only when the charged window is still the
- * live one. Used on global failure budgets (PIN login, account lockout, PIN
- * update): a success landing minutes later, after the fixed window rolled
- * over, must not erode the fresh window's budget or delete its counter doc.
- * There is deliberately no count ceiling here: each caller reserves exactly
- * one slot before verifying credentials, so refunding one slot on success
- * only ever undoes that attempt's own reservation. Capping the refund at a
- * fixed count made every success after 5 earlier failures net +1 (its slot
- * stayed charged), ratcheting the remaining budget away until the window
- * reset; the live-window check above is the guard R-06 actually needs.
- *
- * `reservedWindowStart` (see releaseWindowSlot) keeps the refund in the
- * window the slot was charged into, so a success landing just after rollover
- * cannot decrement the fresh window's counter.
- *
- * Implementation note (R3): this is exactly `releaseWindowSlot` with a
- * required `windowMs` — there is no separate "uncapped" variant, and the
- * window guard here is the same live-window check in both helpers. Kept as a
- * named alias so call sites read by intent (success-path refund = live-window
- * only). The callback lives in ONE place so the two can never drift.
- */
-export async function releaseWindowSlotIfCurrent(key: string, windowMs: number, reservedWindowStart: number): Promise<void> {
-  return releaseWindowSlot(key, windowMs, reservedWindowStart);
-}
-
 /** Extracts a best-effort client IP string from an Express/Cloud Functions request. */
 export function clientIpFromRequest(
   rawRequest?: {
@@ -589,34 +563,6 @@ export async function enforceFixedWindowRateLimit(
   message = 'Too many requests. Please try again shortly.',
 ): Promise<number> {
   return updateFixedWindow(key, windowMs, { max: maxRequests, message });
-}
-
-/**
- * Read-only counterpart of {@link enforceFixedWindowRateLimit}: throws
- * `resource-exhausted` when the bucket's live window is already saturated,
- * but charges NOTHING (zero writes). Only meaningful against a bucket
- * some OTHER path charges (an unchecked bucket can never saturate — the
- * audit M3 valid-poll check against the never-charged per-order bucket
- * was exactly that dead guard, removed in review D2). Unused today;
- * retained as a tested utility for a future charge-elsewhere/check-here
- * limiter.
- */
-export async function checkFixedWindowRateLimit(
-  key: string,
-  maxRequests: number,
-  windowMs: number,
-  message = 'Too many requests. Please try again shortly.',
-): Promise<void> {
-  const db = getFirestore();
-  const ref = db.collection('rate_limits').doc(hashToken(key));
-  const snap = await ref.get();
-  if (!snap.exists) return;
-  const d = snap.data()!;
-  const windowStart = typeof d.windowStart === 'number' ? d.windowStart : 0;
-  const count = typeof d.count === 'number' ? d.count : 0;
-  if (Date.now() - windowStart < windowMs && count >= maxRequests) {
-    throw new HttpsError('resource-exhausted', message);
-  }
 }
 
 /** Records one failure into a fixed-window budget; returns the charged windowStart. */

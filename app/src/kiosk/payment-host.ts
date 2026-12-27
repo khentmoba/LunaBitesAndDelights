@@ -14,7 +14,6 @@ export function isPaymentUrl(url: string): boolean {
   return ALLOWED.some((a) => host === a || host.endsWith(`.${a}`));
 }
 
-/** Validates a `createCheckoutSession` response before entering the ready state. */
 /**
  * Server-authored `createCheckoutSession` refusals that mean the persisted
  * order itself is stale — prices/variants moved, the order was completed or

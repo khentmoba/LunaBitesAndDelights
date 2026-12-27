@@ -387,21 +387,25 @@ test('local secret scan trips on high-precision shapes and ignores placeholders/
 
   // The default diff scope must catch a secret planted in an uncommitted
   // tracked-file edit, not just untracked files (review D1: base HEAD made
-  // `git diff HEAD...HEAD` empty). Plant then restore the file.
+  // `git diff HEAD...HEAD` empty). Inject the diff instead of mutating a
+  // tracked source file while other test files run in parallel.
   const target = 'app/src/data/menu.ts';
   const original = fs.readFileSync(target, 'utf8');
-  const planted = scanText(original).length === 0;
-  assert.equal(planted, true, 'menu.ts must be clean before planting (else scope test is meaningless)');
-  fs.writeFileSync(target, original + '\nconst __planted = "sk_live_' + 'd'.repeat(24) + '";\n', 'utf8');
-  try {
-    const diffFindings = scanDiffScope();
-    assert.ok(
-      diffFindings.some((f) => f.path === target && f.rule === 'stripe-or-paymongo-secret-key'),
-      `working-tree diff scope must catch planted secret: ${JSON.stringify(diffFindings)}`,
-    );
-  } finally {
-    fs.writeFileSync(target, original, 'utf8');
-  }
+  assert.equal(scanText(original).length, 0, 'menu.ts must be clean before planting (else scope test is meaningless)');
+  const plantedLine = 'const __planted = "sk_live_' + 'd'.repeat(24) + '";';
+  const fakeGit = (args) => {
+    if (args[0] === 'diff') {
+      return `diff --git a/${target} b/${target}\n--- a/${target}\n+++ b/${target}\n@@ -1 +1,2 @@\n+${plantedLine}\n`;
+    }
+    if (args[0] === 'ls-files') return '';
+    throw new Error(`unexpected git args: ${args.join(' ')}`);
+  };
+  const diffFindings = scanDiffScope({ gitImpl: fakeGit, readFile: () => original });
+  assert.ok(
+    diffFindings.some((f) => f.path === target && f.rule === 'stripe-or-paymongo-secret-key'),
+    `working-tree diff scope must catch planted secret: ${JSON.stringify(diffFindings)}`,
+  );
+  assert.equal(fs.readFileSync(target, 'utf8'), original, 'test must not mutate tracked menu.ts');
 });
 
 test('ci-local retries npm ci once so a transient Windows lock does not fail the run', () => {
@@ -486,7 +490,7 @@ test('order_e2e cart fixtures match canonical menu catalog and server prices', (
       `order_e2e price mismatch for ${item.name}`,
     );
     if (item.variant) {
-      const variants = (canonical.variants ?? []).map((v) => v.name);
+      const variants = (canonical.variants ?? []).map((v) => v.label);
       assert.ok(variants.includes(item.variant), `order_e2e variant "${item.variant}" missing on ${item.name}`);
     }
   }
