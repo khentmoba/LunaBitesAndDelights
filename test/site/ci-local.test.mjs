@@ -48,8 +48,15 @@ test('ci-local reads every pr-checks job with its working directory', () => {
     assert.ok(installs.length > 0, `${job.job} has npm ci fallback steps`);
     assert.ok(installs.every((s) => s.if === "steps.deps.outputs.valid != 'true'"), `${job.job} npm ci only runs when cache verification fails`);
   }
-  const siteCheckout = loadSteps().find((j) => j.job === 'site').setup.find((s) => s.uses === 'actions/checkout');
+  const siteJob = loadSteps().find((j) => j.job === 'site');
+  const siteCheckout = siteJob.setup.find((s) => s.uses === 'actions/checkout');
   assert.equal(siteCheckout.with.filter, 'blob:none', 'site job uses a blobless partial clone instead of downloading full history blobs');
+  const historyCheck = siteJob.steps.find((s) => s.name === 'Verify PR history and blobs for gitleaks');
+  assert.ok(historyCheck, 'site job verifies PR history before gitleaks');
+  assert.match(historyCheck.run, /--is-shallow-repository/);
+  assert.match(historyCheck.run, /git diff --numstat/);
+  assert.match(historyCheck.run, /--refetch --filter=blob:limit=100m/);
+  assert.match(historyCheck.run, /git rev-list --count/);
 });
 
 test('verify-node-modules validates lockfile, runtime, and marker packages before skipping npm ci', () => {

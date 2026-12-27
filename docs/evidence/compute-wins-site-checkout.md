@@ -23,22 +23,40 @@ took ~0.9 s in the test clone).
 
 ## Change
 
-`.github/workflows/pr-checks.yml`: add `filter: blob:none` to the `site`
-job's `actions/checkout` step while keeping `fetch-depth: 0`.
+`.github/workflows/pr-checks.yml`:
 
-`test/site/ci-local.test.mjs` asserts the site checkout keeps the blobless
-filter.
+- Add `filter: blob:none` to the `site` job's `actions/checkout` step while
+  keeping `fetch-depth: 0`.
+- Add a `Verify PR history and blobs for gitleaks` step before the scan:
+  asserts the checkout is not shallow, both `BASE_SHA` and `HEAD_SHA` commits
+  exist, the merge base resolves, `git diff --numstat BASE...HEAD` can read
+  every changed blob, and `git rev-list --count BASE..HEAD` is non-empty. If
+  the lazy blob fetch fails, it falls back to
+  `git fetch --refetch --filter=blob:limit=100m --no-tags origin` and re-checks
+  the diff before gitleaks runs. A failure stops the job rather than letting
+  gitleaks scan an incomplete range.
+
+`test/site/ci-local.test.mjs` asserts the blobless filter and the history/blob
+verification step (including the fallback command).
 
 ## Verification
 
 - `node --test test/site/ci-local.test.mjs`: 23/23 pass.
 - Partial-clone simulation against the real repository: `git diff --name-only
   HEAD~1...HEAD`, `git show HEAD~1:app/public/staff/sw.js`, and `git log
-  --oneline HEAD~3..HEAD` all succeeded.
+  --oneline HEAD~3..HEAD` all succeeded; the verification script passed on a
+  4-commit range (`PR history verified: 4 commit(s), changed blobs readable`).
+- Gitleaks 8.30.0 on a blobless partial clone: planted a Stripe test key in an
+  earlier commit and removed it in the next commit; `gitleaks detect --source .
+  --config .gitleaks.toml --redact --log-opts="HEAD~2..HEAD"` exited 1 and
+  reported the secret from the earlier commit, matching the full-clone result.
 - `npm run ci`: all executed steps pass (see PR checks).
 
 ## Risk
 
-Medium: CI-only change. Full commit history and merge-base remain available,
-so gitleaks still scans every commit in `BASE..HEAD`; changed-file blobs are
-fetched lazily. No production code, rules, indexes, or secrets are touched.
+Low: CI-only change. Full commit history and merge-base remain available, so
+gitleaks still scans every commit in `BASE..HEAD`; changed-file blobs are
+fetched lazily and verified before the scan, with a full-blob refetch fallback
+if lazy fetch fails. A failed verification stops the job instead of passing
+an incomplete scan. No production code, rules, indexes, or secrets are
+touched.

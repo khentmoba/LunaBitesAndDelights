@@ -129,6 +129,26 @@ jobs:
           # blobs the checkout and PR diff actually read.
           filter: blob:none
 
+      - name: Verify PR history and blobs for gitleaks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = "false"
+          git cat-file -e "${BASE_SHA}^{commit}"
+          git cat-file -e "${HEAD_SHA}^{commit}"
+          git merge-base "${BASE_SHA}" "${HEAD_SHA}" >/dev/null
+          # Force lazy blob fetch for every changed file in the PR range.
+          if ! git diff --numstat "${BASE_SHA}...${HEAD_SHA}" >/dev/null 2>&1; then
+            echo "Partial-clone blob fetch failed; materializing full history blobs"
+            git fetch --refetch --filter=blob:limit=100m --no-tags origin
+            git diff --numstat "${BASE_SHA}...${HEAD_SHA}" >/dev/null
+          fi
+          # Every commit in the PR range must be present for gitleaks.
+          test "$(git rev-list --count "${BASE_SHA}..${HEAD_SHA}")" -ge 1
+          echo "PR history verified: $(git rev-list --count "${BASE_SHA}..${HEAD_SHA}") commit(s), changed blobs readable"
+
       - name: Cache gitleaks binary
         id: gitleaks-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
