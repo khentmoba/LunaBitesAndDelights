@@ -666,6 +666,7 @@ test('every process.env read in functions/src is declared via defineSecret or ex
     'GCLOUD_PROJECT',
     'NODE_ENV',
     'LUNA_SEED_STAFF_ACCOUNTS', // Explicit opt-in gate for first-run staff seeding in verify_staff.ts (never a secret)
+    'LUNA_MENU_CONFIG_CACHE_TTL_MS', // Test-only override for the menu config cache TTL (production default 5000ms)
   ]);
 
   function walkTs(dir, out = []) {

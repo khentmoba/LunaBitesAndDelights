@@ -461,7 +461,13 @@ export function applyDeleteCustomMenuItem(
 // Short enough that a staff price/stock change stops leaking stale reads to
 // other warm instances within seconds, long enough to collapse the burst of
 // concurrent order-placement reads onto one Firestore fetch.
-export const MENU_CONFIG_CACHE_TTL_MS = 5_000;
+// Tests that exercise live price edits can shorten the wait via
+// LUNA_MENU_CONFIG_CACHE_TTL_MS; production keeps the 5s default.
+const DEFAULT_MENU_CONFIG_CACHE_TTL_MS = 5_000;
+export const MENU_CONFIG_CACHE_TTL_MS = (() => {
+  const override = Number(process.env.LUNA_MENU_CONFIG_CACHE_TTL_MS);
+  return Number.isFinite(override) && override > 0 ? override : DEFAULT_MENU_CONFIG_CACHE_TTL_MS;
+})();
 const menuConfigCacheByDb = new WeakMap<object, { value: MenuConfigState; expiresAt: number }>();
 const menuConfigInFlightByDb = new WeakMap<object, Promise<MenuConfigState>>();
 const menuConfigGenerationByDb = new WeakMap<object, number>();
