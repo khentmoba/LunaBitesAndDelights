@@ -587,7 +587,9 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
   // fetched bytes are mirrored in sessionStorage, so a second peek must not
   // download the full doc again.
   let fullFetches = 0;
+  const fetchedUrls = [];
   window.fetch = async (input) => {
+    fetchedUrls.push(String(input));
     if (!String(input).includes('menuPublic')) fullFetches += 1;
     return { ok: true, json: async () => (String(input).includes('menuPublic') ? docFor(false) : docFor(true)) };
   };
@@ -606,7 +608,11 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
   const panelImg = row.querySelector('.row__photo img');
   assert.ok(panelImg, 'peek panel was created');
   assert.equal(panelImg.getAttribute('src'), validImg);
-  assert.equal(fullFetches, 1, 'first peek downloads the full doc exactly once');
+  assert.equal(fullFetches, 1, 'first peek downloads the photo bytes exactly once');
+  assert.ok(
+    fetchedUrls.some((u) => u.includes('mask.fieldPaths=' + encodeURIComponent('customItems.custom_matcha1.imageDataUrl'))),
+    'the lazy loader requests only the pending photo fields via a Firestore REST field mask',
+  );
 
   // A fresh page load in the same session (back to the storefront) clears
   // the in-page promise cache, so only the sessionStorage mirror can prevent
@@ -666,6 +672,323 @@ test('built storefront applies lazy custom-item photos from the full doc on firs
   dom.window.close();
   dom2.window.close();
   dom3.window.close();
+});
+
+test('storefront photo loader falls back to the full doc when the masked read yields no photo', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const slim = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: {
+              mapValue: {
+                fields: {
+                  name: { stringValue: 'Iced Matcha Cooler' },
+                  price: { integerValue: '59' },
+                  sectionId: { stringValue: 'drinks' },
+                  subGroupId: { stringValue: 'header_coolers' },
+                  hasImage: { booleanValue: true },
+                  createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+                  updatedAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const full = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: {
+              mapValue: {
+                fields: {
+                  name: { stringValue: 'Iced Matcha Cooler' },
+                  price: { integerValue: '59' },
+                  sectionId: { stringValue: 'drinks' },
+                  subGroupId: { stringValue: 'header_coolers' },
+                  imageDataUrl: { stringValue: validImg },
+                  createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+                  updatedAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
+  const scripts = [[null, bundleScriptOf(html, 'build/app/index.html')]];
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  const urls = [];
+  window.fetch = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('menuPublic')) return { ok: true, json: async () => slim };
+    if (url.includes('mask.fieldPaths=')) return { ok: true, json: async () => ({ fields: { customItems: { mapValue: { fields: {} } } } }) };
+    return { ok: true, json: async () => full };
+  };
+  window.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const row = window.document.querySelector('.row[data-pick="custom_matcha1"]');
+  assert.ok(row, 'custom row injected');
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row.getAttribute('data-photo'), validImg, 'fallback full doc supplies the photo');
+  assert.ok(urls.some((u) => u.includes('mask.fieldPaths=')), 'masked read attempted first');
+  assert.ok(urls.some((u) => u.includes('menuOverrides') && !u.includes('mask.fieldPaths=')), 'full doc fallback fetched');
+  dom.window.close();
+});
+
+test('storefront photo loader falls back to the full doc when the masked read is partial', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const img1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const img2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJgggABDw==';
+  const custom = (withPhoto, img) => ({
+    name: { stringValue: 'Iced Matcha Cooler' },
+    price: { integerValue: '59' },
+    sectionId: { stringValue: 'drinks' },
+    subGroupId: { stringValue: 'header_coolers' },
+    ...(withPhoto ? { imageDataUrl: { stringValue: img } } : { hasImage: { booleanValue: true } }),
+    createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+    updatedAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+  });
+  const slim = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: { mapValue: { fields: custom(false) } },
+            custom_matcha2: { mapValue: { fields: custom(false) } },
+          },
+        },
+      },
+    },
+  };
+  const partial = {
+    fields: {
+      customItems: {
+        mapValue: {
+          fields: { custom_matcha1: { mapValue: { fields: { imageDataUrl: { stringValue: img1 } } } } },
+        },
+      },
+    },
+  };
+  const full = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: {
+        mapValue: {
+          fields: {
+            custom_matcha1: { mapValue: { fields: custom(true, img1) } },
+            custom_matcha2: { mapValue: { fields: custom(true, img2) } },
+          },
+        },
+      },
+    },
+  };
+  const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
+  const scripts = [[null, bundleScriptOf(html, 'build/app/index.html')]];
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  const urls = [];
+  window.fetch = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('menuPublic')) return { ok: true, json: async () => slim };
+    if (url.includes('mask.fieldPaths=')) return { ok: true, json: async () => partial };
+    return { ok: true, json: async () => full };
+  };
+  window.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const { document } = window;
+  const row1 = document.querySelector('.row[data-pick="custom_matcha1"]');
+  const row2 = document.querySelector('.row[data-pick="custom_matcha2"]');
+  assert.ok(row1 && row2, 'both custom rows injected');
+  row1.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row1.getAttribute('data-photo'), img1, 'masked photo applied');
+  assert.equal(row2.getAttribute('data-photo'), img2, 'partial masked read falls back to the full doc for the missing photo');
+  assert.equal(row1.getAttribute('data-photo-pending'), null, 'first pending flag clears');
+  assert.equal(row2.getAttribute('data-photo-pending'), null, 'second pending flag clears');
+  const maskedUrl = urls.find((u) => u.includes('mask.fieldPaths='));
+  assert.ok(maskedUrl, 'masked read was attempted');
+  assert.ok(maskedUrl.includes('mask.fieldPaths=' + encodeURIComponent('customItems.custom_matcha1.imageDataUrl')), 'first id is masked');
+  assert.ok(maskedUrl.includes('mask.fieldPaths=' + encodeURIComponent('customItems.custom_matcha2.imageDataUrl')), 'second id is masked');
+  assert.ok(urls.some((u) => u.includes('menuOverrides') && !u.includes('mask.fieldPaths=')), 'full doc fallback fetched');
+  dom.window.close();
+});
+
+test('storefront photo loader falls back to the full doc when the masked read errors', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const img = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const custom = (withPhoto) => ({
+    name: { stringValue: 'Iced Matcha Cooler' },
+    price: { integerValue: '59' },
+    sectionId: { stringValue: 'drinks' },
+    subGroupId: { stringValue: 'header_coolers' },
+    ...(withPhoto ? { imageDataUrl: { stringValue: img } } : { hasImage: { booleanValue: true } }),
+    createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+    updatedAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+  });
+  const slim = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: { mapValue: { fields: { custom_matcha1: { mapValue: { fields: custom(false) } } } } },
+    },
+  };
+  const full = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: { mapValue: { fields: { custom_matcha1: { mapValue: { fields: custom(true) } } } } },
+    },
+  };
+  const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
+  const scripts = [[null, bundleScriptOf(html, 'build/app/index.html')]];
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  const urls = [];
+  window.fetch = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('menuPublic')) return { ok: true, json: async () => slim };
+    if (url.includes('mask.fieldPaths=')) return { ok: false, status: 500, json: async () => ({}) };
+    return { ok: true, json: async () => full };
+  };
+  window.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const row = window.document.querySelector('.row[data-pick="custom_matcha1"]');
+  assert.ok(row, 'custom row injected');
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row.getAttribute('data-photo'), img, 'full doc fallback supplies the photo after a masked error');
+  assert.equal(row.getAttribute('data-photo-pending'), null, 'pending flag clears');
+  assert.ok(urls.some((u) => u.includes('mask.fieldPaths=')), 'masked read was attempted');
+  assert.ok(urls.some((u) => u.includes('menuOverrides') && !u.includes('mask.fieldPaths=')), 'full doc fallback fetched');
+  dom.window.close();
+});
+
+test('storefront photo loader skips the field mask for invalid ids and refreshes after an in-page update', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const img1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const img2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJgggABDw==';
+  const custom = (withPhoto, updatedAt, img) => ({
+    name: { stringValue: 'Iced Matcha Cooler' },
+    price: { integerValue: '59' },
+    sectionId: { stringValue: 'drinks' },
+    subGroupId: { stringValue: 'header_coolers' },
+    ...(withPhoto ? { imageDataUrl: { stringValue: img } } : { hasImage: { booleanValue: true } }),
+    createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+    updatedAt: { stringValue: updatedAt },
+  });
+  const docFor = (withPhoto, updatedAt, img) => ({
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: { mapValue: { fields: { custom_matcha1: { mapValue: { fields: custom(withPhoto, updatedAt, img) } } } } },
+    },
+  });
+  const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
+  const scripts = [[null, bundleScriptOf(html, 'build/app/index.html')]];
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  let updatedAt = '2026-12-04T06:00:00.000Z';
+  let photo = img1;
+  const urls = [];
+  window.fetch = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('menuPublic')) return { ok: true, json: async () => docFor(false, updatedAt) };
+    return { ok: true, json: async () => docFor(true, updatedAt, photo) };
+  };
+  window.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const row = window.document.querySelector('.row[data-pick="custom_matcha1"]');
+  assert.ok(row, 'custom row injected');
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row.getAttribute('data-photo'), img1, 'initial photo loads');
+  assert.equal(row.getAttribute('data-photo-updated'), '2026-12-04T06:00:00.000Z');
+  // Close the peek panel so the next click re-opens it and runs the loader.
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+  // Advance the clock past the refresh throttle and publish a newer slim doc.
+  Object.defineProperty(window.document, 'hidden', { configurable: true, value: false });
+  const realNow = window.Date.now.bind(window.Date);
+  window.Date.now = () => realNow() + 61000;
+  updatedAt = '2026-12-05T06:00:00.000Z';
+  photo = img2;
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row.getAttribute('data-photo-updated'), '2026-12-05T06:00:00.000Z', 'in-page refresh updates the photo fingerprint');
+  assert.equal(row.getAttribute('data-photo-pending'), '1', 'in-page refresh marks the changed photo pending');
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row.getAttribute('data-photo'), img2, 'new pending set bypasses the stale mirror and loads the fresh photo');
+  assert.equal(row.getAttribute('data-photo-pending'), null, 'pending flag clears after the fresh load');
+  assert.equal(urls.filter((u) => u.includes('mask.fieldPaths=')).length, 2, 'masked fetch runs for each photo version');
+  dom.window.close();
+});
+
+test('storefront photo loader skips the field mask for invalid custom ids', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const img = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const custom = (withPhoto) => ({
+    name: { stringValue: 'Odd Id Item' },
+    price: { integerValue: '59' },
+    sectionId: { stringValue: 'drinks' },
+    subGroupId: { stringValue: 'header_coolers' },
+    ...(withPhoto ? { imageDataUrl: { stringValue: img } } : { hasImage: { booleanValue: true } }),
+    createdAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+    updatedAt: { stringValue: '2026-12-04T06:00:00.000Z' },
+  });
+  const slim = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: { mapValue: { fields: { 'custom.bad': { mapValue: { fields: custom(false) } } } } },
+    },
+  };
+  const full = {
+    fields: {
+      items: { mapValue: { fields: {} } },
+      customItems: { mapValue: { fields: { 'custom.bad': { mapValue: { fields: custom(true) } } } } },
+    },
+  };
+  const html = readFileSync(join(root, 'build/app/index.html'), 'utf8');
+  const scripts = [[null, bundleScriptOf(html, 'build/app/index.html')]];
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://lunabitesanddelights.test/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, removeEventListener() {} });
+  const urls = [];
+  window.fetch = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('menuPublic')) return { ok: true, json: async () => slim };
+    return { ok: true, json: async () => full };
+  };
+  window.eval(scripts[scripts.length - 1][1]);
+  await new Promise((r) => setTimeout(r, 20));
+  const row = window.document.querySelector('.row[data-pick="custom.bad"]');
+  assert.ok(row, 'odd-id custom row injected');
+  row.querySelector('.row__peek').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(row.getAttribute('data-photo'), img, 'full doc fallback supplies the photo');
+  assert.equal(urls.some((u) => u.includes('mask.fieldPaths=')), false, 'invalid id skips the field mask');
+  assert.ok(urls.some((u) => u.includes('menuOverrides') && !u.includes('mask.fieldPaths=')), 'full doc fetched directly');
+  dom.window.close();
 });
 
 test('fetchMenuConfig single-flights concurrent cache callers and caches the shared result', async () => {

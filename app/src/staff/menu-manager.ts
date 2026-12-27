@@ -386,6 +386,17 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   const enqueueMutation = createSerialQueue();
   /** Unsaved typed price values keyed by dirtyPriceKey; re-renders re-apply them. */
   const dirtyPrices = new Map<string, string>();
+  /** Last card HTML written per item id, so a re-render only replaces cards
+   *  whose markup actually changed instead of re-parsing the whole catalog. */
+  const lastCardHtml = new Map<string, string>();
+  /** Focus target remembered across a render where the control was disabled
+   *  (e.g. a busy toggle), so it can be restored once the control re-enables. */
+  let pendingFocusRestore: {
+    itemId: string;
+    variant: string;
+    button: 'save' | 'reset' | 'toggle' | 'edit' | 'delete' | null;
+    sel: number | null;
+  } | null = null;
   let confirmDeleteId: string | null = null;
 
   // Add / Edit item form state.
@@ -635,12 +646,78 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       </div>`;
   }
 
+  function recordCardHtml(scope: ParentNode): void {
+    for (const el of scope.querySelectorAll<HTMLElement>('[data-menu-item]')) {
+      const id = el.dataset.menuItem ?? '';
+      const entry = id ? byId.get(id) : undefined;
+      if (entry) lastCardHtml.set(id, cardHtml(entry));
+    }
+  }
+
   function mountListFull(filtered: CatalogEntry[]) {
+    lastCardHtml.clear();
     if (!filtered.length) {
       listEl.innerHTML = emptyHtml();
       return;
     }
     listEl.innerHTML = groupedSections(filtered).map((g) => groupHtml(g)).join('');
+    recordCardHtml(listEl);
+  }
+
+  /** Keyed diff for one group: keeps unchanged cards mounted, replaces only
+   *  changed ones, and removes/adds/reorders as the filter changes. */
+  function patchGroupCards(list: HTMLElement, entries: CatalogEntry[]): void {
+    const ids = entries.map((e) => e.item.id);
+    // Duplicate ids cannot be keyed; fall back to a full rebuild.
+    if (new Set(ids).size !== ids.length) {
+      list.innerHTML = entries.map((entry) => cardHtml(entry)).join('');
+      recordCardHtml(list);
+      return;
+    }
+    const existing = new Map<string, HTMLElement>();
+    for (const el of list.querySelectorAll<HTMLElement>(':scope > [data-menu-item]')) {
+      const id = el.dataset.menuItem ?? '';
+      if (id) existing.set(id, el);
+    }
+    const wanted = new Set(ids);
+    for (const [id, el] of existing) {
+      if (!wanted.has(id)) {
+        el.remove();
+        existing.delete(id);
+        lastCardHtml.delete(id);
+      }
+    }
+    const template = document.createElement('template');
+    let fallback = false;
+    for (const entry of entries) {
+      const id = entry.item.id;
+      const html = cardHtml(entry);
+      let el = existing.get(id);
+      if (!el || lastCardHtml.get(id) !== html) {
+        template.innerHTML = html;
+        const fresh = template.content.firstElementChild as HTMLElement | null;
+        if (!fresh) {
+          fallback = true;
+          break;
+        }
+        if (el) el.replaceWith(fresh);
+        else list.appendChild(fresh);
+        existing.set(id, fresh);
+        el = fresh;
+      }
+      lastCardHtml.set(id, html);
+    }
+    if (fallback) {
+      list.innerHTML = entries.map((entry) => cardHtml(entry)).join('');
+      recordCardHtml(list);
+      return;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const el = existing.get(entries[i]!.item.id);
+      if (!el) continue;
+      const current = list.children[i];
+      if (current !== el) list.insertBefore(el, current ?? null);
+    }
   }
 
   function sectionGroupEl(sectionId: string): HTMLElement | null {
@@ -649,7 +726,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
   }
 
   /** Updates one card in place; returns false when the card/section is not mounted. */
-  function updateCardInPlace(itemId: string, cardsById?: Map<string, HTMLElement>): boolean {
+  function updateCardInPlace(itemId: string, cardsById?: Map<string, HTMLElement>, html?: string): boolean {
     const entry = byId.get(itemId);
     if (!entry) return false;
     // A caller refreshing every visible card passes one Map built for the
@@ -658,11 +735,14 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       ? (cardsById.get(itemId) ?? null)
       : ([...listEl.querySelectorAll<HTMLElement>('[data-menu-item]')].find((el) => el.dataset.menuItem === itemId) ?? null);
     if (!card) return false;
+    const nextHtml = html ?? cardHtml(entry);
     const template = document.createElement('template');
-    template.innerHTML = cardHtml(entry);
+    template.innerHTML = nextHtml;
     const fresh = template.content.firstElementChild as HTMLElement | null;
     if (!fresh) return false;
     card.replaceWith(fresh);
+    cardsById?.set(itemId, fresh);
+    lastCardHtml.set(itemId, nextHtml);
     return true;
   }
 
@@ -676,7 +756,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
     let focusItemId: string | null = null;
     let focusVariant = '';
     let focusSel: number | null = null;
-    let focusButton: 'save' | 'reset' | 'toggle' | null = null;
+    let focusButton: 'save' | 'reset' | 'toggle' | 'edit' | 'delete' | null = null;
     if (active && listEl.contains(active) && active.matches?.('[data-price-input]')) {
       const row = active.closest<HTMLElement>('[data-price-row]');
       if (row) {
@@ -684,16 +764,36 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         focusVariant = row.dataset.variant ?? '';
         focusSel = active instanceof HTMLInputElement ? active.selectionStart : null;
       }
-    } else if (active && listEl.contains(active) && active.matches?.('[data-save-price],[data-reset-price],[data-toggle-stock]')) {
+    } else if (active && listEl.contains(active) && active.matches?.('[data-save-price],[data-reset-price],[data-toggle-stock],[data-edit-custom],[data-delete-custom]')) {
       const row = active.closest<HTMLElement>('[data-price-row]');
       if (active.matches('[data-save-price]')) focusButton = 'save';
       else if (active.matches('[data-reset-price]')) focusButton = 'reset';
-      else focusButton = 'toggle';
-      focusItemId = (active as HTMLElement).dataset.toggleStock ?? row?.dataset.itemId ?? null;
+      else if (active.matches('[data-toggle-stock]')) focusButton = 'toggle';
+      else if (active.matches('[data-edit-custom]')) focusButton = 'edit';
+      else focusButton = 'delete';
+      focusItemId = (active as HTMLElement).dataset.toggleStock
+        ?? (active as HTMLElement).dataset.editCustom
+        ?? (active as HTMLElement).dataset.deleteCustom
+        ?? row?.dataset.itemId
+        ?? null;
       focusVariant = row?.dataset.variant ?? '';
+    }
+    if (focusItemId) {
+      pendingFocusRestore = null;
+    } else if (pendingFocusRestore && (!active || active === doc.body)) {
+      // The previous render disabled the focused control (busy state) and
+      // dropped focus to <body>; retry the restore now that it may be enabled.
+      focusItemId = pendingFocusRestore.itemId;
+      focusVariant = pendingFocusRestore.variant;
+      focusSel = pendingFocusRestore.sel;
+      focusButton = pendingFocusRestore.button;
+    } else {
+      pendingFocusRestore = null;
     }
     const filtered = filterMenuCatalog(entries, overrides, mode, sectionFilter, searchQuery, customItems);
     if (!filtered.length) {
+      pendingFocusRestore = null;
+      lastCardHtml.clear();
       listEl.innerHTML = emptyHtml();
       return;
     }
@@ -712,14 +812,18 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
       for (const g of groups) {
         const groupEl = sectionGroupEl(g.sectionId);
         if (!groupEl) {
+          lastCardHtml.clear();
           listEl.innerHTML = groupedSections(filtered).map((x) => groupHtml(x)).join('');
+          recordCardHtml(listEl);
           rebuilt = true;
           break;
         }
         wanted.add(g.sectionId);
         const list = groupEl.querySelector<HTMLElement>(':scope > .smenu__list');
         if (!list) {
+          lastCardHtml.clear();
           listEl.innerHTML = groupedSections(filtered).map((x) => groupHtml(x)).join('');
+          recordCardHtml(listEl);
           rebuilt = true;
           break;
         }
@@ -729,7 +833,7 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         // must restage the group's cards, not leave stale DOM order.
         const sameCards = presentIds.length === wantedIds.length && presentIds.every((id, i) => id === wantedIds[i]);
         if (!sameCards) {
-          list.innerHTML = g.entries.map((entry) => cardHtml(entry)).join('');
+          patchGroupCards(list, g.entries);
         } else {
           // One index for this group's cards instead of a full-list scan per
           // card (the old updateCardInPlace loop made renderList O(n²)).
@@ -738,15 +842,24 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
             const id = c.dataset.menuItem ?? '';
             if (id && !cardsById.has(id)) cardsById.set(id, c);
           }
-          for (const entry of g.entries) updateCardInPlace(entry.item.id, cardsById);
+          for (const entry of g.entries) {
+            const html = cardHtml(entry);
+            if (lastCardHtml.get(entry.item.id) === html) continue;
+            updateCardInPlace(entry.item.id, cardsById, html);
+          }
         }
       }
       if (!rebuilt) {
         // Remove groups that fell out of the filter; hide the rest per section.
         for (const el of [...listEl.querySelectorAll<HTMLElement>('[data-section]')]) {
           const sid = el.dataset.section ?? '';
-          if (!wanted.has(sid)) el.remove();
-          else el.hidden = sectionFilter !== 'all' && sectionFilter !== sid;
+          if (!wanted.has(sid)) {
+            for (const card of el.querySelectorAll<HTMLElement>('[data-menu-item]')) {
+              const id = card.dataset.menuItem ?? '';
+              if (id) lastCardHtml.delete(id);
+            }
+            el.remove();
+          } else el.hidden = sectionFilter !== 'all' && sectionFilter !== sid;
         }
         // Re-append in filter order (moves are cheap; cards themselves stay).
         for (const g of groups) {
@@ -760,20 +873,34 @@ export function mountMenuManager(root: HTMLElement, getStaff: () => Staff | null
         (r) => r.dataset.itemId === focusItemId && (r.dataset.variant ?? '') === focusVariant,
       );
       if (focusButton) {
-        const sel = focusButton === 'save' ? '[data-save-price]' : focusButton === 'reset' ? '[data-reset-price]' : '[data-toggle-stock]';
+        const sel = focusButton === 'save' ? '[data-save-price]'
+          : focusButton === 'reset' ? '[data-reset-price]'
+          : focusButton === 'toggle' ? '[data-toggle-stock]'
+          : focusButton === 'edit' ? '[data-edit-custom]'
+          : '[data-delete-custom]';
         // Dataset comparison, not selector interpolation: an item id with a
         // quote or bracket would throw SyntaxError in querySelector (D5).
         const btn = (focusButton === 'toggle'
           ? [...listEl.querySelectorAll<HTMLButtonElement>('[data-toggle-stock]')].find((el) => el.dataset.toggleStock === focusItemId) ?? null
-          : row?.querySelector<HTMLButtonElement>(sel)) ?? null;
+          : focusButton === 'edit'
+            ? [...listEl.querySelectorAll<HTMLButtonElement>('[data-edit-custom]')].find((el) => el.dataset.editCustom === focusItemId) ?? null
+            : focusButton === 'delete'
+              ? [...listEl.querySelectorAll<HTMLButtonElement>('[data-delete-custom]')].find((el) => el.dataset.deleteCustom === focusItemId) ?? null
+              : row?.querySelector<HTMLButtonElement>(sel)) ?? null;
         if (btn && !btn.disabled) btn.focus();
+        if (!btn) pendingFocusRestore = null;
+        else if (btn.disabled) pendingFocusRestore = { itemId: focusItemId, variant: focusVariant, button: focusButton, sel: focusSel };
+        else pendingFocusRestore = null;
       }
       const input = row?.querySelector<HTMLInputElement>('[data-price-input]');
       if (!focusButton && input && !input.disabled) {
         input.focus();
+        pendingFocusRestore = null;
         if (focusSel !== null) {
           try { input.setSelectionRange(focusSel, focusSel); } catch { /* caret restore is best-effort */ }
         }
+      } else if (!focusButton) {
+        pendingFocusRestore = input ? { itemId: focusItemId, variant: focusVariant, button: null, sel: focusSel } : null;
       }
     }
   }

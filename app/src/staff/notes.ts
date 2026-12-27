@@ -1,4 +1,5 @@
 import { $ } from '../kiosk/dom.ts';
+import { PHT_CLOCK, PHT_SHORT_DATE } from '../kiosk/format.ts';
 import { snack } from '../kiosk/snackbar.ts';
 import { peekCache, writeCache } from './cache.ts';
 import { staffCall } from './call.ts';
@@ -69,9 +70,7 @@ export function formatNoteTime(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
   // PHT so note times agree with the KDS/Telegram clocks on any device timezone.
-  const datePart = dt.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' });
-  const timePart = dt.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Manila' });
-  return `${datePart} · ${timePart}`;
+  return `${PHT_SHORT_DATE.format(dt)} · ${PHT_CLOCK.format(dt)}`;
 }
 
 export function renderNoteCard(note: CustomerNote, busy: boolean): string {

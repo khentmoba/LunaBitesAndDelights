@@ -1,5 +1,6 @@
 // The order being built. Kept in
 // sessionStorage so it survives moving between the kiosk pages in one tab.
+import { formatPeso } from './format.ts';
 
 export interface CartItem {
   id: string;
@@ -180,4 +181,4 @@ export const cart = {
   },
 };
 
-export const peso = (n: number): string => `₱${Math.trunc(n).toLocaleString('en-PH')}`;
+export const peso = (n: number): string => formatPeso(n);

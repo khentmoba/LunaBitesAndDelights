@@ -1413,6 +1413,449 @@ describe('staff auth: scrypt PIN and password verification', () => {
     assert.equal(pages, 3, 'fetched in 50-doc pages');
   });
 
+  test('verifyStaff PIN login uses the indexed fingerprint query instead of scanning a large staff roster', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff, pinIndexDocId } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    const pinHash = await hashPasswordAsync('123456');
+    for (let i = 0; i < 500; i += 1) {
+      store.set(`staff_accounts/user${i}`, {
+        username: `user${i}`,
+        role: 'staff',
+        pinHash,
+        pinFingerprint: pinIndexDocId(String(100000 + i)),
+      });
+    }
+    let staffDocReads = 0;
+    let staffQueryCalls = 0;
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const matches = (data, filters) => filters.every(({ field, op, value }) => {
+      const v = data[field];
+      if (op === '==') return v === value;
+      if (op === '>') return typeof v === 'string' && v > value;
+      return true;
+    });
+    const makeQuery = (name, filters = []) => {
+      const q = {
+        _limit: 50,
+        _filters: filters,
+        select: () => q,
+        orderBy: () => q,
+        limit: (n) => { q._limit = n; return q; },
+        startAfter: () => q,
+        where: (field, op, value) => makeQuery(name, [...filters, { field, op, value }]),
+        count: () => ({
+          async get() {
+            const count = [...store.entries()]
+              .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+              .length;
+            return { data: () => ({ count }) };
+          },
+        }),
+        async get() {
+          if (name === 'staff_accounts') staffQueryCalls += 1;
+          const docs = [...store.entries()]
+            .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .slice(0, q._limit)
+            .map(([k, data]) => {
+              const id = k.slice(name.length + 1);
+              if (name === 'staff_accounts') staffDocReads += 1;
+              return { id, ref: docRef(name, id), data: () => ({ ...data }) };
+            });
+          return { empty: docs.length === 0, docs, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return { doc: (id) => docRef(name, id), ...makeQuery(name) };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    try {
+      const first = await verifyStaff.run({
+        data: { pin: '999999' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.99' } },
+      });
+      assert.equal(first.success, false);
+      const readsAfterFirst = staffDocReads;
+      const queriesAfterFirst = staffQueryCalls;
+      assert.ok(readsAfterFirst <= 1, `wrong PIN reads at most the seed-check doc, got ${readsAfterFirst}`);
+      const second = await verifyStaff.run({
+        data: { pin: '999999' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.99' } },
+      });
+      assert.equal(second.success, false);
+      assert.equal(staffDocReads, readsAfterFirst, 'repeat wrong PIN reads no staff_accounts docs');
+      assert.ok(staffQueryCalls - queriesAfterFirst <= 2, 'repeat wrong PIN runs the fingerprint query and one race retry');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
+  test('verifyStaff PIN login retries the fingerprint query when a concurrent backfill lands after the first query', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff, pinIndexDocId } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    const pinHash = await hashPasswordAsync('123456');
+    store.set('staff_accounts/alice', { username: 'alice', role: 'staff', pinHash });
+    const fp = pinIndexDocId('123456');
+    let fpQueries = 0;
+    let backfilled = false;
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const matches = (data, filters) => filters.every(({ field, op, value }) => {
+      const v = data[field];
+      if (op === '==') return v === value;
+      if (op === '>') return typeof v === 'string' && v > value;
+      return true;
+    });
+    const makeQuery = (name, filters = []) => {
+      const q = {
+        _limit: 50,
+        _filters: filters,
+        select: () => q,
+        orderBy: () => q,
+        limit: (n) => { q._limit = n; return q; },
+        startAfter: () => q,
+        where: (field, op, value) => makeQuery(name, [...filters, { field, op, value }]),
+        count: () => ({
+          async get() {
+            const count = [...store.entries()]
+              .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+              .length;
+            return { data: () => ({ count }) };
+          },
+        }),
+        async get() {
+          const isFpQuery = name === 'staff_accounts' && filters.some((f) => f.field === 'pinFingerprint' && f.op === '==');
+          if (isFpQuery) {
+            fpQueries += 1;
+            if (!backfilled) {
+              // Snapshot taken before a concurrent login backfills alice.
+              backfilled = true;
+              store.set('staff_accounts/alice', { ...store.get('staff_accounts/alice'), pinFingerprint: fp });
+              return { empty: true, docs: [], size: 0 };
+            }
+          }
+          const docs = [...store.entries()]
+            .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .slice(0, q._limit)
+            .map(([k, data]) => {
+              const id = k.slice(name.length + 1);
+              return { id, ref: docRef(name, id), exists: true, data: () => ({ ...data }) };
+            });
+          return { empty: docs.length === 0, docs, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return { doc: (id) => docRef(name, id), ...makeQuery(name) };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    try {
+      const res = await verifyStaff.run({
+        data: { pin: '123456' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.77' } },
+      });
+      assert.equal(res.success, true, 'login succeeds after the retry query sees the backfilled account');
+      assert.equal(res.username, 'alice');
+      assert.equal(fpQueries, 2, 'fingerprint query is retried once after the concurrent backfill');
+      assert.equal(store.get('staff_accounts/alice').pinFingerprint, fp, 'backfill stamps the fingerprint');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
+  test('verifyStaff PIN login still falls back to the legacy scan when a never-fingerprinted account exists', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const { verifyStaff, pinIndexDocId } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const origGetAuth = authMod.getAuth;
+    const store = new Map();
+    const pinHash = await hashPasswordAsync('123456');
+    store.set('staff_accounts/legacy', { username: 'legacy', role: 'staff', pinHash });
+    let fullScans = 0;
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const matches = (data, filters) => filters.every(({ field, op, value }) => {
+      const v = data[field];
+      if (op === '==') return v === value;
+      if (op === '>') return typeof v === 'string' && v > value;
+      return true;
+    });
+    const makeQuery = (name, filters = []) => {
+      const q = {
+        _limit: 50,
+        _filters: filters,
+        select: () => q,
+        orderBy: () => q,
+        limit: (n) => { q._limit = n; return q; },
+        startAfter: () => q,
+        where: (field, op, value) => makeQuery(name, [...filters, { field, op, value }]),
+        count: () => ({
+          async get() {
+            const count = [...store.entries()]
+              .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+              .length;
+            return { data: () => ({ count }) };
+          },
+        }),
+        async get() {
+          if (name === 'staff_accounts' && filters.length === 0) fullScans += 1;
+          const docs = [...store.entries()]
+            .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .slice(0, q._limit)
+            .map(([k, data]) => {
+              const id = k.slice(name.length + 1);
+              return { id, ref: docRef(name, id), exists: true, data: () => ({ ...data }) };
+            });
+          return { empty: docs.length === 0, docs, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return { doc: (id) => docRef(name, id), ...makeQuery(name) };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    authMod.getAuth = () => ({ createCustomToken: async () => 'fake-token' });
+    try {
+      const res = await verifyStaff.run({
+        data: { pin: '123456' },
+        rawRequest: { headers: { 'x-forwarded-for': '198.51.100.78' } },
+      });
+      assert.equal(res.success, true, 'legacy account still logs in through the bounded scan');
+      assert.equal(res.username, 'legacy');
+      assert.ok(fullScans >= 1, 'legacy scan ran because the collection is not fully fingerprinted');
+      assert.equal(store.get('staff_accounts/legacy').pinFingerprint, pinIndexDocId('123456'), 'successful login backfills the fingerprint');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
+  test('updateStaffPin checks legacy accounts even when a stale fingerprint candidate exists, then uses the indexed path', async () => {
+    const firestoreMod = require('firebase-admin/firestore');
+    const authMod = require('firebase-admin/auth');
+    const origGetAuth = authMod.getAuth;
+    authMod.getAuth = () => ({ verifyIdToken: async () => ({ uid: 'staff_admin' }) });
+    const { updateStaffPin, pinIndexDocId } = require('../lib/auth/verify_staff');
+    const origGetFirestore = firestoreMod.getFirestore;
+    const store = new Map();
+    store.set('staff_accounts/admin', {
+      username: 'admin',
+      role: 'admin',
+      passwordHash: await hashPasswordAsync('correct-password'),
+      pinHash: await hashPasswordAsync('111111'),
+      pinFingerprint: pinIndexDocId('111111'),
+    });
+    store.set('staff_accounts/stale', {
+      username: 'stale',
+      role: 'staff',
+      pinHash: await hashPasswordAsync('222222'),
+      pinFingerprint: pinIndexDocId('654321'),
+    });
+    store.set('staff_accounts/legacy', {
+      username: 'legacy',
+      role: 'staff',
+      pinHash: await hashPasswordAsync('654321'),
+    });
+    let fullScans = 0;
+    const docRef = (col, id) => {
+      const key = `${col}/${id}`;
+      const ref = {
+        id,
+        async get() {
+          const data = store.get(key);
+          return { exists: data !== undefined, id, ref, data: () => (data ? { ...data } : undefined) };
+        },
+        async set(payload, opts) {
+          const prev = opts?.merge ? (store.get(key) || {}) : {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async update(payload) {
+          const prev = store.get(key) || {};
+          store.set(key, { ...prev, ...payload });
+        },
+        async delete() { store.delete(key); },
+      };
+      return ref;
+    };
+    const matches = (data, filters) => filters.every(({ field, op, value }) => {
+      const v = data[field];
+      if (op === '==') return v === value;
+      if (op === '>') return typeof v === 'string' && v > value;
+      return true;
+    });
+    const makeQuery = (name, filters = []) => {
+      const q = {
+        _limit: 50,
+        _filters: filters,
+        select: () => q,
+        orderBy: () => q,
+        limit: (n) => { q._limit = n; return q; },
+        startAfter: () => q,
+        where: (field, op, value) => makeQuery(name, [...filters, { field, op, value }]),
+        count: () => ({
+          async get() {
+            const count = [...store.entries()]
+              .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+              .length;
+            return { data: () => ({ count }) };
+          },
+        }),
+        async get() {
+          if (name === 'staff_accounts' && filters.length === 0) fullScans += 1;
+          const docs = [...store.entries()]
+            .filter(([k, v]) => k.startsWith(`${name}/`) && matches(v, filters))
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .slice(0, q._limit)
+            .map(([k, data]) => {
+              const id = k.slice(name.length + 1);
+              return { id, ref: docRef(name, id), exists: true, data: () => ({ ...data }) };
+            });
+          return { empty: docs.length === 0, docs, size: docs.length };
+        },
+      };
+      return q;
+    };
+    const fakeDb = {
+      collection(name) {
+        return { doc: (id) => docRef(name, id), ...makeQuery(name) };
+      },
+      async runTransaction(fn) {
+        return fn({
+          get: (ref) => ref.get(),
+          set: (ref, payload, opts) => { ref.set(payload, opts); },
+          delete: (ref) => { ref.delete(); },
+          update: (ref, payload) => { ref.update(payload); },
+        });
+      },
+    };
+    firestoreMod.getFirestore = () => fakeDb;
+    const asAdmin = (data) => updateStaffPin.run({
+      auth: { uid: 'staff_admin', token: { role: 'admin' } },
+      rawRequest: { headers: { authorization: 'Bearer seam-token' } },
+      data,
+    });
+    try {
+      await assert.rejects(
+        asAdmin({ currentPassword: 'correct-password', newPin: '654321' }),
+        (err) => err && err.code === 'invalid-argument' && /Unable to set this PIN/.test(err.message),
+        'legacy account holding the PIN blocks the update even though a stale fingerprint candidate exists',
+      );
+      assert.ok(fullScans >= 1, 'legacy scan ran after the stale fingerprint candidate failed verification');
+      store.delete('staff_accounts/legacy');
+      fullScans = 0;
+      const res = await asAdmin({ currentPassword: 'correct-password', newPin: '654321' });
+      assert.equal(res.success, true, 'fully fingerprinted collection updates through the indexed path');
+      assert.equal(fullScans, 0, 'no full staff_accounts scan when every account is fingerprinted');
+    } finally {
+      firestoreMod.getFirestore = origGetFirestore;
+      authMod.getAuth = origGetAuth;
+    }
+  });
+
   test('verifyStaff PIN login prunes a stale pin index transactionally and backfills the real account', async () => {
     const firestoreMod = require('firebase-admin/firestore');
     const authMod = require('firebase-admin/auth');

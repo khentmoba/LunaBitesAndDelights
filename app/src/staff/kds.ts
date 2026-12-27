@@ -28,7 +28,7 @@ import {
   type TypeFilter,
 } from './kds-data.ts';
 import { createKdsFeed, KDS_POLL_MS, type KdsFeedSnapshot } from './kds-feed.ts';
-import { pruneKdsCardCache, renderKdsColumnList, type KdsCardCache, type KdsColumnDef, type KdsColumnStatus } from './kds-view.ts';
+import { pruneKdsCardCache, renderKdsColumnCards, type KdsCardCache, type KdsColumnDef, type KdsColumnStatus, type KdsRenderedCard } from './kds-view.ts';
 import { logout, type Staff } from './session.ts';
 import { bindStaffNav, staffNav } from './nav.ts';
 import { ERROR, INK, INK_SOFT, PLATE, SUCCESS, cameFromApp, esc, go, icon, showDialog, staffSnack } from './ui.ts';
@@ -484,10 +484,6 @@ ${staffNav('kds', getStaff())}
   // render for orders whose signature (and minute bucket) is unchanged.
   const cardCache: KdsCardCache = new Map();
 
-  function list(col: KdsColumnDef, rows: KdsOrder[]): string {
-    return renderKdsColumnList(col, rows, { now, checked, updating, authHalted: snap.authHalted, cardSignatures: snap.cardSignatures }, cardCache);
-  }
-
   function buckets() {
     const filtered = filterOrders(snap.orders, typeFilter, query);
     return {
@@ -502,10 +498,116 @@ ${staffNav('kds', getStaff())}
 
   let layout: 'wide' | 'tabs' | null = null;
   let layoutCols = 0;
-  const lastHtml = new Map<string, string>();
+  // Per-column mounted card state for keyed patching: card id -> last HTML
+  // written, and the mounted id order. Cleared whenever the board shell is
+  // rebuilt (layout flip / column count change).
+  const mountedCardHtml = new Map<string, Map<string, string>>();
+  const mountedCardOrder = new Map<string, string[]>();
+  const cardTemplate = document.createElement('template');
+
+  /** Keyed patching needs unique non-empty ids; anything else falls back to a full rebuild. */
+  function hasUnkeyableCards(cards: readonly KdsRenderedCard[]): boolean {
+    const seen = new Set<string>();
+    for (const card of cards) {
+      if (!card.id || seen.has(card.id)) return true;
+      seen.add(card.id);
+    }
+    return false;
+  }
+
+  function columnUnchanged(col: KdsColumnDef, rendered: { emptyHtml: string; cards: KdsRenderedCard[] }, listEl: HTMLElement): boolean {
+    // Orders without an id (or duplicate ids) cannot be keyed; always rebuild
+    // so the fallback path in patchColumnList stays in charge.
+    if (hasUnkeyableCards(rendered.cards)) return false;
+    const prevIds = mountedCardOrder.get(col.status) ?? [];
+    const prevHtml = mountedCardHtml.get(col.status);
+    if (rendered.cards.length === 0) {
+      return prevIds.length === 0 && (!prevHtml || prevHtml.size === 0) && Boolean(listEl.querySelector(':scope > .kempty'));
+    }
+    if (rendered.cards.length !== prevIds.length || !prevHtml) return false;
+    for (let i = 0; i < rendered.cards.length; i += 1) {
+      const card = rendered.cards[i]!;
+      if (card.id !== prevIds[i] || prevHtml.get(card.id) !== card.html) return false;
+    }
+    return true;
+  }
+
+  function patchColumnList(listEl: HTMLElement, col: KdsColumnDef, rendered: { emptyHtml: string; cards: KdsRenderedCard[] }): void {
+    const { emptyHtml, cards } = rendered;
+    const prevHtml = mountedCardHtml.get(col.status) ?? new Map<string, string>();
+    const prevIds = mountedCardOrder.get(col.status) ?? [];
+    if (cards.length === 0) {
+      if (prevIds.length > 0 || !listEl.querySelector(':scope > .kempty')) {
+        listEl.innerHTML = emptyHtml;
+      }
+      mountedCardHtml.set(col.status, new Map());
+      mountedCardOrder.set(col.status, []);
+      return;
+    }
+    // Orders without an id (or duplicate ids) cannot be keyed; fall back to
+    // the full rebuild.
+    if (hasUnkeyableCards(cards)) {
+      listEl.innerHTML = `<div class="klist">${cards.map((c) => c.html).join('')}</div>`;
+      mountedCardHtml.set(col.status, new Map(cards.map((c) => [c.id, c.html])));
+      mountedCardOrder.set(col.status, cards.map((c) => c.id));
+      return;
+    }
+    let list = listEl.querySelector<HTMLElement>(':scope > .klist');
+    if (!list) {
+      listEl.innerHTML = '';
+      list = document.createElement('div');
+      list.className = 'klist';
+      listEl.appendChild(list);
+    }
+    const existing = new Map<string, HTMLElement>();
+    for (const el of list.querySelectorAll<HTMLElement>(':scope > [data-card-id]')) {
+      const id = el.dataset.cardId ?? '';
+      if (id) existing.set(id, el);
+    }
+    const nextIds = cards.map((c) => c.id);
+    const nextSet = new Set(nextIds);
+    for (const [id, el] of existing) {
+      if (!nextSet.has(id)) {
+        el.remove();
+        existing.delete(id);
+      }
+    }
+    let fallback = false;
+    for (const card of cards) {
+      let el = existing.get(card.id);
+      if (!el || prevHtml.get(card.id) !== card.html) {
+        cardTemplate.innerHTML = card.html;
+        const fresh = cardTemplate.content.firstElementChild as HTMLElement | null;
+        if (!fresh) {
+          fallback = true;
+          break;
+        }
+        if (el) el.replaceWith(fresh);
+        else list.appendChild(fresh);
+        existing.set(card.id, fresh);
+        el = fresh;
+      }
+    }
+    if (fallback) {
+      listEl.innerHTML = `<div class="klist">${cards.map((c) => c.html).join('')}</div>`;
+      mountedCardHtml.set(col.status, new Map(cards.map((c) => [c.id, c.html])));
+      mountedCardOrder.set(col.status, nextIds);
+      return;
+    }
+    // Keep DOM order in step with the column order without touching cards
+    // that are already in place (moving a focused node would drop focus).
+    for (let i = 0; i < nextIds.length; i += 1) {
+      const el = existing.get(nextIds[i]!);
+      if (!el) continue;
+      const current = list.children[i];
+      if (current !== el) list.insertBefore(el, current ?? null);
+    }
+    mountedCardHtml.set(col.status, new Map(cards.map((c) => [c.id, c.html])));
+    mountedCardOrder.set(col.status, nextIds);
+  }
   // Tab badge HTML last written, per index: an unchanged count must not
   // rewrite the badge on every 30s tick + publish (the column lists below
-  // already skip unchanged HTML via lastHtml).
+  // already skip unchanged cards via mountedCardHtml).
   const lastBadgeHtml = new Map<number, string>();
   // Focus a wholesale board rebuild (wide↔tabs flip, incl. the Completed
   // toggle) destroys: remember the card + control so it can be restored after
@@ -555,20 +657,24 @@ ${staffNav('kds', getStaff())}
       ? [...card.querySelectorAll<HTMLElement>('[data-check]')]
           .find((el) => el.getAttribute('data-check') === restore.checkKey)
       : card.querySelector<HTMLElement>(restore.selector);
-    target?.focus({ preventScroll: true });
+    if (!target || target === document.activeElement || target.matches?.(':disabled')) return;
+    target.focus({ preventScroll: true });
   }
 
   function renderBoard() {
     pruneKdsCardCache(cardCache, snap.allOrders);
     const b = buckets();
+    // Capture once before any DOM work: keyed patching can replace or move
+    // the focused card, and a layout rebuild replaces the whole shell.
+    captureBoardFocus();
     if (wideMq.matches) {
       const cols = COLUMNS.filter((c) => c.status !== 'Completed' || showCompleted);
       if (layout !== 'wide' || layoutCols !== cols.length) {
-        captureBoardFocus();
         layout = 'wide';
         layoutCols = cols.length;
-        lastHtml.clear();
         lastBadgeHtml.clear();
+        mountedCardHtml.clear();
+        mountedCardOrder.clear();
         board.className = 'kboard kboard--wide';
         board.innerHTML = cols
           .map(
@@ -582,11 +688,10 @@ ${staffNav('kds', getStaff())}
       for (const c of cols) {
         board.querySelector(`[data-count="${c.status}"]`)!.textContent = String(b[c.status].length);
         const listEl = board.querySelector<HTMLElement>(`[data-list="${c.status}"]`)!;
-        const html = list(c, b[c.status]);
-        if (lastHtml.get(c.status) !== html) {
+        const rendered = renderKdsColumnCards(c, b[c.status], { now, checked, updating, authHalted: snap.authHalted, cardSignatures: snap.cardSignatures }, cardCache);
+        if (!columnUnchanged(c, rendered, listEl)) {
           const prevScroll = listEl.scrollTop;
-          listEl.innerHTML = html;
-          lastHtml.set(c.status, html);
+          patchColumnList(listEl, c, rendered);
           listEl.scrollTop = prevScroll;
         }
       }
@@ -594,11 +699,11 @@ ${staffNav('kds', getStaff())}
       return;
     }
     if (layout !== 'tabs') {
-      captureBoardFocus();
       layout = 'tabs';
       clearScrollLock();
-      lastHtml.clear();
       lastBadgeHtml.clear();
+      mountedCardHtml.clear();
+      mountedCardOrder.clear();
       board.className = 'kboard kboard--tabs';
       board.innerHTML = `
 <div class="ktabs" role="tablist">${COLUMNS.map((c, i) => `<button type="button" class="ktab" role="tab" id="ktab-${i}" aria-controls="kpane-${i}" data-tab="${i}"><span class="ktab__in"><span>${c.tab}</span><span data-tabcount="${i}"></span></span></button>`).join('')}</div>
@@ -629,11 +734,10 @@ ${staffNav('kds', getStaff())}
         lastBadgeHtml.set(i, badgeHtml);
       }
       const listEl = board.querySelector<HTMLElement>(`[data-list="${c.status}"]`)!;
-      const html = list(c, b[c.status]);
-      if (lastHtml.get(c.status) !== html) {
+      const rendered = renderKdsColumnCards(c, b[c.status], { now, checked, updating, authHalted: snap.authHalted, cardSignatures: snap.cardSignatures }, cardCache);
+      if (!columnUnchanged(c, rendered, listEl)) {
         const prevScroll = listEl.scrollTop;
-        listEl.innerHTML = html;
-        lastHtml.set(c.status, html);
+        patchColumnList(listEl, c, rendered);
         listEl.scrollTop = prevScroll;
       }
     });
@@ -948,9 +1052,16 @@ ${staffNav('kds', getStaff())}
   });
 
   function refreshElapsedTimes() {
+    // One index per tick instead of an O(cards × orders) find per card.
+    // First occurrence wins, matching the old Array.find semantics.
+    const ordersById = new Map<string, KdsOrder>();
+    for (const o of snap.orders) {
+      const id = String(o.id ?? '');
+      if (id && !ordersById.has(id)) ordersById.set(id, o);
+    }
     for (const cardEl of board.querySelectorAll<HTMLElement>('[data-card-id]')) {
       const id = cardEl.dataset.cardId;
-      const o = id ? byId(id) : undefined;
+      const o = id ? ordersById.get(id) : undefined;
       if (!o) continue;
       const ts = orderTimeOf(o);
       const delayed = isDelayed(o, now);

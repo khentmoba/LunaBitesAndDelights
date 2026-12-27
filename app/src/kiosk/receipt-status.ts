@@ -87,17 +87,18 @@ export function statusCopy(status: OrderStatus, orderType: OrderType): { headlin
   }
 }
 
+const UPDATED_CLOCK = new Intl.DateTimeFormat('en-PH', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Manila',
+});
+
 function formatUpdatedClock(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '';
   // PHT to match the receipt's server TIME row; a device set to another
   // timezone (e.g. an OFW family's phone) must not show a different clock.
-  const time = new Date(ms).toLocaleTimeString('en-PH', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-    timeZone: 'Asia/Manila',
-  });
-  return `Updated ${time}`;
+  return `Updated ${UPDATED_CLOCK.format(new Date(ms))}`;
 }
 
 function errorCodeOf(err: unknown): string {
