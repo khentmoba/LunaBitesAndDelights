@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "astro build",
-    "lint": "eslint",
+    "lint": "eslint --cache",
     "check": "astro check",
     "dev": "astro dev"
   },
