@@ -488,9 +488,9 @@ function fetchLiveConfig(opts: { bypassCache?: boolean } = {}): Promise<MenuConf
     fetchCustomItemPhotos(fetch, ids);
   return fetchPublicMenuConfig(fetch, { throwOnError: true, ...(opts.bypassCache ? { bypassCache: true } : {}) }).then(async (config) => {
     $<HTMLElement>('[data-config-warn]').hidden = true;
-    if (Object.keys(config.items).length > 0 || Object.keys(config.customItems).length > 0) {
-      applyOverridesToMenu(config);
-    }
+    // Always apply, including a verified-empty config: this is what clears
+    // stale overrides/custom cards after staff remove the last one.
+    applyOverridesToMenu(config);
     if (Object.values(config.customItems).some((c) => c.hasImage && !c.imageDataUrl)) {
       try {
         // Fingerprint per slim item: id + updatedAt + hasImage. Ids alone

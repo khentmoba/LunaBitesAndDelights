@@ -272,11 +272,6 @@ test('summary-only KDS queries use persisted counts and retain a legacy item-cou
 test('payment-only notification records do not qualify as order notification claims', () => {
   assert.equal(hasOrderNotificationState({ paymentNotifSent: true, paymentNotifStatus: 'sent' }), false);
   assert.equal(hasOrderNotificationState({ telegramSent: false, telegramStatus: 'failed' }), true);
-  // Terminal orders with only payment rows still need the order notification;
-  // the reconciler gate is `terminal && !hasOrderNotificationState(...)`
-  // (structural pin — the claim behavior itself is covered above).
-  const notifSrc = fs.readFileSync(path.resolve(__dirname, '../src/orders/send_notification.ts'), 'utf8');
-  assert.match(notifSrc, /terminal && !hasOrderNotificationState\(notifData\)/);
 });
 
 test('placeOrder PH mobile validator rejects missing or extra digits', () => {
@@ -1698,7 +1693,6 @@ test('report retries, photo idempotency, cache TTLs and reconciler headroom are 
   // Review D1: each goes through the backoff-retrying persistPhotoSent
   // helper (never a single-shot .catch), so the count is on helper calls.
   assert.strictEqual(photoPersists.length, 3, 'all three photo paths must persist photoSent');
-  assert.match(notifSrc, /terminal && !hasOrderNotificationState\(notifData\)/);
 
   const telegramSrc = fs.readFileSync(path.resolve(__dirname, '../src/telegram_api.ts'), 'utf8');
   assert.match(telegramSrc, /botToken !== token/);

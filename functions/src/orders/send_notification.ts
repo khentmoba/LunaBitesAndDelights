@@ -761,7 +761,6 @@ async function reconcileNotificationBatch(
     concurrency: number;
     budgetMs?: number;
     clock?: () => number;
-    skipBeforeClaim?: (orderDoc: FirebaseFirestore.QueryDocumentSnapshot, notifData: Record<string, any> | undefined) => boolean;
     deliver: (orderDocId: string, orderData: Record<string, any>) => Promise<{ sent: boolean }>;
   },
 ): Promise<{ checked: number; retried: number; sent: number; failed: number }> {
@@ -782,7 +781,6 @@ async function reconcileNotificationBatch(
     const priorAttempts = typeof rawAttempts === 'number' && Number.isFinite(rawAttempts) ? rawAttempts : 0;
     return { orderDoc, notifData, priorAttempts };
   }).filter(({ orderDoc, notifData, priorAttempts }) => {
-    if (opts.skipBeforeClaim?.(orderDoc, notifData)) return false;
     const status = evaluateClaimForKind(spec, notifData, opts.nowMs);
     if (status === 'already-sent' || status === 'failed-permanent') {
       markSettled(spec, db, orderDoc.id, opts.nowMs);
@@ -908,18 +906,13 @@ export async function reconcileMissedOrderNotifications(
   for (const doc of recentDocs) seenDocs.set(doc.id, doc);
   for (const doc of paidDocs) seenDocs.set(doc.id, doc);
   const docs = Array.from(seenDocs.values());
-  const candidates = docs;
 
-  return reconcileNotificationBatch(ORDER_NOTIFICATION_KIND, db, candidates, docs.length, {
+  return reconcileNotificationBatch(ORDER_NOTIFICATION_KIND, db, docs, docs.length, {
     nowMs,
     maxAttempts,
     concurrency,
     budgetMs: opts.budgetMs,
     clock: opts.clock,
-    skipBeforeClaim: (orderDoc, notifData) => {
-      const terminal = orderDoc.data().status === 'Cancelled' || orderDoc.data().status === 'Completed';
-      return terminal && !hasOrderNotificationState(notifData);
-    },
     // Re-check terminal status at deliver time (L1): the scan-time exclusion
     // cannot see an order that completes/cancels between scan and deliver
     // (claim lookups + TTL wait in between), and `notifyOrderOnce` has no

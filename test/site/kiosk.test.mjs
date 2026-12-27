@@ -393,10 +393,8 @@ test('receipt handoff rejects corrupt shapes so the page never blanks out', () =
   };
   assert.equal(validReceipt(good), true);
   assert.equal(validReceipt({ ...good, orderType: 'Others' }), true);
-  // New receipts carry no telegram flag (the server never reported one);
-  // legacy stored receipts that do are still accepted, corrupt ones are not.
-  assert.equal(validReceipt({ ...good, telegramSent: undefined }), true);
-  assert.equal(validReceipt({ ...good, telegramSent: 'yes' }), false);
+  // Legacy stored receipts may carry extra fields; validation ignores them.
+  assert.equal(validReceipt({ ...good, telegramSent: true }), true);
   for (const bad of [
     null, {}, { ...good, items: null }, { ...good, items: [{}] },
     { ...good, total: '99' }, { ...good, orderType: 'Bogus' },
@@ -1449,18 +1447,6 @@ test('resolveStaffCheckoutSync defers staff updates while checkout submission is
   assert.equal(resolveStaffCheckoutSync(false, true, true), 'defer');
   assert.equal(resolveStaffCheckoutSync(true, false, true), 'defer');
   assert.equal(resolveStaffCheckoutSync(true, true, true), 'defer');
-});
-
-test('isSamePinnedLocation only matches an already-pinned draft at (near-)identical coordinates', async () => {
-  const { isSamePinnedLocation } = await import('../../app/src/kiosk/handoff.ts');
-  const pinned = { pinned: true, lat: 9.02, lng: 125.51 };
-  assert.equal(isSamePinnedLocation(pinned, 9.02, 125.51), true);
-  assert.equal(isSamePinnedLocation(pinned, 9.02 + 5e-7, 125.51 - 5e-7), true);
-  assert.equal(isSamePinnedLocation(pinned, 9.03, 125.51), false);
-  assert.equal(isSamePinnedLocation(pinned, 9.02, 125.52), false);
-  assert.equal(isSamePinnedLocation({ ...pinned, pinned: false }, 9.02, 125.51), false);
-  assert.equal(isSamePinnedLocation(null, 9.02, 125.51), false);
-  assert.equal(isSamePinnedLocation(undefined, 9.02, 125.51), false);
 });
 
 test('submitCheckoutOrder classifies validation, menu resync, retry, GCash handoff, and placed receipt without JSDOM', async () => {

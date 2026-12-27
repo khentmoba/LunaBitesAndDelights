@@ -114,9 +114,7 @@ test('verifyCheckoutPayment PAID short-circuit still requires order proof (audit
   const securityMod = require('../lib/util/security');
   const origGetFirestore = firestoreMod.getFirestore;
   const origLimiter = securityMod.enforceFixedWindowRateLimit;
-  const origCheck = securityMod.checkFixedWindowRateLimit;
   securityMod.enforceFixedWindowRateLimit = async () => undefined;
-  securityMod.checkFixedWindowRateLimit = async () => undefined;
   const statusToken = 'A'.repeat(32);
   const orderData = {
     orderId: 'LU-260101-000000-ABC',
@@ -182,7 +180,6 @@ test('verifyCheckoutPayment PAID short-circuit still requires order proof (audit
   } finally {
     firestoreMod.getFirestore = origGetFirestore;
     securityMod.enforceFixedWindowRateLimit = origLimiter;
-    securityMod.checkFixedWindowRateLimit = origCheck;
   }
 });
 
@@ -633,18 +630,18 @@ test('resolvePaymentException is staff-only, marks OPEN resolved, and leaves res
     );
 
     const resolved = await resolvePaymentException.run(asStaff({ sessionId: 'cs_open1' }));
-    assert.deepStrictEqual(resolved, { success: true, status: 'resolved', sessionId: 'cs_open1', count: 1 });
+    assert.deepStrictEqual(resolved, { success: true, status: 'resolved', sessionId: 'cs_open1' });
     const doc = store.get('cs_open1');
     assert.strictEqual(doc.status, 'RESOLVED');
     assert.strictEqual(doc.resolvedBy, 'staff_anna');
     assert.ok(doc.resolvedAt, 'resolvedAt is stamped');
 
     const again = await resolvePaymentException.run(asStaff({ sessionId: 'cs_open1' }));
-    assert.deepStrictEqual(again, { success: true, status: 'already-resolved', sessionId: 'cs_open1', count: 1 });
+    assert.deepStrictEqual(again, { success: true, status: 'already-resolved', sessionId: 'cs_open1' });
     assert.strictEqual(store.get('cs_open1').resolvedBy, 'staff_anna', 'a second resolve keeps the first resolver');
 
     const already = await resolvePaymentException.run(asStaff({ sessionId: 'cs_done1' }));
-    assert.deepStrictEqual(already, { success: true, status: 'already-resolved', sessionId: 'cs_done1', count: 1 });
+    assert.deepStrictEqual(already, { success: true, status: 'already-resolved', sessionId: 'cs_done1' });
     assert.strictEqual(store.get('cs_done1').resolvedBy, 'staff_1', 'pre-resolved doc is untouched');
 
     await assert.rejects(

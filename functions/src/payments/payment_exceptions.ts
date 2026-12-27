@@ -2,6 +2,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import * as logger from 'firebase-functions/logger';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { requireStaffAsync } from '../util/security';
+import { isMissingIndexError } from '../util';
 import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';
 import { FieldValue } from 'firebase-admin/firestore';
 
@@ -349,10 +350,6 @@ export async function countOpenPaymentExceptions(
   db: Pick<FirebaseFirestore.Firestore, 'collection'>,
 ): Promise<{ count: number; capped: boolean }> {
   const col = db.collection(PAYMENT_EXCEPTIONS_COLLECTION);
-  const isMissingIndex = (err: any): boolean =>
-    err?.code === 9 ||
-    err?.code === 'failed-precondition' ||
-    String(err?.message ?? '').toLowerCase().includes('requires an index');
 
   try {
     const agg = await (col as any).where('status', '==', 'OPEN').count().get();
@@ -421,7 +418,7 @@ export async function countOpenPaymentExceptions(
       capped: missingTruncated,
     };
   } catch (err) {
-    if (!isMissingIndex(err)) throw err;
+    if (!isMissingIndexError(err)) throw err;
   }
 
   // P-3: memoize the pre-index fallback scan (same TTL as the indexed
@@ -486,11 +483,9 @@ export const resolvePaymentException = onCall({ timeoutSeconds: 120 }, async (re
   const uid = await requireStaffAsync(request, { failClosedOnInconclusive: true });
   const sessionId = typeof request.data?.sessionId === 'string' ? request.data.sessionId.trim().slice(0, 128) : '';
   if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
-  const count = Number(request.data?.count);
-  const countN = Number.isFinite(count) && count > 0 && count <= 20 ? Math.trunc(count) : 1;
   const outcome = await resolveException(getFirestore(), sessionId, uid);
   if (outcome.status === 'not-found' || outcome.status === 'missing-session') {
     throw new HttpsError('not-found', 'Payment exception not found');
   }
-  return { success: true, status: outcome.status, sessionId, count: countN };
+  return { success: true, status: outcome.status, sessionId };
 });

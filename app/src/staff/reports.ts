@@ -21,7 +21,6 @@ interface Report {
   /** Cache key for the current request. */
   key?: () => string;
   failMsg: string;
-  loadMsg: string;
   /** Markup above the scrolling body that stays put (the lifetime date filter). */
   top?: () => string;
   body: (d: Data) => string;
@@ -194,7 +193,6 @@ export function mountAnalytics(root: HTMLElement, getStaff: () => Staff | null):
       offline: 'Error connecting to server. Please try again.',
     }),
     failMsg: 'Failed to load analytics.',
-    loadMsg: 'Could not load analytics',
     body: (d) => {
       const breakdown = rec(d.breakdown);
       const rev = (k: string) => int(rec(breakdown[k]).revenue);
@@ -305,7 +303,6 @@ export function mountLifetime(root: HTMLElement, getStaff: () => Staff | null): 
       offline: 'Error connecting to server. Please try again.',
     }),
     failMsg: 'Failed to load report.',
-    loadMsg: 'Could not load report',
     top: () =>
       `<nav class="lfilter" aria-label="Date range"><div class="lfilter__row">${PRESETS.map(([id, text]) => `<button type="button" class="lchip${id === preset ? ' lchip--on' : ''}" data-act="preset" data-preset="${id}" aria-pressed="${id === preset}">${text}</button>`).join('')}</div></nav>`,
     onClick: (t, reload) => {

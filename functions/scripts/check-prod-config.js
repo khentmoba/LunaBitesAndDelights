@@ -155,15 +155,15 @@ async function main() {
   }));
   const { declaredIndexes, declaredTtl, issues: declaredIssues } = declaredFirestoreIndexes();
   const ttlOverrides = [];
-  for (const collectionGroup of declaredTtl) {
+  for (const { collectionGroup, fieldPath } of declaredTtl) {
     try {
       const field = await getJson(
-        `${FIRESTORE_API}/projects/${PROJECT_ID}/databases/(default)/collectionGroups/${encodeURIComponent(collectionGroup)}/fields/expireAt`,
+        `${FIRESTORE_API}/projects/${PROJECT_ID}/databases/(default)/collectionGroups/${encodeURIComponent(collectionGroup)}/fields/${encodeURIComponent(fieldPath)}`,
         token,
       );
-      ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: isTtlLive(field) });
+      ttlOverrides.push({ collectionGroup, fieldPath, ttl: isTtlLive(field) });
     } catch {
-      ttlOverrides.push({ collectionGroup, fieldPath: 'expireAt', ttl: false });
+      ttlOverrides.push({ collectionGroup, fieldPath, ttl: false });
     }
   }
 
@@ -251,9 +251,11 @@ function declaredFirestoreIndexes(indexesPath = INDEXES_PATH) {
         .map((f) => `${f.fieldPath}:${f.order || f.arrayConfig || 'ASCENDING'}`),
     }));
     const declaredTtl = (Array.isArray(parsed.fieldOverrides) ? parsed.fieldOverrides : [])
-      .filter((o) => o.ttl === true)
-      .map((o) => o.collectionGroup)
-      .filter(Boolean);
+      .filter((o) => o.ttl === true && o.collectionGroup)
+      .map((o) => ({
+        collectionGroup: o.collectionGroup,
+        fieldPath: typeof o.fieldPath === 'string' && o.fieldPath ? o.fieldPath : 'expireAt',
+      }));
     return { declaredIndexes, declaredTtl, issues: [] };
   } catch (err) {
     return {
@@ -297,11 +299,13 @@ function evaluateFirestoreIndexHealth(report, declared) {
   const liveTtl = new Set(
     (report?.ttlOverrides || [])
       .filter((o) => o.ttl === true)
-      .map((o) => o.collectionGroup),
+      .map((o) => `${o.collectionGroup}|${o.fieldPath || 'expireAt'}`),
   );
-  for (const collectionGroup of declared.declaredTtl || []) {
-    if (!liveTtl.has(collectionGroup)) {
-      issues.push(`Declared Firestore TTL override for ${collectionGroup}.expireAt is not live in production — expireAt-bearing docs will not be deleted; deploy with 'firebase deploy --only firestore:indexes'`);
+  for (const declaredTtl of declared.declaredTtl || []) {
+    const collectionGroup = typeof declaredTtl === 'string' ? declaredTtl : declaredTtl.collectionGroup;
+    const fieldPath = typeof declaredTtl === 'string' ? 'expireAt' : (declaredTtl.fieldPath || 'expireAt');
+    if (!liveTtl.has(`${collectionGroup}|${fieldPath}`)) {
+      issues.push(`Declared Firestore TTL override for ${collectionGroup}.${fieldPath} is not live in production — TTL-bearing docs will not be deleted; deploy with 'firebase deploy --only firestore:indexes'`);
     }
   }
   return issues;

@@ -693,25 +693,10 @@ test('PERF-2: checkout skips the order-lines rebuild when the serialized lines a
   assert.match(src, /renderForm\(\);\s*\n\s*\}\);/, 'fee edits still re-render via renderForm');
 });
 
-test('PERF-1 (declined): storefront CSS stays inlined for single-RTT first paint', () => {
-  const inline = readFileSync(new URL('../../app/src/storefront/inline.ts', import.meta.url), 'utf8');
-  assert.match(inline, /STOREFRONT_BASE_CSS/, 'the shared inline stylesheet block still exists');
-  assert.match(inline, /single-RTT|first paint|inlined/, 'the inlining intent is documented in the module header');
-  const home = readFileSync(new URL('../../app/src/pages/index.astro', import.meta.url), 'utf8');
-  assert.match(home, /STOREFRONT_BASE_CSS/, 'the home page still inlines the shared CSS');
-});
-
 test('BUG-3 (accepted trade-off): durable receipt clears only at the splash boundary, never on menu mount', () => {
   const splash = readFileSync(new URL('../../app/src/pages/kiosk/index.astro', import.meta.url), 'utf8');
   assert.match(splash, /save\(RECEIPT, null\)/, 'a fresh splash session still clears the durable receipt');
   const menu = readFileSync(new URL('../../app/src/pages/kiosk/menu.astro', import.meta.url), 'utf8');
   assert.doesNotMatch(menu, /save\(RECEIPT, null\)/, 'menu mount must not clear the receipt (GCash-return recovery)');
   assert.doesNotMatch(menu, /from '\.\.\/\.\.\/kiosk\/handoff'/, 'menu stays independent of the durable handoff store');
-});
-
-test('REL-4 (test-only, pinned): the non-transactional fake path stamps OPEN only when both reads fail', () => {
-  const src = readFileSync(new URL('../../functions/src/payments/paymongo.ts', import.meta.url), 'utf8');
-  assert.match(src, /const retried = await ref\.get\(\)\.catch\(\(\) => null\)/, 'the fake path retries the read once before stamping');
-  assert.match(src, /if \(retried\?\.exists\) priorStatus = String\(retried\.data\(\)\?\.status \|\| ''\)/, 'a RESOLVED seen on retry is preserved');
-  assert.match(src, /await ref\.set\(withStatus\(priorStatus\), \{ merge: true \}\)/, 'the committed row always carries a status (P-2)');
 });

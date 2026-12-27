@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  declaredFirestoreIndexes,
+  evaluateFirestoreIndexHealth,
   evaluateProdConfigHealth,
   evaluateSecretManagerHealth,
   evaluateStaffPinPepperHealth,
@@ -9,6 +11,9 @@ const {
   isTtlLive,
   missingRequiredReferrers,
 } = require('../scripts/check-prod-config');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const SA = '379163254734-compute@developer.gserviceaccount.com';
 
@@ -245,6 +250,29 @@ test('evaluateProdConfigHealth flags missing composite indexes and TTL overrides
   // No declared set (legacy callers/tests) keeps the previous behavior.
   const legacy = evaluateProdConfigHealth({ ...base });
   assert.equal(legacy.ok, true);
+});
+
+test('declaredFirestoreIndexes preserves TTL fieldPath and health checks that field', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luna-indexes-'));
+  const file = path.join(dir, 'firestore.indexes.json');
+  fs.writeFileSync(file, JSON.stringify({
+    indexes: [],
+    fieldOverrides: [{ collectionGroup: 'sessions', fieldPath: 'purgeAt', ttl: true }],
+  }));
+  try {
+    const declared = declaredFirestoreIndexes(file);
+    assert.deepEqual(declared.declaredTtl, [{ collectionGroup: 'sessions', fieldPath: 'purgeAt' }]);
+    const missing = evaluateFirestoreIndexHealth({
+      ttlOverrides: [{ collectionGroup: 'sessions', fieldPath: 'expireAt', ttl: true }],
+    }, declared);
+    assert.ok(missing.some((issue) => /sessions\.purgeAt/.test(issue)), 'checks the declared fieldPath, not hardcoded expireAt');
+    const live = evaluateFirestoreIndexHealth({
+      ttlOverrides: [{ collectionGroup: 'sessions', fieldPath: 'purgeAt', ttl: true }],
+    }, declared);
+    assert.deepEqual(live, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('evaluateSecretManagerHealth flags missing or disabled required secrets (D1)', () => {

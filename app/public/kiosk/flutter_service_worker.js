@@ -4,7 +4,7 @@
 // re-checks that URL on the next visit, finds this file, and installs it:
 // it clears the Flutter caches, unregisters itself, and reloads open kiosk
 // tabs so they load the TypeScript pages straight from the network.
-// The TypeScript kiosk registers no service worker of its own.
+// The TypeScript kiosk registers /kiosk/kiosk-sw.js for the same scope.
 self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('activate', (event) => {
