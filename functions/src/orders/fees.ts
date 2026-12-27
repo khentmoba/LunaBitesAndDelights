@@ -1,6 +1,6 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import { requireStaffAsync, validDocId, enforceFixedWindowRateLimit, stripLoneSurrogates } from '../util/security';
 import { finiteNumber } from '../util';
 import { KDS_COLLECTION, buildKdsMirrorWrite, isOrderVisibleInKds } from './kds';

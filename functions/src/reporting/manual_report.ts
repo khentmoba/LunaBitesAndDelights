@@ -7,7 +7,7 @@ import { phtDateLabel } from '../util';
 import { requireStaffAsync, enforceFixedWindowRateLimit } from '../util/security';
 import { isValidCalendarDate } from './lifetime_report';
 import { persistDocWithBackoff } from '../orders/send_notification';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 
 const MANUAL_REPORT_WINDOW_MS = 5 * 60 * 1000;
 const MANUAL_REPORT_MAX = 2;

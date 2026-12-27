@@ -1,7 +1,7 @@
 import { HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import * as crypto from 'crypto';
 import { promisify } from 'util';
 

@@ -1,5 +1,5 @@
 import { getFirestore } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions/v2';
+import * as logger from 'firebase-functions/logger';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { requireStaffAsync } from '../util/security';
 import { PAYMENT_EXCEPTIONS_COLLECTION, resolveException } from './paymongo';

@@ -2186,3 +2186,22 @@ test('buildStatusUpdate preserves an existing cancellationReason on duplicate Ca
   );
   assert.equal(buildStatusUpdate({ status: 'Preparing' }, 'Preparing', ''), null);
 });
+
+test('functions source avoids the firebase-functions v2 barrel to keep cold starts small', () => {
+  const srcRoot = path.resolve(__dirname, '../src');
+  const offenders = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.ts')) {
+        const text = fs.readFileSync(full, 'utf8');
+        if (/from ['"]firebase-functions['"]|from ['"]firebase-functions\/v2['"]/.test(text)) {
+          offenders.push(path.relative(srcRoot, full));
+        }
+      }
+    }
+  };
+  walk(srcRoot);
+  assert.deepEqual(offenders, [], 'use deep imports (firebase-functions/logger, firebase-functions/v2/options) instead of the barrel');
+});

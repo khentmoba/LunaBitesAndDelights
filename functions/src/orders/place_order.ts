@@ -1,6 +1,6 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 import * as crypto from 'crypto';
 import { phtDateLabel } from '../util';
 import { cleanStr, optStr, clientIpFromRequest, enforceFixedWindowRateLimit, releaseWindowSlot, verifySessionNotRevoked } from '../util/security';

@@ -7,7 +7,7 @@ import { sendToAll, escapeMd, isPermanentTelegramError } from '../telegram_api';
 import { phtDateLabel } from '../util';
 import { telegramToken, telegramChatIds } from '../secrets';
 import { persistDocWithBackoff } from '../orders/send_notification';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 
 const DAILY_REPORTS_SENT_COLLECTION = 'daily_reports_sent';
 // The lease must outlive one invocation (120s configured timeout) so a

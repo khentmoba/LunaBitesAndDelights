@@ -1,5 +1,5 @@
 import { telegramToken, telegramChatIds } from './secrets';
-import { logger } from 'firebase-functions';
+import * as logger from 'firebase-functions/logger';
 
 export interface TelegramClient {
   sendMessage(chatId: string, text: string, opts?: Record<string, any>): Promise<unknown>;
