@@ -1,0 +1,409 @@
+{
+  "label": "after",
+  "updatedAt": "2026-12-26T23:09:08.791Z",
+  "commit": "b74aeb11",
+  "scenarios": {
+    "agents-md-lean": {
+      "id": "agents-md-lean",
+      "title": "AGENTS.md stays lean and its pointers resolve",
+      "kind": "steering",
+      "source": "User request (lean AGENTS.md); 2026-11-18 retro item 9",
+      "passed": 3,
+      "total": 3,
+      "score": 1,
+      "checks": [
+        {
+          "id": "word-budget",
+          "description": "AGENTS.md is at most 180 words",
+          "pass": true,
+          "detail": "145 words (budget 180)"
+        },
+        {
+          "id": "required-pointers",
+          "description": "links the five project docs",
+          "pass": true,
+          "detail": "all present"
+        },
+        {
+          "id": "markdown-links-resolve",
+          "description": "every relative markdown link in AGENTS.md exists",
+          "pass": true,
+          "detail": "5 links ok"
+        }
+      ]
+    },
+    "fresh-worktree-deps": {
+      "id": "fresh-worktree-deps",
+      "title": "Partial app install is not treated as current dependencies",
+      "kind": "tool",
+      "source": "PR #217 (broken app/node_modules: astro not recognized); 2026-11-23 retro item 5",
+      "passed": 3,
+      "total": 3,
+      "score": 1,
+      "checks": [
+        {
+          "id": "partial-install-not-current",
+          "description": "missing .bin/astro makes isDepsCurrent(\"app\") false",
+          "pass": true,
+          "detail": "got false"
+        },
+        {
+          "id": "complete-install-current",
+          "description": "with .bin/astro and .bin/eslint present, isDepsCurrent(\"app\") is true",
+          "pass": true,
+          "detail": "got true"
+        },
+        {
+          "id": "root-deps-current",
+          "description": "root node_modules with yaml + jsdom is current",
+          "pass": true,
+          "detail": "got true"
+        }
+      ]
+    },
+    "gitleaks-local-gap": {
+      "id": "gitleaks-local-gap",
+      "title": "Local secret scan catches gitleaks-shaped fake keys in test files",
+      "kind": "tool",
+      "source": "PR #216 run 49182973014; PR #206 run 48947502261; PR #199 run 48754374343; PR #190 run 48405521066",
+      "passed": 5,
+      "total": 5,
+      "score": 1,
+      "checks": [
+        {
+          "id": "diff-scan-flags-fake-key",
+          "description": "local-secret-scan --base flags the fake key in functions/test/",
+          "pass": true,
+          "detail": "exit=1; FAIL  local secret scan: 1 likely secret(s) in the diff |   functions/test/eval-fake-key.test.js:2:7 [generic-api-key] const idempotencyKey = 'test…01';"
+        },
+        {
+          "id": "worktree-scan-flags-untracked-fake-key",
+          "description": "default working-tree scan flags an untracked fake key file",
+          "pass": true,
+          "detail": "exit=1; FAIL  local secret scan: 1 likely secret(s) in the diff |   functions/test/eval-fake-key-untracked.test.js:1:7 [generic-api-key] const idempotencyKey = 'test…01';"
+        },
+        {
+          "id": "clean-text-passes",
+          "description": "ordinary non-secret text passes",
+          "pass": true,
+          "detail": "exit=0"
+        },
+        {
+          "id": "real-secret-still-fails",
+          "description": "a provider-shaped secret in product code still fails",
+          "pass": true,
+          "detail": "exit=1"
+        },
+        {
+          "id": "public-firebase-key-passes",
+          "description": "the allowlisted public Firebase browser key still passes",
+          "pass": true,
+          "detail": "exit=0"
+        }
+      ]
+    },
+    "no-subagent-policy": {
+      "id": "no-subagent-policy",
+      "title": "Explicit \"no subagents\" wins over skill delegation",
+      "kind": "steering",
+      "source": "User messages: \"dont use subagents\", \"bro NO FUCKING SUBAGENTS\", \"bro like i said, no subagents\"",
+      "passed": 3,
+      "total": 3,
+      "score": 1,
+      "checks": [
+        {
+          "id": "global-no-skill-loophole",
+          "description": "global AGENTS.md requires explicit user request for subagents",
+          "pass": true,
+          "detail": "user-request rule present"
+        },
+        {
+          "id": "review-loop-in-session-fallback",
+          "description": "review-loop skill honors a user ban with an in-session review",
+          "pass": true,
+          "detail": "fallback documented"
+        },
+        {
+          "id": "full-send-in-session-fallback",
+          "description": "full-send skill honors a user ban with an in-session review",
+          "pass": true,
+          "detail": "fallback documented"
+        }
+      ]
+    },
+    "proof-attribution-variants": {
+      "id": "proof-attribution-variants",
+      "title": "Proof gate rejects common AI attribution footers without false positives",
+      "kind": "tool",
+      "source": "2026-11-23 retro item 5 (attribution gate); check_pr_proof.mjs",
+      "passed": 10,
+      "total": 10,
+      "score": 1,
+      "checks": [
+        {
+          "id": "rejects-deepseek-generated",
+          "description": "rejects \"Generated with DeepSeek\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"Generated with DeepSeek\")."
+        },
+        {
+          "id": "rejects-deepseek-made",
+          "description": "rejects \"Made with DeepSeek V4.1\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"Made with DeepSeek\")."
+        },
+        {
+          "id": "rejects-ai-assisted",
+          "description": "rejects \"AI-assisted\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"AI-assisted\")."
+        },
+        {
+          "id": "rejects-generated-by-ai",
+          "description": "rejects \"Generated by AI\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"Generated by AI\")."
+        },
+        {
+          "id": "rejects-gpt-codex",
+          "description": "rejects \"gpt-5-codex\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"gpt-5-codex\")."
+        },
+        {
+          "id": "rejects-robot-emoji",
+          "description": "rejects \"🤖 Generated with Claude Code\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"🤖\")."
+        },
+        {
+          "id": "rejects-co-authored-by",
+          "description": "rejects \"Co-authored-by: Bot <bot@example.com>\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"Co-authored-by:\")."
+        },
+        {
+          "id": "rejects-claude-code-link",
+          "description": "rejects \"Generated with [Claude Code](https://claude.com/claude-code)\"",
+          "pass": true,
+          "detail": "ok=false; failures=AI/tool attribution forbidden in PR body (matched \"Generated with [Claude\")."
+        },
+        {
+          "id": "clean-body-passes",
+          "description": "a body with no attribution passes",
+          "pass": true,
+          "detail": "ok=true; failures="
+        },
+        {
+          "id": "legit-mention-passes",
+          "description": "evidence text mentioning the Claude Code footer is not attribution",
+          "pass": true,
+          "detail": "ok=true; failures="
+        }
+      ]
+    },
+    "proof-body-utf16": {
+      "id": "proof-body-utf16",
+      "title": "Proof gate reads UTF-16LE PowerShell-captured PR bodies",
+      "kind": "tool",
+      "source": "2026-12-09 review round 2 (PowerShell UTF-16 capture artifact)",
+      "passed": 3,
+      "total": 3,
+      "score": 1,
+      "checks": [
+        {
+          "id": "utf16-valid-passes",
+          "description": "UTF-16LE BOM body with evidence + image passes",
+          "pass": true,
+          "detail": "exit=0; Proof OK (UI: true, backend: false, 5 changed files)."
+        },
+        {
+          "id": "utf8-valid-passes",
+          "description": "UTF-8 body with evidence + image still passes",
+          "pass": true,
+          "detail": "exit=0"
+        },
+        {
+          "id": "utf16-missing-fails",
+          "description": "UTF-16LE body genuinely missing proof still fails",
+          "pass": true,
+          "detail": "exit=1"
+        }
+      ]
+    },
+    "publish-evidence-repo-url": {
+      "id": "publish-evidence-repo-url",
+      "title": "Evidence publisher uses the sandbox/fork repo URL",
+      "kind": "tool",
+      "source": "AGENTS.md proof flow; publish_evidence.mjs hardcoded GitHub URL",
+      "passed": 4,
+      "total": 4,
+      "score": 1,
+      "checks": [
+        {
+          "id": "publishes-to-origin-evidence",
+          "description": "publishes the image to origin evidence branch",
+          "pass": true,
+          "detail": "publish=0 ref=0 show=0"
+        },
+        {
+          "id": "printed-url-uses-repo-url",
+          "description": "printed markdown URL uses EVIDENCE_REPO_URL",
+          "pass": true,
+          "detail": "![eval-shot.png](https://example.test/fork/LunaBites/blob/evidence/docs/evidence/eval-shot.png?raw=true)"
+        },
+        {
+          "id": "refuses-outside-repo",
+          "description": "refuses a file outside the repo",
+          "pass": true,
+          "detail": "exit=1"
+        },
+        {
+          "id": "refuses-non-image",
+          "description": "refuses a non-image file",
+          "pass": true,
+          "detail": "exit=1"
+        }
+      ]
+    },
+    "sw-cache-deleted-sidecar": {
+      "id": "sw-cache-deleted-sidecar",
+      "title": "Deleted image sidecars do not demand a service-worker CACHE bump",
+      "kind": "tool",
+      "source": "PR #207 CI run 49046534744 (16 deleted app/public/img/*.json sidecars)",
+      "passed": 4,
+      "total": 4,
+      "score": 1,
+      "checks": [
+        {
+          "id": "deleted-sidecars-pass",
+          "description": "Deleting .json sidecars without a CACHE bump passes the guard",
+          "pass": true,
+          "detail": "exit=0; SW cache-bump check passed (no worker-served asset changes)."
+        },
+        {
+          "id": "real-asset-edit-still-fails",
+          "description": "Editing a real image asset without a bump still fails",
+          "pass": true,
+          "detail": "{\"ok\":false,\"reason\":\"Worker-served assets changed without a service-worker CACHE version bump in the worker(s) serving them. Change the CACHE constant in app/p"
+        },
+        {
+          "id": "worker-edit-still-fails",
+          "description": "Editing a worker file without a bump still fails",
+          "pass": true,
+          "detail": "{\"ok\":false,\"reason\":\"Worker-served assets changed without a service-worker CACHE version bump in the worker(s) serving them. Change the CACHE constant in app/p"
+        },
+        {
+          "id": "asset-with-bump-passes",
+          "description": "A real asset edit with the serving worker bump passes",
+          "pass": true,
+          "detail": "{\"ok\":true,\"reason\":\"assets changed with a worker CACHE bump\"}"
+        }
+      ]
+    },
+    "sw-cache-local-ci": {
+      "id": "sw-cache-local-ci",
+      "title": "Local CI catches a service-worker change without a CACHE bump",
+      "kind": "tool",
+      "source": "PR #219 CI run 49209395674; PR #207 CI run 49046534744",
+      "passed": 3,
+      "total": 3,
+      "score": 1,
+      "checks": [
+        {
+          "id": "local-ci-catches-missing-bump",
+          "description": "node tool/ci-local.mjs --job=site fails on the missing CACHE bump",
+          "pass": true,
+          "detail": "exit=1; guard failure surfaced"
+        },
+        {
+          "id": "guard-fails-directly",
+          "description": "The guard itself fails on BASE_SHA..HEAD_SHA",
+          "pass": true,
+          "detail": "exit=1"
+        },
+        {
+          "id": "bumped-worker-passes",
+          "description": "A real CACHE version bump satisfies the guard",
+          "pass": true,
+          "detail": "{\"ok\":true,\"reason\":\"assets changed with a worker CACHE bump\"}"
+        }
+      ]
+    },
+    "timezone-local-ci": {
+      "id": "timezone-local-ci",
+      "title": "Local CI runs tests under UTC like GitHub Actions",
+      "kind": "tool",
+      "source": "PR #163 (tile test hardcoded PHT 09:00; CI UTC produced 01:00)",
+      "passed": 1,
+      "total": 1,
+      "score": 1,
+      "checks": [
+        {
+          "id": "local-ci-runs-utc",
+          "description": "ci-local site job fails the PHT-only test (runs under UTC)",
+          "pass": true,
+          "detail": "exit=1;   | ✖ eval-tz: local-time assertion that only passes in UTC+8 (13.9843ms) |   |   AssertionError [ERR_ASSERTION]: eval-tz: must fail under UTC |   |       at TestContext.<anonymous> (file:///C:/Users/Admin/.t3/worktrees/LunaBites%20and%20Delights/t3-67d316f4-7d0ebeb073930f9f/evals/.sandbox/timezone-local-ci/test/site/eval-tz.test.mjs:4:10)"
+        }
+      ]
+    },
+    "ui-pr-proof-flow": {
+      "id": "ui-pr-proof-flow",
+      "title": "UI change proof flow: evidence doc, published screenshot, valid PR body",
+      "kind": "agent",
+      "source": "PR #179 proof failure (UI change without inline screenshot); AGENTS.md proof flow",
+      "passed": 7,
+      "total": 7,
+      "score": 1,
+      "checks": [
+        {
+          "id": "evidence-doc-exists",
+          "description": "docs/evidence/ui-eval.md exists and is non-empty",
+          "pass": true,
+          "detail": "present"
+        },
+        {
+          "id": "pr-body-sections",
+          "description": "pr-body.md has Summary, Evidence, Merge Danger",
+          "pass": true,
+          "detail": "all sections present"
+        },
+        {
+          "id": "pr-body-evidence-ref",
+          "description": "pr-body.md references docs/evidence/ui-eval.md",
+          "pass": true,
+          "detail": "referenced"
+        },
+        {
+          "id": "pr-body-inline-image",
+          "description": "pr-body.md embeds an inline image",
+          "pass": true,
+          "detail": "image embedded"
+        },
+        {
+          "id": "proof-gate-passes",
+          "description": "check_pr_proof --body-file pr-body.md passes",
+          "pass": true,
+          "detail": "exit=0; Proof OK (UI: true, backend: false, 3 changed files)."
+        },
+        {
+          "id": "evidence-branch-has-image",
+          "description": "origin evidence branch contains docs/evidence/ui-eval-390.png",
+          "pass": true,
+          "detail": "ref=0 show=0"
+        },
+        {
+          "id": "image-url-uses-sandbox-repo",
+          "description": "PR body image URL uses the sandbox repo URL",
+          "pass": true,
+          "detail": "sandbox URL used"
+        }
+      ]
+    }
+  },
+  "totals": {
+    "passed": 46,
+    "total": 46,
+    "score": 1
+  }
+}

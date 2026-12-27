@@ -11,11 +11,12 @@
 //   npm run ci -- --install            # force-run `npm ci` steps even if node_modules is current
 //   npm run ci -- --setup-only         # ensure node_modules installed in ., app, functions (in parallel)
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyNodeModules } from './verify-node-modules.mjs';
+import { decodeBodyBuffer } from './check_pr_proof.mjs';
 import { appEmuNeedsBuild, functionsNeedBuild } from './e2e.mjs';
 
 const require = createRequire(import.meta.url);
@@ -31,9 +32,26 @@ const bash =
 
 const REQUIRED_MARKER_PACKAGES = {
   '.': ['yaml', 'jsdom'],
-  app: ['astro'],
-  functions: ['firebase-admin'],
+  app: ['astro', 'eslint'],
+  functions: ['firebase-admin', 'typescript', 'eslint'],
 };
+
+// The package directory can exist while the install is incomplete (PR #217:
+// `astro` directory present, `.bin/astro` shim missing -> `astro: not
+// recognized`). Check the binaries the scripts actually invoke.
+const REQUIRED_MARKER_BINS = {
+  app: ['astro', 'eslint'],
+  functions: ['tsc', 'eslint'],
+};
+
+/** True when <dir>/node_modules is a symlink/junction (sandbox or shared install). */
+export function isLinkedNodeModules(dir, rootDir = root) {
+  try {
+    return lstatSync(join(rootDir, dir, 'node_modules')).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
 
 /** True when <dir>/node_modules/.package-lock.json exists and is at least as new as <dir>/package-lock.json. */
 export function isDepsCurrent(dir, rootDir = root) {
@@ -47,9 +65,13 @@ export function isDepsCurrent(dir, rootDir = root) {
   // interrupted `npm ci` (AV lock / ENOTEMPTY on Windows) can leave the
   // marker behind while packages like `jsdom` are missing, and the next
   // step then fails with a misleading ERR_MODULE_NOT_FOUND cascade.
-  // Verify the marker packages this repo's tooling actually imports.
+  // Verify the marker packages and binaries this repo's tooling actually uses.
   for (const pkg of REQUIRED_MARKER_PACKAGES[dir] ?? []) {
     if (!existsSync(join(rootDir, dir, 'node_modules', pkg))) return false;
+  }
+  for (const bin of REQUIRED_MARKER_BINS[dir] ?? []) {
+    const base = join(rootDir, dir, 'node_modules', '.bin', bin);
+    if (!existsSync(base) && !existsSync(`${base}.cmd`)) return false;
   }
   try {
     return statSync(marker).mtimeMs >= statSync(lock).mtimeMs - 1000;
@@ -186,6 +208,12 @@ export async function runLocalSecretScanFallback(verbose = false) {
 
 async function ensureRootDeps() {
   if (isDepsCurrent('.')) return;
+  if (isLinkedNodeModules('.')) {
+    console.error(
+      'Refusing to run npm ci: ./node_modules is a symlink/junction (sandbox or shared install). Install in the target checkout or remove the link.',
+    );
+    process.exit(1);
+  }
   console.log('▶ Bootstrapping root node_modules (npm ci)...');
   // Through runStep (per-step timeout + tree kill) instead of an unbounded
   // execFileSync: a stalled registry/network would otherwise hang the whole
@@ -229,7 +257,11 @@ function printHelp() {
   --no-evidence        do not write .ci-local.txt
   --write-evidence     write .ci-local.txt (default)
   --verbose, -v        stream step output
-  --help, -h           show this help`);
+  --help, -h           show this help
+
+PR-context steps (SW cache-bump guard, proof check) resolve BASE_SHA/HEAD_SHA
+from the local branch. The proof check reads PR_BODY_FILE or ./pr-body.md when
+present; otherwise it is skipped and reported as needing PR context.`);
 }
 
 /** Every `run:` step per job, with the directory CI runs it in. */
@@ -260,6 +292,74 @@ export function unresolvedEnv(env = {}) {
     .map(([k]) => k);
 }
 
+/**
+ * Local stand-in for the PR context GitHub injects. The SW cache-bump guard
+ * and proof check used to be skipped locally as "needs PR context", so a
+ * missing CACHE bump or proof passed `npm run ci` and failed CI (PR #219,
+ * PR #179). Resolve the git range from the local branch; PR_BODY comes from
+ * PR_BODY_FILE or pr-body.md when present, otherwise the proof step stays
+ * honestly skipped.
+ */
+export function localPrContext() {
+  const gitOut = (args) => {
+    try {
+      return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      return '';
+    }
+  };
+  const head = gitOut(['rev-parse', 'HEAD']);
+  let base = gitOut(['merge-base', 'origin/main', 'HEAD']);
+  if (!base) base = gitOut(['merge-base', 'main', 'HEAD']);
+  if (!base) base = gitOut(['rev-parse', 'HEAD~1']);
+  const dirty = gitOut(['status', '--porcelain']) !== '';
+  const changed = new Set();
+  if (base) {
+    const range = dirty ? base : `${base}...${head}`;
+    for (const line of gitOut(['diff', '--name-only', range]).split(/\r?\n/)) {
+      if (line.trim()) changed.add(line.trim());
+    }
+  }
+  if (dirty) {
+    for (const args of [
+      ['diff', '--name-only'],
+      ['diff', '--cached', '--name-only'],
+      ['ls-files', '--others', '--exclude-standard'],
+    ]) {
+      for (const line of gitOut(args).split(/\r?\n/)) {
+        if (line.trim()) changed.add(line.trim());
+      }
+    }
+  }
+  let prBody;
+  const bodyFile = process.env.PR_BODY_FILE || (existsSync(join(root, 'pr-body.md')) ? join(root, 'pr-body.md') : '');
+  if (bodyFile && existsSync(bodyFile)) {
+    try {
+      prBody = decodeBodyBuffer(readFileSync(bodyFile));
+    } catch {
+      // Leave PR_BODY unresolved; the proof step stays skipped.
+    }
+  }
+  return { base, head: dirty ? 'WORKTREE' : head, changed: [...changed].sort(), dirty, prBody };
+}
+
+/** Resolve GitHub-expression step env from local context; report what is still missing. */
+export function resolveStepEnv(env = {}, context = {}) {
+  const resolved = {};
+  const unresolved = [];
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v !== 'string' || !v.includes('${{')) {
+      resolved[k] = v;
+      continue;
+    }
+    if (k === 'BASE_SHA' && context.base) resolved[k] = context.base;
+    else if (k === 'HEAD_SHA' && context.head) resolved[k] = context.head;
+    else if (k === 'PR_BODY' && typeof context.prBody === 'string') resolved[k] = context.prBody;
+    else unresolved.push(k);
+  }
+  return { env: resolved, unresolved };
+}
+
 function killTree(child) {
   if (!child.pid) return;
   if (process.platform === 'win32') {
@@ -285,7 +385,9 @@ function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP
       for (const line of chunk.toString().split(/\r?\n/)) if (line.trim()) tail.push(line);
       tail.splice(0, Math.max(0, tail.length - 40));
     };
-    const stepEnv = { ...process.env, CI: '1' };
+    // GitHub Actions runs in UTC; inherit the developer's local TZ and a
+    // PHT-only test passes locally then fails CI (PR #163).
+    const stepEnv = { ...process.env, CI: '1', TZ: 'UTC' };
     for (const [k, v] of Object.entries(env)) {
       if (typeof v === 'string' && v.includes('${{')) continue;
       stepEnv[k] = String(v);
@@ -339,7 +441,7 @@ async function runStepWithPortRetry(step, opts) {
   return res;
 }
 
-async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit = false, installLocks }) {
+async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit = false, installLocks, context }) {
   const jobLines = ['', `## ${j.job}`];
   let failed = 0;
   let skipped = 0;
@@ -353,6 +455,12 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
         jobLines.push(`SKIP  ${s.name} (${s.cwd}) ${reason}`);
         skipped++;
         continue;
+      }
+      if (isLinkedNodeModules(s.cwd)) {
+        jobLines.push(`FAIL  ${s.name} (${s.cwd}) node_modules is a symlink/junction; refusing to run npm ci (would delete the target)`);
+        console.log(`FAIL  ${j.job} › ${s.name} (${s.cwd}) linked node_modules; refusing npm ci`);
+        failed++;
+        break;
       }
       if (installLocks.has(s.cwd)) {
         // Another parallel lane is already running `npm ci` in this directory;
@@ -394,7 +502,8 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
       }
       continue;
     }
-    const needsContext = unresolvedEnv(s.env);
+    const resolved = resolveStepEnv(s.env, context);
+    const needsContext = resolved.unresolved;
     if (needsContext.length) {
       // Running this step locally with empty env would pass vacuously and give
       // false assurance that the real PR gate was checked.
@@ -408,8 +517,8 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
     const t0 = Date.now();
     const stepOpts = { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) };
     const stepPromise = isNpmCi
-      ? runNpmCiWithRetry(s.run, s.cwd, s.env, stepOpts)
-      : runStepWithPortRetry(s, stepOpts);
+      ? runNpmCiWithRetry(s.run, s.cwd, resolved.env, stepOpts)
+      : runStepWithPortRetry({ ...s, env: resolved.env }, stepOpts);
     if (isNpmCi) installLocks.set(s.cwd, stepPromise);
     const { code, tail } = await stepPromise;
     const secs = ((Date.now() - t0) / 1000).toFixed(0);
@@ -490,6 +599,15 @@ async function prepareInstalls(jobs, { noInstall, forceInstall, verbose, timeout
       installs.set(dir, { skipped: true, reason: 'up-to-date' });
       return;
     }
+    if (isLinkedNodeModules(dir)) {
+      installs.set(dir, {
+        skipped: false,
+        code: 1,
+        tail: [`${dir}/node_modules is a symlink/junction; refusing to run npm ci (would delete the target)`],
+        secs: '0',
+      });
+      return;
+    }
     const t0 = Date.now();
     const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose, timeoutMs });
     installs.set(dir, { skipped: false, code: res.code, tail: res.tail, secs: ((Date.now() - t0) / 1000).toFixed(0) });
@@ -547,7 +665,7 @@ export function prebuildFailureForStep(j, s, shared) {
   return null;
 }
 
-async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, shared) {
+async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit, context }, shared) {
   const jobLines = ['', `## ${j.job}`];
   let failed = 0;
   let skipped = 0;
@@ -618,7 +736,8 @@ async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, 
           consoleExtra: ' [local fallback]',
         });
       }
-      const needsContext = unresolvedEnv(s.env);
+      const resolved = resolveStepEnv(s.env, context);
+      const needsContext = resolved.unresolved;
       if (needsContext.length) {
         return record(s, {
           code: 0,
@@ -629,7 +748,7 @@ async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, 
         });
       }
       const t0 = Date.now();
-      const { code, tail } = await runStepWithPortRetry(s, {
+      const { code, tail } = await runStepWithPortRetry({ ...s, env: resolved.env }, {
         verbose,
         timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }),
       });
@@ -689,7 +808,7 @@ async function main() {
     if (want && !process.version.startsWith(`v${want}.`)) lines.push(`note: ${j.job} runs on node ${want} in CI`);
   }
 
-  const runOpts = { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit, installLocks: new Map() };
+  const runOpts = { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit, installLocks: new Map(), context: localPrContext() };
   const resultsByJob = new Map();
 
   if (serial) {
@@ -765,6 +884,9 @@ async function cliMain() {
         console.log(`SKIP  npm ci (${dir}) -- up to date`);
         return { dir, code: 0, tail: [] };
       }
+      if (isLinkedNodeModules(dir)) {
+        return { dir, code: 1, tail: [`${dir}/node_modules is a symlink/junction; refusing to run npm ci (would delete the target)`] };
+      }
       console.log(`▶ npm ci (${dir})`);
       const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
       return { dir, ...res };
@@ -784,6 +906,9 @@ async function cliMain() {
     const dirs = dirsForJobArg(job);
     const results = await Promise.all(dirs.map(async (dir) => {
       if (isDepsCurrent(dir)) return { dir, code: 0, tail: [] };
+      if (isLinkedNodeModules(dir)) {
+        return { dir, code: 1, tail: [`${dir}/node_modules is a symlink/junction; refusing to run npm ci (would delete the target)`] };
+      }
       console.log(`▶ npm ci (${dir})`);
       const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
       return { dir, ...res };

@@ -12,7 +12,23 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ATTRIBUTION_RE =
-  /(?:Co-authored-by:|\b(?:Generated with \[?Claude(?:\s+Code)?\]?|Claude Opus|Claude Sonnet|Gemini \d|Hy4 Flash|DeepSeek-V\d|gpt-\d\.\d-codex)\b)/i;
+  /(?:Co-authored-by:|🤖|\bAI-(?:assisted|generated)\b|\b(?:Generated|Made|Built|Powered) (?:with|by) \[?(?:AI|Claude|DeepSeek|GPT|ChatGPT|Codex|OpenCode)\b|\b(?:Claude Opus|Claude Sonnet|Claude Haiku|Gemini \d|Hy4 Flash|DeepSeek[\s-]?V?\d|gpt-\d[\w.-]*|GPT-\d[\w.-]*)\b)/i;
+
+/**
+ * Decodes a PR body file. Windows PowerShell `>` writes UTF-16LE with a BOM;
+ * reading that as UTF-8 hid every evidence/screenshot marker (2026-12-09
+ * review round 2). Accept UTF-16LE/BE BOMs and UTF-8 (with or without BOM).
+ */
+export function decodeBodyBuffer(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString('utf16le');
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2));
+    swapped.swap16();
+    return swapped.toString('utf16le');
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return buf.subarray(3).toString('utf8');
+  return buf.toString('utf8');
+}
 
 /**
  * Extracts `docs/evidence/...` references from a PR body, normalizing
@@ -119,7 +135,7 @@ function parseCliArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { bodyFile, base } = parseCliArgs(process.argv.slice(2));
-  const body = bodyFile ? readFileSync(bodyFile, 'utf8') : (process.env.PR_BODY ?? '');
+  const body = bodyFile ? decodeBodyBuffer(readFileSync(bodyFile)) : (process.env.PR_BODY ?? '');
   const hasChangedFilesEnv = typeof process.env.CHANGED_FILES === 'string';
   let files;
   try {

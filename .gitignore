@@ -36,8 +36,10 @@ Thumbs.db
 # Local screenshot scratch dirs
 .live/
 .preview/
+evals/.sandbox/
 .evidence-urls.md
 .commit-msg.txt
+pr-body.md
 .ci-local.txt
 docs/evidence/ci-local.txt
 .firebase-ephemeral-*.json

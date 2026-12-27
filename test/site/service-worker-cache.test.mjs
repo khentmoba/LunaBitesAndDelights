@@ -61,6 +61,23 @@ test('code-only diffs are not guarded', () => {
   assert.equal(evaluateSwCacheBump([]).ok, true);
 });
 
+test('deleted files and .json image sidecars do not demand a CACHE bump', () => {
+  // Built from parts so file-refs.test.mjs does not treat the deleted
+  // sidecar path as a live repo reference.
+  const sidecar = ['app', 'public', 'img', 'favicon-32.png.json'].join('/');
+  const asset = ['app', 'public', 'img', 'favicon-32.png'].join('/');
+  assert.equal(evaluateSwCacheBump([sidecar]).ok, true, 'sidecar metadata is not worker-served media');
+  assert.equal(evaluateSwCacheBump([asset], {}, { deleted: [asset] }).ok, true, 'a deleted asset cannot serve stale bytes');
+  assert.equal(evaluateSwCacheBump([asset]).ok, false, 'a live asset edit still needs a bump');
+  assert.equal(
+    evaluateSwCacheBump([sidecar, 'app/public/staff/sw.js'], {
+      'app/public/staff/sw.js': { base: 'luna-staff-v9', head: 'luna-staff-v9' },
+    }).ok,
+    false,
+    'a worker edit without a CACHE version change still fails',
+  );
+});
+
 test('staff public dir is guarded (SWR same-origin GETs)', () => {
   assert.equal(touchesSwAssets(['app/public/staff/manifest.webmanifest']), true);
   assert.equal(touchesSw(['app/public/staff/sw.js']), true);

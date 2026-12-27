@@ -12,10 +12,15 @@
 // list from $CHANGED_FILES, a git range ($BASE_SHA...$HEAD_SHA), or stdin —
 // matching the other proof steps.
 //
+// Deletions and `.json` image sidecars are not worker-served media: deleting
+// a file cannot serve stale bytes, and the `.json` sidecars are build metadata
+// nothing requests (PR #207 deleted 16 of them and the old guard demanded a
+// CACHE bump anyway). Worker files themselves stay guarded.
+//
 //   node tool/check-sw-cache-bump.mjs            # git range from env
 //   node tool/check-sw-cache-bump.mjs < file     # changed files on stdin
 //   CHANGED_FILES=$'a\nb' node tool/check-sw-cache-bump.mjs
-
+//   BASE_SHA=<ref> HEAD_SHA=WORKTREE node tool/check-sw-cache-bump.mjs
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -39,9 +44,14 @@ export const ASSET_DIR_WORKERS = [
 ];
 export const ASSET_DIRS = ASSET_DIR_WORKERS.map(({ dir }) => dir);
 
+/** Image metadata sidecars are not worker-served media. */
+export function isSidecar(path) {
+  return /\.json$/i.test(path);
+}
+
 /** True when at least one changed file is an unhashed worker-served asset. */
 export function touchesSwAssets(changed) {
-  return changed.some((f) => ASSET_DIRS.some((d) => f.startsWith(d)));
+  return changed.some((f) => !isSidecar(f) && ASSET_DIRS.some((d) => f.startsWith(d)));
 }
 
 /** True when either worker changed in the same diff. */
@@ -57,8 +67,9 @@ export function touchesSw(changed) {
  */
 export function requiredSwBumps(changed) {
   const required = new Set();
+  const active = changed.filter((f) => !isSidecar(f));
   for (const { dir, workers } of ASSET_DIR_WORKERS) {
-    if (changed.some((f) => f.startsWith(dir))) {
+    if (active.some((f) => f.startsWith(dir))) {
       for (const w of workers) required.add(w);
     }
   }
@@ -83,13 +94,16 @@ export function swCacheVersion(source) {
  * SWR-caches same-origin GETs through its own CACHE, so that dir requires
  * the staff bump.
  * `versions` maps worker path -> { base, head } CACHE strings (either may be
- * null/missing when unavailable).
+ * null/missing when unavailable). `deleted` lists paths removed by the diff;
+ * deletions and `.json` sidecars never require a bump.
  */
-export function evaluateSwCacheBump(changed, versions = {}) {
-  const required = requiredSwBumps(changed);
+export function evaluateSwCacheBump(changed, versions = {}, { deleted = [] } = {}) {
+  const deletedSet = deleted instanceof Set ? deleted : new Set(deleted);
+  const active = changed.filter((f) => !deletedSet.has(f) && !isSidecar(f));
+  const required = requiredSwBumps(active);
   if (required.length === 0) return { ok: true, reason: 'no worker-served asset changes' };
   const missing = required.filter((w) => {
-    if (!changed.includes(w)) return true;
+    if (!active.includes(w)) return true;
     const v = versions[w];
     // No version evidence: fall back to the path-touch pre-filter.
     if (!v || (v.base === undefined && v.head === undefined)) return false;
@@ -112,15 +126,58 @@ export function evaluateSwCacheBump(changed, versions = {}) {
   };
 }
 
-function changedFromEnv() {
-  if (process.env.CHANGED_FILES) {
-    return process.env.CHANGED_FILES.split('\n').map((s) => s.trim()).filter(Boolean);
+function gitOut(args) {
+  try {
+    return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return '';
   }
+}
+
+/** Changed paths + deleted paths for a git range (or working tree vs base). */
+function gitChangedWithStatus(base, head) {
+  const range = head === 'WORKTREE' ? base : `${base}...${head}`;
+  const out = gitOut(['diff', '--name-status', range]);
+  const changed = [];
+  const deleted = [];
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    const status = parts[0];
+    const path = parts[parts.length - 1];
+    if (!path) continue;
+    changed.push(path);
+    if (status.startsWith('D')) deleted.push(path);
+  }
+  return { changed, deleted };
+}
+
+function changedFromEnv() {
   const base = process.env.BASE_SHA;
   const head = process.env.HEAD_SHA;
   if (base && head) {
-    return execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { encoding: 'utf8' })
-      .split('\n').map((s) => s.trim()).filter(Boolean);
+    const fromGit = gitChangedWithStatus(base, head);
+    const changed = new Set(fromGit.changed);
+    const deleted = new Set(fromGit.deleted);
+    if (process.env.CHANGED_FILES) {
+      for (const line of process.env.CHANGED_FILES.split('\n')) {
+        const p = line.trim();
+        if (p) changed.add(p);
+      }
+    }
+    if (head === 'WORKTREE') {
+      for (const line of gitOut(['ls-files', '--others', '--exclude-standard']).split(/\r?\n/)) {
+        const p = line.trim();
+        if (p) changed.add(p);
+      }
+    }
+    return { changed: [...changed], deleted: [...deleted] };
+  }
+  if (process.env.CHANGED_FILES) {
+    return {
+      changed: process.env.CHANGED_FILES.split('\n').map((s) => s.trim()).filter(Boolean),
+      deleted: [],
+    };
   }
   return null;
 }
@@ -137,26 +194,36 @@ function workerCacheVersions() {
     try {
       baseSrc = execFileSync('git', ['show', `${base}:${worker}`], { encoding: 'utf8' });
     } catch { /* worker did not exist at base (new file): treat as no base version */ }
-    try {
-      headSrc = execFileSync('git', ['show', `${head}:${worker}`], { encoding: 'utf8' });
-    } catch { /* worker deleted at head */ }
+    if (head === 'WORKTREE') {
+      try {
+        headSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', worker), 'utf8');
+      } catch { /* worker deleted in the working tree */ }
+    } else {
+      try {
+        headSrc = execFileSync('git', ['show', `${head}:${worker}`], { encoding: 'utf8' });
+      } catch { /* worker deleted at head */ }
+    }
     versions[worker] = { base: swCacheVersion(baseSrc), head: swCacheVersion(headSrc) };
   }
   return versions;
 }
 
 async function main() {
-  let changed = changedFromEnv();
-  if (changed === null) {
+  let parsed = changedFromEnv();
+  if (parsed === null) {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
-    changed = Buffer.concat(chunks).toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+    parsed = {
+      changed: Buffer.concat(chunks).toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean),
+      deleted: [],
+    };
   }
+  const { changed, deleted } = parsed;
   if (changed.length === 0) {
     console.log('SW cache-bump check: no changed files; nothing to guard.');
     return;
   }
-  const verdict = evaluateSwCacheBump(changed, workerCacheVersions());
+  const verdict = evaluateSwCacheBump(changed, workerCacheVersions(), { deleted });
   if (!verdict.ok) {
     console.error(`SW cache-bump check FAILED: ${verdict.reason}`);
     console.error('Changed files:\n' + changed.map((f) => `  ${f}`).join('\n'));
