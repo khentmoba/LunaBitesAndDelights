@@ -24,9 +24,11 @@ test('ci-local reads every pr-checks job with its working directory', () => {
   const jobs = Object.fromEntries(loadSteps().map((j) => [j.job, j.steps.map((s) => `${s.cwd}: ${s.run.trim()}`)]));
   assert.deepEqual(Object.keys(jobs).sort(), ['e2e', 'functions', 'rules', 'site']);
   assert.ok(jobs.e2e.some((s) => s.endsWith('npm run e2e')), 'e2e job runs every emulator-backed suite (order, staff, fees, nav)');
-  for (const step of ['functions: npm run build', 'functions: npm run lint', 'functions: npm test']) assert.ok(jobs.functions.includes(step), step);
+  for (const step of ['functions: npm run build', 'functions: npm run lint', 'functions: npm run test:unit']) assert.ok(jobs.functions.includes(step), step);
   assert.ok(jobs.rules.includes('functions: npm run test:emulator'), 'rules job runs both emulator suites in one boot');
   const functionsScripts = JSON.parse(fs.readFileSync(new URL('../../functions/package.json', import.meta.url), 'utf8')).scripts;
+  assert.match(functionsScripts['test:unit'], /^node --test /, 'CI unit tests reuse the build step instead of rebuilding');
+  assert.match(functionsScripts['test'], /build-if-needed\.js && node --test /, 'local npm test still builds when needed');
   assert.match(functionsScripts['test:rules'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:derived'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:rules'], /--ephemeral-emulators/);
