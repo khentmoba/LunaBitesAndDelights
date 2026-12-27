@@ -25,12 +25,17 @@ test('ci-local reads every pr-checks job with its working directory', () => {
   assert.deepEqual(Object.keys(jobs).sort(), ['e2e', 'functions', 'rules', 'site']);
   assert.ok(jobs.e2e.some((s) => s.endsWith('npm run e2e')), 'e2e job runs every emulator-backed suite (order, staff, fees, nav)');
   for (const step of ['functions: npm run build', 'functions: npm run lint', 'functions: npm test']) assert.ok(jobs.functions.includes(step), step);
-  for (const step of ['functions: npm run test:rules', 'functions: npm run test:derived']) assert.ok(jobs.rules.includes(step), step);
+  assert.ok(jobs.rules.includes('functions: npm run test:emulator'), 'rules job runs both emulator suites in one boot');
   const functionsScripts = JSON.parse(fs.readFileSync(new URL('../../functions/package.json', import.meta.url), 'utf8')).scripts;
   assert.match(functionsScripts['test:rules'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:derived'], /npm exec --prefix \.\. --no -- firebase-tools/);
   assert.match(functionsScripts['test:rules'], /--ephemeral-emulators/);
   assert.match(functionsScripts['test:derived'], /--ephemeral-emulators/);
+  assert.match(functionsScripts['test:emulator'], /--ephemeral-emulators/);
+  assert.match(functionsScripts['test:emulator'], /build-if-needed\.js/);
+  assert.match(functionsScripts['test:emulator'], /LUNA_MENU_CONFIG_CACHE_TTL_MS=100/);
+  assert.match(functionsScripts['test:emulator'], /firestore-rules\.test\.js/);
+  assert.match(functionsScripts['test:emulator'], /derived-views\.test\.js/);
   for (const step of ['app: npm run check', 'app: npm run lint', 'app: npm run build', '.: node --test "test/site/*.test.mjs"']) assert.ok(jobs.site.includes(step), step);
   assert.ok(jobs.site.some((s) => s.startsWith('.: npm ci')), 'site installs root dependencies');
   assert.ok(!jobs.functions.some((s) => s.includes('npm outdated')), 'informational npm outdated step is gone');
@@ -129,7 +134,7 @@ test('ci-local groups independent steps into parallel waves', () => {
   const rules = names('rules');
   assert.ok(rules[1].includes('Verify cached rules dependencies'));
   assert.ok(rules[2].includes('Record rules dependency cache markers'));
-  assert.ok(rules[3].includes('Firestore rules tests (emulator)') && rules[3].includes('Derived views tests (Functions + Firestore emulators)'));
+  assert.ok(rules[3].includes('Emulator rules + derived views tests (one emulator boot)'));
   const e2e = names('e2e');
   assert.ok(e2e[1].includes('Ensure Chrome for the parity suites') && e2e[1].includes('Verify cached e2e dependencies'));
   assert.ok(e2e[2].includes('Record e2e dependency cache markers'));
@@ -171,7 +176,7 @@ test('ci-local recognizes emulator port-race failures for one retry', () => {
 
 test('ci-local gates dependent steps on prebuild failures', () => {
   const e2eStep = { name: 'E2E order + staff + fees + nav flows (emulator, real Chrome)' };
-  const derivedStep = { name: 'Derived views tests (Functions + Firestore emulators)' };
+  const derivedStep = { name: 'Emulator rules + derived views tests (one emulator boot)' };
   const rulesStep = { name: 'Firestore rules tests (emulator)' };
   const failedFunctions = { functionsBuild: { code: 1, tail: ['tsc failed'] }, appEmuBuild: null };
   assert.equal(prebuildFailureForStep({ job: 'e2e' }, e2eStep, failedFunctions)?.label, 'functions build');

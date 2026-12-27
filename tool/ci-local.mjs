@@ -562,7 +562,7 @@ const PARALLEL_WAVES = {
   rules: [
     ['Verify cached rules dependencies'],
     ['Record rules dependency cache markers'],
-    ['Firestore rules tests (emulator)', 'Derived views tests (Functions + Firestore emulators)'],
+    ['Emulator rules + derived views tests (one emulator boot)'],
   ],
   e2e: [
     ['Ensure Chrome for the parity suites', 'Verify cached e2e dependencies'],
@@ -655,7 +655,10 @@ async function preparePrebuilds(jobs, { verbose, timeoutMs, timeoutExplicit }) {
 
 export function prebuildFailureForStep(j, s, shared) {
   const e2eStep = j.job === 'e2e' && s.name === 'E2E order + staff + fees + nav flows (emulator, real Chrome)';
-  const derivedStep = j.job === 'rules' && s.name === 'Derived views tests (Functions + Firestore emulators)';
+  const derivedStep = j.job === 'rules' && (
+    s.name === 'Emulator rules + derived views tests (one emulator boot)' ||
+    s.name === 'Derived views tests (Functions + Firestore emulators)'
+  );
   if ((e2eStep || derivedStep) && shared.functionsBuild && shared.functionsBuild.code !== 0) {
     return { label: 'functions build', result: shared.functionsBuild };
   }
