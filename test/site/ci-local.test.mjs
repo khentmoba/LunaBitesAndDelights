@@ -11,6 +11,7 @@ import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
 import { DEFAULT_E2E_SUITES, parseE2eArgs } from '../../tool/e2e.mjs';
 import { parseShotSpec } from '../../tool/screenshot.mjs';
+import { verifyNodeModules, recordNodeModules, REQUIRED_PACKAGES } from '../../tool/verify-node-modules.mjs';
 import { assertEmulatorBuild, connectCdp } from '../../tool/parity/cdp.mjs';
 import { ORDER_E2E_CART } from '../../tool/parity/order_e2e.mjs';
 import { menuSections } from '../../app/src/data/menu.ts';
@@ -33,7 +34,49 @@ test('ci-local reads every pr-checks job with its working directory', () => {
   assert.ok(jobs.site.some((s) => s.startsWith('.: npm ci')), 'site installs root dependencies');
   assert.ok(!jobs.functions.some((s) => s.includes('npm outdated')), 'informational npm outdated step is gone');
   for (const job of loadSteps()) {
-    assert.ok(job.setup.some((s) => s.uses === 'actions/cache'), `${job.job} caches node_modules`);
+    const nodeCache = job.setup.find((s) => s.uses === 'actions/cache' && String(s.with.path).includes('node_modules'));
+    assert.ok(nodeCache, `${job.job} caches node_modules`);
+    assert.match(nodeCache.with.key, /runner\.os/, `${job.job} cache key covers OS`);
+    assert.match(nodeCache.with.key, /runner\.arch/, `${job.job} cache key covers arch`);
+    assert.match(nodeCache.with.key, /steps\.setup-node\.outputs\.node-version/, `${job.job} cache key covers exact Node version`);
+    assert.match(nodeCache.with.key, /hashFiles\(/, `${job.job} cache key covers lockfiles`);
+    assert.ok(job.setup.some((s) => s.uses === 'actions/setup-node' && s.id === 'setup-node'), `${job.job} setup-node has an id for its version output`);
+    const verify = job.steps.find((s) => s.run.includes('verify-node-modules.mjs verify'));
+    const record = job.steps.find((s) => s.run.includes('verify-node-modules.mjs record'));
+    assert.ok(verify && record, `${job.job} verifies and records cache markers`);
+    const installs = job.steps.filter((s) => /^npm ci\b/.test(s.run.trim()));
+    assert.ok(installs.length > 0, `${job.job} has npm ci fallback steps`);
+    assert.ok(installs.every((s) => s.if === "steps.deps.outputs.valid != 'true'"), `${job.job} npm ci only runs when cache verification fails`);
+  }
+});
+
+test('verify-node-modules validates lockfile, runtime, and marker packages before skipping npm ci', () => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'luna-nm-verify-'));
+  const makeTree = (dir) => {
+    const base = join(root, dir);
+    fs.mkdirSync(join(base, 'node_modules'), { recursive: true });
+    fs.writeFileSync(join(base, 'package-lock.json'), `{"lock-${dir}":1}\n`);
+    fs.writeFileSync(join(base, 'node_modules', '.package-lock.json'), '{}\n');
+    for (const pkg of REQUIRED_PACKAGES[dir]) {
+      fs.mkdirSync(join(base, 'node_modules', ...pkg.split('/')), { recursive: true });
+    }
+  };
+  try {
+    makeTree('functions');
+    const runtime = { nodeVersion: 'v22.0.0', platform: 'linux', arch: 'x64' };
+    assert.equal(verifyNodeModules('functions', { root, ...runtime }).ok, false, 'unmarked tree is not trusted');
+    recordNodeModules('functions', { root, ...runtime });
+    assert.equal(verifyNodeModules('functions', { root, ...runtime }).ok, true);
+    assert.equal(verifyNodeModules('functions', { root, ...runtime, nodeVersion: 'v24.0.0' }).ok, false, 'node version mismatch');
+    assert.equal(verifyNodeModules('functions', { root, ...runtime, platform: 'darwin' }).ok, false, 'platform mismatch');
+    assert.equal(verifyNodeModules('functions', { root, ...runtime, arch: 'arm64' }).ok, false, 'arch mismatch');
+    fs.writeFileSync(join(root, 'functions', 'package-lock.json'), '{"changed":1}\n');
+    assert.equal(verifyNodeModules('functions', { root, ...runtime }).ok, false, 'lockfile mismatch');
+    fs.writeFileSync(join(root, 'functions', 'package-lock.json'), '{"lock-functions":1}\n');
+    fs.rmSync(join(root, 'functions', 'node_modules', 'firebase-admin'), { recursive: true, force: true });
+    assert.equal(verifyNodeModules('functions', { root, ...runtime }).ok, false, 'missing required package');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

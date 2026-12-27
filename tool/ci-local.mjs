@@ -241,12 +241,13 @@ export function loadSteps(file = join(root, WORKFLOW)) {
       .map((s) => ({
         name: s.name ?? s.run.split('\n')[0],
         run: s.run,
+        if: s.if ?? null,
         cwd: s['working-directory'] ?? def.defaults?.run?.['working-directory'] ?? '.',
         env: s.env ?? {},
       })),
     setup: (def.steps ?? [])
       .filter((s) => s.uses)
-      .map((s) => ({ uses: s.uses.split('@')[0], with: s.with ?? {} })),
+      .map((s) => ({ id: s.id ?? null, uses: s.uses.split('@')[0], with: s.with ?? {} })),
   }));
 }
 
