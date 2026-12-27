@@ -60,10 +60,14 @@ missing-package mismatches.
 
 ## Verification
 
-- `node --test test/site/ci-local.test.mjs`: 24/24 pass.
+- `node --test test/site/ci-local.test.mjs`: 25/25 pass.
 - Local marker round-trip: `verify` reports `MISS` on unmarked trees and exits
   0 (fallback path); `record` writes markers; `verify` reports `OK` for all
   three trees (~0.1 s).
+- `isDepsCurrent` now trusts a verified cache marker (content-based lockfile
+  hash + runtime + required packages) even when a cache-restored tree has
+  older mtimes than the fresh checkout's lockfile; a regression test covers
+  the cache-restored-mtime case.
 - `npm run ci`: all executed steps pass (see PR checks).
 - Local `npm run ci` skips `npm ci` when `node_modules/.package-lock.json` is
   current, the same cache-hit behavior the workflow now gets from

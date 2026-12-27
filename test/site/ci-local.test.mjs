@@ -80,6 +80,26 @@ test('verify-node-modules validates lockfile, runtime, and marker packages befor
   }
 });
 
+test('isDepsCurrent trusts a verified cache marker even when restored mtimes are older than the lockfile', () => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'luna-nm-current-'));
+  try {
+    const base = join(root, 'functions');
+    fs.mkdirSync(join(base, 'node_modules'), { recursive: true });
+    fs.writeFileSync(join(base, 'package-lock.json'), '{"lock-functions":1}\n');
+    fs.writeFileSync(join(base, 'node_modules', '.package-lock.json'), '{}\n');
+    for (const pkg of REQUIRED_PACKAGES.functions) {
+      fs.mkdirSync(join(base, 'node_modules', ...pkg.split('/')), { recursive: true });
+    }
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(join(base, 'node_modules', '.package-lock.json'), old, old);
+    assert.equal(isDepsCurrent('functions', root), false, 'old mtime without a marker is stale');
+    recordNodeModules('functions', { root });
+    assert.equal(isDepsCurrent('functions', root), true, 'verified marker proves the cache-restored tree is current');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('ci-local keeps step env and flags steps that need PR context', () => {
   const proof = loadSteps().flatMap((j) => j.steps)
     .find((s) => s.name === 'Verify PR proof and attribution');

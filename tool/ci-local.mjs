@@ -14,6 +14,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { verifyNodeModules } from './verify-node-modules.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = '.github/workflows/pr-checks.yml';
@@ -31,9 +32,12 @@ const REQUIRED_MARKER_PACKAGES = {
 };
 
 /** True when <dir>/node_modules/.package-lock.json exists and is at least as new as <dir>/package-lock.json. */
-export function isDepsCurrent(dir) {
-  const lock = join(root, dir, 'package-lock.json');
-  const marker = join(root, dir, 'node_modules', '.package-lock.json');
+export function isDepsCurrent(dir, rootDir = root) {
+  // A verified cache marker is content-based proof (lockfile hash + runtime +
+  // required packages), so a cache-restored tree with older mtimes still counts.
+  if (verifyNodeModules(dir, { root: rootDir }).ok) return true;
+  const lock = join(rootDir, dir, 'package-lock.json');
+  const marker = join(rootDir, dir, 'node_modules', '.package-lock.json');
   if (!existsSync(lock) || !existsSync(marker)) return false;
   // The mtime marker alone is not proof the install completed: an
   // interrupted `npm ci` (AV lock / ENOTEMPTY on Windows) can leave the
@@ -41,7 +45,7 @@ export function isDepsCurrent(dir) {
   // step then fails with a misleading ERR_MODULE_NOT_FOUND cascade.
   // Verify the marker packages this repo's tooling actually imports.
   for (const pkg of REQUIRED_MARKER_PACKAGES[dir] ?? []) {
-    if (!existsSync(join(root, dir, 'node_modules', pkg))) return false;
+    if (!existsSync(join(rootDir, dir, 'node_modules', pkg))) return false;
   }
   try {
     return statSync(marker).mtimeMs >= statSync(lock).mtimeMs - 1000;
