@@ -66,11 +66,26 @@ function targetPath(file) {
 
 const git = (args, opts = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', ...opts }).trim();
 
+/** Fetch args for the evidence branch; blobless by default so a fresh worktree
+ * does not download every historical image just to read the tree. */
+export function evidenceFetchArgs(branch = BRANCH, { filter = true } = {}) {
+  return [
+    'fetch', '-q', '--no-tags',
+    ...(filter ? ['--filter=blob:none'] : []),
+    'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+  ];
+}
+
 /** Fetches the evidence branch tip in one round trip; '' when the branch does not exist yet. */
 function remoteTip() {
   const remote = `refs/remotes/origin/${BRANCH}`;
   try {
-    git(['fetch', '-q', 'origin', `+refs/heads/${BRANCH}:${remote}`]);
+    try {
+      git(evidenceFetchArgs());
+    } catch {
+      // Servers without partial-clone support still get the normal fetch.
+      git(evidenceFetchArgs(BRANCH, { filter: false }));
+    }
     return git(['rev-parse', remote]);
   } catch (err) {
     // Distinguish a missing branch (first publish) from a real fetch failure.
