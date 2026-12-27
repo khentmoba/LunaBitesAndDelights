@@ -12,9 +12,13 @@
 //   npm run ci -- --setup-only         # ensure node_modules installed in ., app, functions (in parallel)
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyNodeModules } from './verify-node-modules.mjs';
+import { appEmuNeedsBuild, functionsNeedBuild } from './e2e.mjs';
+
+const require = createRequire(import.meta.url);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = '.github/workflows/pr-checks.yml';
@@ -213,7 +217,7 @@ function parseCliArgs(argv) {
   return { args: argv, job: jobArg };
 }
 
-if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
+function printHelp() {
   console.log(`Usage: node tool/ci-local.mjs [options]
 
   --job=<name[,name]>  run only the named job(s) from ${WORKFLOW}
@@ -226,17 +230,11 @@ if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   --write-evidence     write .ci-local.txt (default)
   --verbose, -v        stream step output
   --help, -h           show this help`);
-  process.exit(0);
 }
-
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  parseCliArgs(process.argv.slice(2));
-  await ensureRootDeps();
-}
-const { parse } = await import('yaml');
 
 /** Every `run:` step per job, with the directory CI runs it in. */
 export function loadSteps(file = join(root, WORKFLOW)) {
+  const { parse } = require('yaml');
   const wf = parse(readFileSync(file, 'utf8'));
   return Object.entries(wf.jobs).map(([job, def]) => ({
     job,
@@ -325,6 +323,22 @@ function runStep(cmd, cwd, env = {}, { verbose = false, timeoutMs = DEFAULT_STEP
   });
 }
 
+/** True when an emulator step failed because an ephemeral port was claimed concurrently. */
+export function isEmulatorPortRace(text) {
+  return /EADDRINUSE|address already in use|port\s+\d+.*(?:in use|already)|Could not start (?:Firestore|Functions|Auth) Emulator|failed to bind|listen EADDRINUSE/i.test(String(text ?? ''));
+}
+
+/** Runs a step, retrying emulator steps once when a concurrent run grabbed their port. */
+async function runStepWithPortRetry(step, opts) {
+  const isEmulator = /emulators:exec/.test(step.run ?? '');
+  let res = await runStep(step.run, step.cwd, step.env, opts);
+  if (isEmulator && res.code !== 0 && isEmulatorPortRace(res.tail.join('\n'))) {
+    await new Promise((r) => setTimeout(r, 500));
+    res = await runStep(step.run, step.cwd, step.env, opts);
+  }
+  return res;
+}
+
 async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit = false, installLocks }) {
   const jobLines = ['', `## ${j.job}`];
   let failed = 0;
@@ -392,8 +406,10 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
     }
     if (verbose) console.log(`\n▶ ${j.job} › ${s.name}  (${s.cwd})`);
     const t0 = Date.now();
-    const runner = isNpmCi ? runNpmCiWithRetry : runStep;
-    const stepPromise = runner(s.run, s.cwd, s.env, { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) });
+    const stepOpts = { verbose, timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }) };
+    const stepPromise = isNpmCi
+      ? runNpmCiWithRetry(s.run, s.cwd, s.env, stepOpts)
+      : runStepWithPortRetry(s, stepOpts);
     if (isNpmCi) installLocks.set(s.cwd, stepPromise);
     const { code, tail } = await stepPromise;
     const secs = ((Date.now() - t0) / 1000).toFixed(0);
@@ -417,29 +433,228 @@ async function runJob(j, { noInstall, forceInstall, fast, verbose, timeoutMs, ti
   return { job: j.job, lines: jobLines, failed, skipped, skippedNonInstall };
 }
 
+// Steps that can run concurrently within a job. npm ci steps always run in
+// wave 0; waves are ordered so later steps see earlier outputs (e.g. the
+// storefront build before storefront tests).
+const PARALLEL_WAVES = {
+  site: [
+    ['Secret scan (gitleaks)', 'Service-worker cache bump guard', 'Verify cached site dependencies'],
+    ['Record site dependency cache markers'],
+    ['Astro type check', 'Lint (promise checks)', 'Fail on high/critical runtime vulnerabilities'],
+    ['Build the storefront'],
+    ['Storefront tests', 'Verify PR proof and attribution'],
+  ],
+  functions: [
+    ['Verify cached functions dependencies'],
+    ['Record functions dependency cache marker'],
+    ['TypeScript build'],
+    ['Lint (promise checks)', 'Unit tests', 'Fail on high/critical runtime vulnerabilities'],
+  ],
+  rules: [
+    ['Verify cached rules dependencies'],
+    ['Record rules dependency cache markers'],
+    ['Firestore rules tests (emulator)', 'Derived views tests (Functions + Firestore emulators)'],
+  ],
+  e2e: [
+    ['Ensure Chrome for the parity suites', 'Verify cached e2e dependencies'],
+    ['Record e2e dependency cache markers'],
+    ['E2E order + staff + fees + nav flows (emulator, real Chrome)'],
+  ],
+};
+
+/** Groups a job's steps into dependency-safe parallel waves. */
+export function buildWaves(j) {
+  const spec = PARALLEL_WAVES[j.job] ?? [];
+  const waveOf = new Map();
+  spec.forEach((names, idx) => names.forEach((n) => waveOf.set(n, idx + 1)));
+  const waves = [[]];
+  for (const s of j.steps) if (isNpmCiStep(s)) waves[0].push(s);
+  let nextWave = spec.length + 1;
+  for (const s of j.steps) {
+    if (isNpmCiStep(s)) continue;
+    const idx = waveOf.get(s.name) ?? nextWave++;
+    (waves[idx] ??= []).push(s);
+  }
+  return waves.filter((w) => w.length);
+}
+
+async function prepareInstalls(jobs, { noInstall, forceInstall, verbose, timeoutMs }) {
+  const dirs = [...new Set(jobs.flatMap((j) => j.steps.filter(isNpmCiStep).map((s) => s.cwd)))];
+  const installs = new Map();
+  await Promise.all(dirs.map(async (dir) => {
+    if (noInstall) {
+      installs.set(dir, { skipped: true, reason: '--no-install' });
+      return;
+    }
+    if (!forceInstall && isDepsCurrent(dir)) {
+      installs.set(dir, { skipped: true, reason: 'up-to-date' });
+      return;
+    }
+    const t0 = Date.now();
+    const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose, timeoutMs });
+    installs.set(dir, { skipped: false, code: res.code, tail: res.tail, secs: ((Date.now() - t0) / 1000).toFixed(0) });
+  }));
+  return installs;
+}
+
+async function preparePrebuilds(jobs, { verbose, timeoutMs, timeoutExplicit }) {
+  const selected = new Set(jobs.map((j) => j.job));
+  const fnJob = jobs.find((j) => j.job === 'functions');
+  const fnBuildStep = fnJob?.steps.find((s) => s.name === 'TypeScript build');
+  const shared = { functionsBuild: null, appEmuBuild: null };
+  const tasks = [];
+  if (selected.has('functions') || selected.has('rules') || selected.has('e2e')) {
+    if (fnJob && fnBuildStep) {
+      tasks.push((async () => {
+        const t0 = Date.now();
+        const res = await runStep(fnBuildStep.run, fnBuildStep.cwd, fnBuildStep.env, {
+          verbose,
+          timeoutMs: stepTimeoutMs(fnBuildStep, timeoutMs, { explicit: timeoutExplicit }),
+        });
+        shared.functionsBuild = { ...res, secs: ((Date.now() - t0) / 1000).toFixed(0) };
+      })());
+    } else if (functionsNeedBuild()) {
+      tasks.push((async () => {
+        const t0 = Date.now();
+        const res = await runStep('npm run build', 'functions', {}, { verbose, timeoutMs });
+        shared.functionsBuild = { ...res, secs: ((Date.now() - t0) / 1000).toFixed(0) };
+      })());
+    }
+  }
+  if (selected.has('e2e') && appEmuNeedsBuild()) {
+    tasks.push((async () => {
+      const t0 = Date.now();
+      const res = await runStep('npm --prefix app run build', '.', {
+        PUBLIC_FIREBASE_EMULATORS: '1',
+        LUNA_APP_OUT_DIR: join(root, 'build', 'app-emu'),
+      }, { verbose, timeoutMs });
+      shared.appEmuBuild = { ...res, secs: ((Date.now() - t0) / 1000).toFixed(0) };
+    })());
+  }
+  await Promise.all(tasks);
+  return shared;
+}
+
+export function prebuildFailureForStep(j, s, shared) {
+  const e2eStep = j.job === 'e2e' && s.name === 'E2E order + staff + fees + nav flows (emulator, real Chrome)';
+  const derivedStep = j.job === 'rules' && s.name === 'Derived views tests (Functions + Firestore emulators)';
+  if ((e2eStep || derivedStep) && shared.functionsBuild && shared.functionsBuild.code !== 0) {
+    return { label: 'functions build', result: shared.functionsBuild };
+  }
+  if (e2eStep && shared.appEmuBuild && shared.appEmuBuild.code !== 0) {
+    return { label: 'emulator storefront build', result: shared.appEmuBuild };
+  }
+  return null;
+}
+
+async function runJobParallel(j, { fast, verbose, timeoutMs, timeoutExplicit }, shared) {
+  const jobLines = ['', `## ${j.job}`];
+  let failed = 0;
+  let skipped = 0;
+  let skippedNonInstall = 0;
+
+  const record = (step, { code, tail = [], secs = '0', extra = '', consoleExtra = '', skipped: sk = 0, skippedNon = 0, linesOverride = null, consoleOverride = null }) => {
+    const status = code === 0 ? 'PASS' : 'FAIL';
+    const lines = linesOverride ?? [`${status}  ${step.name} (${step.cwd}) exit=${code} ${secs}s${extra}`];
+    const consoleLines = consoleOverride ?? [`${status}  ${j.job} › ${step.name} (${step.cwd}) ${secs}s${consoleExtra}`];
+    let fail = 0;
+    if (code !== 0) {
+      fail = 1;
+      const snippet = tail.slice(-25);
+      lines.push(...snippet.map((l) => `      ${l}`));
+      if (!verbose && tail.length) console.error(tail.map((l) => `  | ${l}`).join('\n'));
+    }
+    return { step, lines, console: consoleLines, failed: fail, skipped: sk, skippedNonInstall: skippedNon };
+  };
+
+  for (const wave of buildWaves(j)) {
+    const results = await Promise.all(wave.map(async (s) => {
+      if (isNpmCiStep(s)) {
+        const inst = shared.installs.get(s.cwd);
+        if (!inst) return record(s, { code: 1, tail: [`No install result for ${s.cwd}`] });
+        if (inst.skipped) {
+          return record(s, {
+            code: 0,
+            linesOverride: [`SKIP  ${s.name} (${s.cwd}) ${inst.reason}`],
+            consoleOverride: [`SKIP  ${j.job} › ${s.name} (${s.cwd}) ${inst.reason}`],
+            skipped: 1,
+          });
+        }
+        return record(s, { code: inst.code, tail: inst.tail, secs: inst.secs });
+      }
+      if (j.job === 'functions' && s.name === 'TypeScript build' && shared.functionsBuild) {
+        const b = shared.functionsBuild;
+        return record(s, { code: b.code, tail: b.tail, secs: b.secs });
+      }
+      const prebuildFailure = prebuildFailureForStep(j, s, shared);
+      if (prebuildFailure) {
+        return record(s, {
+          code: 1,
+          tail: [
+            `${prebuildFailure.label} failed; skipping ${s.name} to avoid a concurrent rebuild`,
+            ...(prebuildFailure.result.tail ?? []),
+          ],
+          secs: '0',
+        });
+      }
+      if (fast && isFastSkippedStep(s)) {
+        return record(s, {
+          code: 0,
+          linesOverride: [`SKIP  ${s.name} (${s.cwd}) --fast`],
+          consoleOverride: [`SKIP  ${j.job} › ${s.name} (${s.cwd}) --fast`],
+          skipped: 1,
+          skippedNon: 1,
+        });
+      }
+      if (process.platform !== 'linux' && isLinuxOnlyStep(s)) {
+        const t0 = Date.now();
+        const { code, tail } = await runLocalSecretScanFallback(verbose);
+        const secs = ((Date.now() - t0) / 1000).toFixed(0);
+        return record(s, {
+          code,
+          tail,
+          secs,
+          extra: ' [local fallback: tool/local-secret-scan.mjs; full gitleaks runs in CI]',
+          consoleExtra: ' [local fallback]',
+        });
+      }
+      const needsContext = unresolvedEnv(s.env);
+      if (needsContext.length) {
+        return record(s, {
+          code: 0,
+          linesOverride: [`SKIP  ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`],
+          consoleOverride: [`SKIP  ${j.job} › ${s.name} (${s.cwd}) needs PR context: ${needsContext.join(', ')}`],
+          skipped: 1,
+          skippedNon: 1,
+        });
+      }
+      const t0 = Date.now();
+      const { code, tail } = await runStepWithPortRetry(s, {
+        verbose,
+        timeoutMs: stepTimeoutMs(s, timeoutMs, { explicit: timeoutExplicit }),
+      });
+      const secs = ((Date.now() - t0) / 1000).toFixed(0);
+      return record(s, { code, tail, secs });
+    }));
+    for (const r of results) {
+      jobLines.push(...r.lines);
+      for (const c of r.console) console.log(c);
+      failed += r.failed;
+      skipped += r.skipped;
+      skippedNonInstall += r.skippedNonInstall;
+    }
+    if (failed) {
+      const firstFail = results.find((r) => r.failed > 0)?.step;
+      jobLines.push(`STOP  ${firstFail?.name ?? 'step'} failed; remaining steps in this job skipped`);
+      break;
+    }
+  }
+  return { job: j.job, lines: jobLines, failed, skipped, skippedNonInstall };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const verbose = args.includes('--verbose') || args.includes('-v');
-  if (args.includes('--setup-only')) {
-    const dirs = ['.', 'app', 'functions'];
-    const results = await Promise.all(
-      dirs.map(async (dir) => {
-        if (isDepsCurrent(dir)) {
-          console.log(`SKIP  npm ci (${dir}) -- up to date`);
-          return { dir, code: 0, tail: [] };
-        }
-        console.log(`▶ npm ci (${dir})`);
-        const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
-        return { dir, ...res };
-      }),
-    );
-    const bad = results.find((r) => r.code !== 0);
-    if (bad) {
-      if (!verbose && bad.tail.length) console.error(bad.tail.join('\n'));
-      process.exit(bad.code);
-    }
-    process.exit(0);
-  }
 
   const only = parseCliArgs(args).job?.split(',');
   const noInstall = args.includes('--no-install');
@@ -477,33 +692,21 @@ async function main() {
   const runOpts = { noInstall, forceInstall, fast, verbose, timeoutMs, timeoutExplicit, installLocks: new Map() };
   const resultsByJob = new Map();
 
-  if (serial || jobs.length <= 1) {
+  if (serial) {
     for (const j of jobs) {
       resultsByJob.set(j.job, await runJob(j, runOpts));
     }
   } else {
-    // Run `site` in parallel with `functions` -> `rules` so `functions/lib` is
-    // never written concurrently by two jobs. `e2e` runs last, alone: its
-    // builds (functions + emulator app) share intermediates with the `site`
-    // build (`app/.astro` prerender output is wiped per build), so running it
-    // in a parallel lane corrupts both builds.
-    const byName = new Map(jobs.map((j) => [j.job, j]));
-    const lanes = [];
-    const fnLaneJobs = ['functions', 'rules'].map((n) => byName.get(n)).filter(Boolean);
-    if (fnLaneJobs.length) {
-      lanes.push((async () => {
-        for (const j of fnLaneJobs) resultsByJob.set(j.job, await runJob(j, runOpts));
-      })());
-    }
-    for (const j of jobs) {
-      if (j.job === 'functions' || j.job === 'rules' || j.job === 'e2e') continue;
-      lanes.push((async () => {
-        resultsByJob.set(j.job, await runJob(j, runOpts));
-      })());
-    }
-    await Promise.all(lanes);
-    const e2eJob = byName.get('e2e');
-    if (e2eJob) resultsByJob.set('e2e', await runJob(e2eJob, runOpts));
+    // Install missing deps once, prebuild functions/lib and the emulator
+    // storefront once, then run every job's independent steps in parallel.
+    // Prebuilding before the jobs start keeps `functions/lib` and `app/.astro`
+    // from being written while another job is reading them.
+    const installs = await prepareInstalls(jobs, runOpts);
+    const prebuilt = await preparePrebuilds(jobs, runOpts);
+    const shared = { installs, ...prebuilt };
+    await Promise.all(jobs.map(async (j) => {
+      resultsByJob.set(j.job, await runJobParallel(j, runOpts, shared));
+    }));
   }
 
   let failed = 0;
@@ -532,4 +735,67 @@ async function main() {
   process.exit(failed || (strict && skippedNonInstall > 0) ? 1 : 0);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+export function dirsForJobArg(jobArg) {
+  if (!jobArg) return ['.', 'app', 'functions'];
+  const map = {
+    site: ['.', 'app'],
+    functions: ['.', 'functions'],
+    rules: ['.', 'functions'],
+    e2e: ['.', 'app', 'functions'],
+  };
+  const dirs = new Set(['.']);
+  for (const name of jobArg.split(',')) {
+    for (const d of map[name] ?? ['.', 'app', 'functions']) dirs.add(d);
+  }
+  return [...dirs];
+}
+
+async function cliMain() {
+  const args = process.argv.slice(2);
+  if (args.some((a) => a === '--help' || a === '-h')) {
+    printHelp();
+    process.exit(0);
+  }
+  const { job } = parseCliArgs(args);
+  const verbose = args.includes('--verbose') || args.includes('-v');
+  if (args.includes('--setup-only')) {
+    const dirs = ['.', 'app', 'functions'];
+    const results = await Promise.all(dirs.map(async (dir) => {
+      if (isDepsCurrent(dir)) {
+        console.log(`SKIP  npm ci (${dir}) -- up to date`);
+        return { dir, code: 0, tail: [] };
+      }
+      console.log(`▶ npm ci (${dir})`);
+      const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
+      return { dir, ...res };
+    }));
+    const bad = results.find((r) => r.code !== 0);
+    if (bad) {
+      if (!verbose && bad.tail.length) console.error(bad.tail.join('\n'));
+      process.exit(bad.code);
+    }
+    process.exit(0);
+  }
+  const noInstall = args.includes('--no-install');
+  const forceInstall = args.includes('--install');
+  if (!noInstall && !forceInstall) {
+    // Install missing deps for the selected jobs in parallel before loading
+    // the workflow (root node_modules is needed for the yaml parser).
+    const dirs = dirsForJobArg(job);
+    const results = await Promise.all(dirs.map(async (dir) => {
+      if (isDepsCurrent(dir)) return { dir, code: 0, tail: [] };
+      console.log(`▶ npm ci (${dir})`);
+      const res = await runNpmCiWithRetry('npm ci --prefer-offline --no-audit --no-fund', dir, {}, { verbose });
+      return { dir, ...res };
+    }));
+    const bad = results.find((r) => r.code !== 0);
+    if (bad) {
+      if (!verbose && bad.tail.length) console.error(bad.tail.join('\n'));
+      process.exit(bad.code);
+    }
+  }
+  await ensureRootDeps();
+  await main();
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await cliMain();

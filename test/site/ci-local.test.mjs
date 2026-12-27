@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ciSummary, ciSkipBanner, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isFastSkippedStep, loadSteps, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
+import { buildWaves, ciSummary, ciSkipBanner, dirsForJobArg, E2E_STEP_TIMEOUT_MS, isDepsCurrent, isEmulatorPortRace, isFastSkippedStep, loadSteps, prebuildFailureForStep, stepTimeoutMs, unresolvedEnv, NPM_CI_RETRY_ATTEMPTS, NPM_CI_RETRY_DELAY_MS, isLinuxOnlyStep } from '../../tool/ci-local.mjs';
 import { scanText, scanDiffScope } from '../../tool/local-secret-scan.mjs';
 import { checkPrProof, collectLocalChangedFiles, extractEvidenceRefs } from '../../tool/check_pr_proof.mjs';
 import { allocateFreePorts, buildEphemeralFirebaseConfig, findJava21, injectConfigArg } from '../../tool/with-java21.mjs';
@@ -107,6 +107,78 @@ test('isDepsCurrent trusts a verified cache marker even when restored mtimes are
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('ci-local groups independent steps into parallel waves', () => {
+  const jobs = Object.fromEntries(loadSteps().map((j) => [j.job, j]));
+  const names = (job) => buildWaves(jobs[job]).map((w) => w.map((s) => s.name));
+  const site = names('site');
+  assert.ok(site[0].every((n) => n.startsWith('Install ')), 'site installs run first');
+  assert.ok(site[1].includes('Verify cached site dependencies'));
+  assert.ok(site[2].includes('Record site dependency cache markers'), 'cache marker is recorded after verify/install');
+  assert.ok(site[3].includes('Astro type check') && site[3].includes('Lint (promise checks)') && site[3].includes('Fail on high/critical runtime vulnerabilities'));
+  assert.ok(!site[3].includes('Build the storefront'), 'astro check and build do not share app/.astro concurrently');
+  assert.deepEqual(site[4], ['Build the storefront'], 'build runs after astro check');
+  assert.ok(site[5].includes('Storefront tests'), 'storefront tests run after the build');
+  const functions = names('functions');
+  assert.ok(functions[1].includes('Verify cached functions dependencies'));
+  assert.ok(functions[2].includes('Record functions dependency cache marker'));
+  assert.ok(functions[3].includes('TypeScript build'), 'functions build runs before tests/lint');
+  assert.ok(functions[4].includes('Unit tests') && functions[4].includes('Lint (promise checks)'));
+  const rules = names('rules');
+  assert.ok(rules[1].includes('Verify cached rules dependencies'));
+  assert.ok(rules[2].includes('Record rules dependency cache markers'));
+  assert.ok(rules[3].includes('Firestore rules tests (emulator)') && rules[3].includes('Derived views tests (Functions + Firestore emulators)'));
+  const e2e = names('e2e');
+  assert.ok(e2e[1].includes('Ensure Chrome for the parity suites') && e2e[1].includes('Verify cached e2e dependencies'));
+  assert.ok(e2e[2].includes('Record e2e dependency cache markers'));
+  assert.ok(e2e[3].includes('E2E order + staff + fees + nav flows (emulator, real Chrome)'));
+});
+
+test('ci-local buildWaves keeps unknown steps sequential after known waves', () => {
+  const job = {
+    job: 'site',
+    steps: [
+      { name: 'npm ci', run: 'npm ci', cwd: '.' },
+      { name: 'Astro type check', run: 'npm run check', cwd: 'app' },
+      { name: 'Future step', run: 'echo future', cwd: '.' },
+      { name: 'Storefront tests', run: 'node --test', cwd: '.' },
+    ],
+  };
+  const waves = buildWaves(job).map((w) => w.map((s) => s.name));
+  assert.deepEqual(waves[0], ['npm ci']);
+  assert.ok(waves[1].includes('Astro type check'));
+  assert.deepEqual(waves[waves.length - 1], ['Future step'], 'unknown steps get their own trailing wave');
+});
+
+test('ci-local dirsForJobArg installs only the selected jobs plus root', () => {
+  assert.deepEqual(dirsForJobArg(undefined).sort(), ['.', 'app', 'functions'].sort());
+  assert.deepEqual(dirsForJobArg('site').sort(), ['.', 'app'].sort());
+  assert.deepEqual(dirsForJobArg('functions').sort(), ['.', 'functions'].sort());
+  assert.deepEqual(dirsForJobArg('rules').sort(), ['.', 'functions'].sort());
+  assert.deepEqual(dirsForJobArg('e2e').sort(), ['.', 'app', 'functions'].sort());
+  assert.deepEqual(dirsForJobArg('site,e2e').sort(), ['.', 'app', 'functions'].sort());
+});
+
+test('ci-local recognizes emulator port-race failures for one retry', () => {
+  assert.equal(isEmulatorPortRace('Error: listen EADDRINUSE: address already in use 127.0.0.1:9099'), true);
+  assert.equal(isEmulatorPortRace('Could not start Firestore Emulator, port 8080 is already in use'), true);
+  assert.equal(isEmulatorPortRace('failed to bind port 5001'), true);
+  assert.equal(isEmulatorPortRace('AssertionError: expected 2 to equal 3'), false);
+  assert.equal(isEmulatorPortRace(''), false);
+});
+
+test('ci-local gates dependent steps on prebuild failures', () => {
+  const e2eStep = { name: 'E2E order + staff + fees + nav flows (emulator, real Chrome)' };
+  const derivedStep = { name: 'Derived views tests (Functions + Firestore emulators)' };
+  const rulesStep = { name: 'Firestore rules tests (emulator)' };
+  const failedFunctions = { functionsBuild: { code: 1, tail: ['tsc failed'] }, appEmuBuild: null };
+  assert.equal(prebuildFailureForStep({ job: 'e2e' }, e2eStep, failedFunctions)?.label, 'functions build');
+  assert.equal(prebuildFailureForStep({ job: 'rules' }, derivedStep, failedFunctions)?.label, 'functions build');
+  assert.equal(prebuildFailureForStep({ job: 'rules' }, rulesStep, failedFunctions), null, 'rules tests do not need functions/lib');
+  const failedApp = { functionsBuild: { code: 0 }, appEmuBuild: { code: 1, tail: ['astro failed'] } };
+  assert.equal(prebuildFailureForStep({ job: 'e2e' }, e2eStep, failedApp)?.label, 'emulator storefront build');
+  assert.equal(prebuildFailureForStep({ job: 'e2e' }, e2eStep, { functionsBuild: { code: 0 }, appEmuBuild: { code: 0 } }), null);
 });
 
 test('ci-local keeps step env and flags steps that need PR context', () => {

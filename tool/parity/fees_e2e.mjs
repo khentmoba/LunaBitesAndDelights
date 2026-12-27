@@ -69,7 +69,7 @@ try {
   // Icon glyphs are private-use characters; drop them from recorded text.
   const clean = (v) => (typeof v === 'string' ? v.replace(/[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/gu, '').trim() : Array.isArray(v) ? v.map(clean) : v);
   const evaluate = async (expression) => clean((await s.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value);
-  const waitFor = async (expression, ms = 20000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await evaluate(expression).catch(() => false)) return Date.now() - t0; await sleep(150); } throw new Error(`timed out waiting for ${expression}`); };
+  const waitFor = async (expression, ms = 30000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await evaluate(expression).catch(() => false)) return Date.now() - t0; await sleep(150); } throw new Error(`timed out waiting for ${expression}`); };
   const shoot = async (name) => { const { data } = await s.send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(outDir, name), Buffer.from(data, 'base64')); return name; };
   const typePin = (pin) => evaluate(`(async () => { for (const d of ${JSON.stringify(pin.split(''))}) { document.querySelector('[data-digit="' + d + '"]').click(); await new Promise((r) => setTimeout(r, 60)); } document.querySelector('[data-submit]').click(); return true; })()`);
 
