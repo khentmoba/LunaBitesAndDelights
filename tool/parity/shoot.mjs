@@ -7,13 +7,14 @@
 //     --only auth,firestore,functions "node ../tool/parity/shoot.mjs"
 //
 // Screens poll their own readiness selector/expression and captures run in
-// parallel (--concurrency=N, default 8) instead of fixed settle sleeps.
+// parallel (--concurrency=N, default min(8, max(2, CPU count))) instead of
+// fixed settle sleeps.
 // Output: docs/evidence/parity/<target>/<screen>-<width>.png
 import { createRequire } from 'node:module';
 import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { connectCdp as cdp, killChromeTree, parseCliArgs, startEmulatorSiteServer, waitForChromeDebugPort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -48,15 +49,15 @@ const SCREENS = [
   { name: 'kiosk-receipt', path: '/kiosk/receipt', session: () => ({ 'luna.receipt': TS_RECEIPT }), ready: '[data-headline]:not(:empty)' },
   { name: 'kiosk-gcash', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), script: 'window.open = () => null;', callables: () => ({ createCheckoutSession: { checkoutUrl: 'https://checkout.paymongo.com/cs_parity', checkoutSessionId: 'cs_parity' } }), ready: '[data-summary]:not(:empty)' },
   { name: 'kiosk-checkout-delivery', path: '/kiosk/checkout?cart=1', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), ready: '[data-filled]:not([hidden]) [data-confirm]', readyExpr: "document.querySelector('textarea[name=address]')?.value?.length > 0" },
-  { name: 'staff-console', path: '/kiosk/menu?staff=1', session: () => ({}), script: "(() => { const t = setInterval(() => { const b = document.querySelector('[data-console]'); if (b && !b.hidden) { clearInterval(t); b.click(); } }, 50); })();", readyExpr: "!!document.querySelector('.scon__panel')" },
+  { name: 'staff-console', path: '/kiosk/menu?staff=1', session: () => ({}), script: "(() => { const t = setInterval(() => { const b = document.querySelector('[data-console]'); if (b && !b.hidden) { clearInterval(t); b.click(); } }, 50); setTimeout(() => clearInterval(t), 15000); })();", readyExpr: "!!document.querySelector('.scon__panel')" },
   { name: 'kiosk-map', path: '/kiosk/map', session: () => ({ 'luna.checkout': TS_DELIVERY_DRAFT }), script: () => MAP_STUBS, ready: '[data-map]', readyExpr: "document.querySelector('[data-address]')?.classList.contains('has-address')" },
   { name: 'staff-login', path: '/staff/', ready: '[data-digit="1"]' },
   { name: 'staff-payments', path: '/staff/payments?staff=1', readyExpr: "[...document.querySelectorAll('.spay-card')].some((c) => c.textContent.trim().length > 0)" },
   { name: 'kiosk-gcash-review', path: '/kiosk/gcash', session: () => ({ 'luna.pending': TS_PENDING }), callables: () => ({ createCheckoutSession: { success: true, paidAmountMismatch: true, checkoutSessionId: 'cs_review' } }), ready: '[data-summary]:not(:empty)' },
   { name: 'staff-kds', path: '/staff/kds?staff=1', ready: '.kds [data-board] [data-list]' },
   { name: 'staff-dashboard', path: '/staff/dashboard?staff=1', ready: '.dash .stat', readyExpr: "!!document.querySelector('.dhead__hi') && !!document.querySelector('.otile__num')" },
-  { name: 'staff-analytics', path: '/staff/analytics?staff=1', ready: '.rep .rep__main .rcard' },
-  { name: 'staff-lifetime', path: '/staff/lifetime?staff=1', ready: '.rep .rep__main .rcard' },
+  { name: 'staff-analytics', path: '/staff/analytics?staff=1', ready: '.rep .rep__main', readyExpr: "!!document.querySelector('.rep__main .rcard') || !!document.querySelector('.rep__main .rnone')" },
+  { name: 'staff-lifetime', path: '/staff/lifetime?staff=1', ready: '.rep .rep__main', readyExpr: "!!document.querySelector('.rep__main .rcard') || !!document.querySelector('.rep__main .rnone')" },
   { name: 'staff-menu', path: '/kiosk/menu?staff=1', ready: '.menu .tile', readyExpr: "!!document.querySelector('[data-staff]:not([hidden])')" },
   { name: 'staff-checkout', path: '/kiosk/checkout?cart=1&staff=1', ready: '[data-filled]:not([hidden]) [data-confirm]', readyExpr: "!!document.querySelector('[data-add-fee]:not([hidden])')" },
 ];
@@ -155,7 +156,7 @@ const persistStaffUser = ({ key, value }) => new Promise((resolve, reject) => {
   };
 });
 
-let chrome, serverToClose; const profileDir = join(tmpdir(), `luna-parity-${process.pid}`);
+let chrome, serverToClose, browser; const profileDir = join(tmpdir(), `luna-parity-${process.pid}`);
 try {
   mkdirSync(outDir, { recursive: true });
   initializeApp({ projectId: process.env.GCLOUD_PROJECT });
@@ -177,7 +178,7 @@ try {
   const launched = await waitForChromeDebugPort({ chromePath, profileDir, extraFlags: ['--enable-unsafe-swiftshader'] });
   chrome = launched.chrome;
   const debugPort = launched.debugPort;
-  const browser = launched.browser;
+  browser = launched.browser;
   const errors = [];
   const timedOut = [];
   const manifest = { target, capturedAt: new Date().toISOString(), viewports: VIEWPORTS, screens: [] };
@@ -267,7 +268,12 @@ try {
       // the same settled paint the old fixed sleeps were approximating.
       await evaluate(`(async () => {
         if (document.fonts?.ready) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000))]);
-        const anims = document.getAnimations ? document.getAnimations() : [];
+        const anims = (document.getAnimations ? document.getAnimations() : []).filter((a) => {
+          try {
+            const timing = a.effect?.getTiming?.();
+            return !timing || (timing.iterations !== Infinity && timing.iterations !== 'Infinity');
+          } catch { return false; }
+        });
         if (anims.length) await Promise.race([Promise.all(anims.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, 2000))]);
         const imgs = [...document.images].filter((i) => !i.complete);
         if (imgs.length) await Promise.race([Promise.all(imgs.map((i) => new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); }))), new Promise((r) => setTimeout(r, 2000))]);
@@ -293,31 +299,60 @@ try {
     }
   }
 
+  async function captureWithRetry(screen, path, vp) {
+    try {
+      return await capture(screen, path, vp);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (!/CDP .* timed out|WebSocket|socket|Target\.|Inspected target navigated|chrome/i.test(msg)) throw err;
+      await sleep(250);
+      return capture(screen, path, vp);
+    }
+  }
+
   const tasks = [];
   for (const screen of SCREENS) {
     if (only && !only.has(screen.name)) continue;
     for (const vp of VIEWPORTS) tasks.push({ screen, vp });
   }
-  const concurrency = Math.max(1, Math.min(8, Number(args.concurrency ?? 8) || 8));
+  const defaultConcurrency = Math.min(8, Math.max(2, availableParallelism()));
+  const requested = args.concurrency === undefined ? defaultConcurrency : Number(args.concurrency);
+  const concurrency = Number.isFinite(requested) && requested > 0
+    ? Math.max(1, Math.min(8, Math.floor(requested)))
+    : defaultConcurrency;
   const results = new Array(tasks.length);
+  const failures = [];
   let nextTask = 0;
+  let aborted = false;
   const worker = async () => {
     for (;;) {
+      if (aborted) return;
       const i = nextTask++;
       if (i >= tasks.length) return;
       const { screen, vp } = tasks[i];
-      results[i] = await capture(screen, screen.path, vp);
+      try {
+        results[i] = await captureWithRetry(screen, screen.path, vp);
+      } catch (err) {
+        aborted = true;
+        failures.push({ task: `${screen.name}-${vp[0]}`, error: err });
+        return;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
+  if (failures.length) {
+    const detail = failures.map((f) => `${f.task}: ${f.error?.stack || f.error}`).join('\n');
+    throw new Error(`shoot capture failed:\n${detail}`);
+  }
   manifest.screens = results.filter(Boolean);
-  manifest.timedOut = timedOut;
-  manifest.errors = errors;
+  manifest.timedOut = [...timedOut].sort();
+  manifest.errors = [...errors].sort();
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   if (errors.length) console.log(`page errors:\n${errors.join('\n')}`);
   if (timedOut.length) { console.log(`timed out: ${timedOut.join(', ')}`); process.exitCode = 1; }
   browser.ws.close();
 } finally {
+  try { browser?.ws?.close(); } catch {}
   if (chrome) await killChromeTree(chrome);
   serverToClose?.close();
   for (let i = 0; i < 5; i++) { try { rmSync(profileDir, { recursive: true, force: true }); break; } catch { await sleep(400); } }

@@ -404,6 +404,11 @@ test('tooling waits for readiness instead of fixed settle sleeps (audit F2)', ()
   // renderBoard paints a column/pane.
   assert.match(shoot, /ready: '\.kds \[data-board\] \[data-list\]'/, 'staff-kds names a paint-level readiness selector');
   assert.match(shoot, /if \(screen\.ready \|\| screen\.readyExpr\) \{/, 'shoot polls readiness selectors/expressions instead of the fixed settle');
+  assert.doesNotMatch(shoot, /settle:\s*\d{3,}/, 'no fixed multi-second settle sleeps remain');
+  assert.match(shoot, /availableParallelism/, 'capture concurrency adapts to the CPU count');
+  assert.match(shoot, /iterations !== Infinity/, 'infinite animations do not stall the paint wait');
+  assert.match(shoot, /captureWithRetry/, 'transient CDP failures retry once');
+  assert.match(shoot, /shoot capture failed:/, 'worker failures are reported together');
 
   const nav = read('../../tool/staff_nav_check.mjs');
   assert.match(nav, /screenshot \$\{screen\.nav\} paints before capture/, 'staff-nav waits for the screen root before capturing');
