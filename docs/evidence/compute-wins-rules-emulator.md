@@ -14,15 +14,20 @@ suite uses project `lunaexpress-test`; the derived-views suite uses
 
 ## Change
 
-- Add `functions` script `test:emulator`: builds functions once, then runs
-  both `test/emulator/firestore-rules.test.js` and
+- Add `functions` script `test:emulator`: builds functions once via
+  `scripts/build-if-needed.js` (reusing the shared prebuild), then runs both
+  `test/emulator/firestore-rules.test.js` and
   `test/emulator/derived-views.test.js` inside one ephemeral
-  `functions,firestore` emulator session.
+  `functions,firestore` emulator session with the derived-view cache TTL env.
 - `.github/workflows/pr-checks.yml`: replace the two `rules` job steps with
   one `npm run test:emulator` step.
 - Keep `test:rules` and `test:derived` scripts for targeted local runs.
+- `tool/ci-local.mjs`: align `PARALLEL_WAVES.rules` and the prebuild-failure
+  gate with the combined step name so the parallel local CI keeps its wave
+  ordering and build-failure gating.
 - `test/site/ci-local.test.mjs` asserts the combined step and that the new
-  script includes both test files and `--ephemeral-emulators`.
+  script includes both test files, `--ephemeral-emulators`,
+  `build-if-needed.js`, and `LUNA_MENU_CONFIG_CACHE_TTL_MS=100`.
 
 ## Verification
 

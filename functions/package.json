@@ -11,7 +11,7 @@
     "logs": "firebase functions:log",
     "test": "node scripts/build-if-needed.js && node --test \"test/*.test.js\"",
     "test:rules": "node ../tool/with-java21.mjs --ephemeral-emulators npm exec --prefix .. --no -- firebase-tools emulators:exec --only firestore \"node --test test/emulator/firestore-rules.test.js\"",
-    "test:emulator": "npm run build && node ../tool/with-java21.mjs --ephemeral-emulators --env LUNA_GCASH_ENABLED=true --env LUNA_MENU_CONFIG_CACHE_TTL_MS=100 npm exec --prefix .. --no -- firebase-tools emulators:exec --project demo-lunaexpress --only functions,firestore \"node --test test/emulator/firestore-rules.test.js test/emulator/derived-views.test.js\"",
+    "test:emulator": "node scripts/build-if-needed.js && node ../tool/with-java21.mjs --ephemeral-emulators --env LUNA_GCASH_ENABLED=true --env LUNA_MENU_CONFIG_CACHE_TTL_MS=100 npm exec --prefix .. --no -- firebase-tools emulators:exec --project demo-lunaexpress --only functions,firestore \"node --test test/emulator/firestore-rules.test.js test/emulator/derived-views.test.js\"",
     "check:rules-drift": "node scripts/check-firestore-rules-drift.js",
     "check:indexes-drift": "node scripts/check-firestore-indexes-drift.js",
     "check:prod-config": "node scripts/check-prod-config.js",
